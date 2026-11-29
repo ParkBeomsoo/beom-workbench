@@ -33,8 +33,17 @@ def approve_reviews(settings: Settings, run_id: str, shown_sig: str, channel: st
         raise ToolError("conflict", "확인하는 사이에 내용이 바뀌었습니다. 새 내용을 보고 다시 승인해 주세요")
     integrity.record(run_id, "reviews")
     guard.approve(conn, run["port_id"], reviews, channel=channel, approved_by=getpass.getuser())
-    inbox.log(settings, run_id, "approved", items=[r["item_id"] for r in reviews], channel=channel)
+    inbox.log(settings, run_id, "approved", items=[r["item_id"] for r in reviews], channel=channel, reqs=_req_lines(conn, run["port_id"]))
     return {"approved": len(reviews)}
+
+
+def _req_lines(conn, port_id: str) -> list[str]:
+    """승인한 그 순간의 요구사항 — 카드가 사라진 뒤에도 대화창에서 무엇을 승인했는지 그대로 보이게 남긴다."""
+    try:
+        from beom_workbench.core import make
+        return [f"{r['id']} {r['text']}" for r in make.requirements(conn, port_id)][:60]
+    except Exception:  # noqa: BLE001 — 기록이 없어도 승인은 그대로
+        return []
 
 
 def ack_license(settings: Settings, run_id: str, shown_warning: str, channel: str = "desktop-app") -> dict:
@@ -54,6 +63,7 @@ def approve_plan(settings: Settings, run_id: str, shown_sig: str, changes: dict 
     from beom_workbench.app import view
     changes = changes or {}
     changed: list[str] = []
+    look = {"new": False}  # 디자인 방향을 바꾸기로 했나 — 부르는 쪽(approve_with_note)이 자동 승인을 걸지 정한다
 
     def ok(r):
         plan = r.get("plan") or {}
@@ -88,6 +98,7 @@ def approve_plan(settings: Settings, run_id: str, shown_sig: str, changes: dict 
                         "이번 라운드에 고치는 요구사항·케이스는 사용자 결정의 결과라 툴킷이 자동 승인한다 (다시 확인을 기다리지 않는다):\n"
                         + "\n".join(f"- {c}" for c in changed) + ("\n" + "\n".join(tied) if tied else ""), "at": _now(), "delivered": False,
                 "from": "decision"})  # 사용자가 카드에서 고른 결과 — 새 요청이 아니라 승인의 일부 (진행 단계를 처음으로 되돌리지 않는다)
+            look["new"] = new_look
             if new_look:
                 # 디자인 범위를 바꾸기로 했다 — 다음 계획에 붙일 시안은 사용자가 보고 골라야 한다 (자동 승인하면 시안을 고를 기회가 없다)
                 r["messages"][-1]["text"] += ("\n- 디자인을 바꾸기로 했으니 시안 2개 이상을 만들어 '디자인 방향' 결정의 looks 로 붙인 계획을 다시 "
@@ -104,9 +115,10 @@ def approve_plan(settings: Settings, run_id: str, shown_sig: str, changes: dict 
     integrity.record(run_id, "plan")
     inbox.update_run(settings, run_id, ok)
     plan = inbox.load_run(settings, run_id).get("plan") or {}
-    summary = [f"{d['topic']}: {d['choice']}" for d in plan.get("decisions") or []]
+    summary = ([f"만들 것: {plan['summary']}"] if plan.get("summary") else [])
+    summary += [f"{d['topic']}: {d['choice']}" for d in plan.get("decisions") or []]
     summary += [f"{i + 1}단계 — {s.get('title')}" for i, s in enumerate(plan.get("steps") or [])]
-    inbox.log(settings, run_id, "plan_approved", channel=channel, **({"changed": changed} if changed else {}), summary=summary[:30])
+    inbox.log(settings, run_id, "plan_approved", channel=channel, **({"changed": changed} if changed else {}), summary=summary[:40])
     if changed:  # 추천 대신 고른 안 — 같은 폴더의 다음 계획이 추천할 때 참고한다 (규칙으로 쓰지 않는다)
         try:
             from beom_workbench.core import lessons
@@ -116,7 +128,7 @@ def approve_plan(settings: Settings, run_id: str, shown_sig: str, changes: dict 
                 for d in plan.get("decisions") or [] if d.get("changed_by_user")], run_id)
         except Exception:  # noqa: BLE001 — 기억하지 못해도 승인은 그대로
             pass
-    return {"approved": True, "changed": changed}
+    return {"approved": True, "changed": changed, **({"new_look": True} if look["new"] else {})}
 
 
 def _web_read(settings: Settings, run_id: str, request_id: str) -> bool:
@@ -148,6 +160,15 @@ def answer(settings: Settings, run_id: str, request_id: str, data: dict) -> dict
             integrity.record(run_id, "policy")
             inbox.update_run(settings, run_id, lambda r: r.update(cmd_rules=list(dict.fromkeys((r.get("cmd_rules") or []) + [rule]))))
             inbox.log(settings, run_id, "cmd_rule", rule=rule)
+    req = {}
+    if re.fullmatch(r"[0-9a-f]{12}", str(request_id)):  # 질문함 밖 경로를 읽지 않게 — 형식이 틀린 번호는 inbox.answer 가 거절한다
+        try:  # 사람만 할 수 있는 단계의 카드 — 키·파일은 여기서 대상 폴더에 넣고, 답에는 넣었다는 사실만 (값은 기록·에이전트에 가지 않는다)
+            req = json.loads((inbox.run_dir(settings, run_id) / "inbox" / f"{request_id}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            req = {}
+    if req.get("step"):
+        from beom_workbench.core import personstep
+        data = personstep.take(req, data, inbox.load_run(settings, run_id)["target_root"])
     inbox.answer(settings, run_id, request_id, data)
     return {"answered": True}
 
@@ -167,9 +188,41 @@ def forget_rule(settings: Settings, run_id: str, rule: str) -> dict:
 
 def accept(settings: Settings, run_id: str) -> dict:
     integrity.record(run_id, "accept")
-    inbox.update_run(settings, run_id, lambda r: r.update(accepted=True, accepted_at=_now()))
+    run = inbox.update_run(settings, run_id, lambda r: r.update(accepted=True, accepted_at=_now()))
     inbox.log(settings, run_id, "accepted")
+    if run.get("manual"):  # 설명서의 상태 칸(수락 전 → 수락함)을 맞춘다
+        from beom_workbench.app import manual
+        manual.write(settings, run_id, quiet=True)
     return {"accepted": True}
+
+
+def approve_with_note(settings: Settings, run_id: str, text: str, review_sig: str, plan_sig: str, changes: dict | None = None,
+                      channel: str = "desktop-app") -> dict:
+    """본 카드 그대로 승인하고 고칠 점을 함께 넘긴다 — 그 고칠 점 때문에 고치는 요구사항·케이스·계획은 사용자가 이 자리에서 맡긴 것이라
+    다음 라운드에 자동 승인한다 (예전엔 '다 승인할게 만들어줘'라고 적어도 고칠 점 반영 → 다시 확인 → 또 기다림이었다)."""
+    text = (text or "").strip()[:4000]
+    if not text:
+        raise ToolError("invalid_request", "고칠 점이 비어 있습니다")
+    run = inbox.load_run(settings, run_id)
+    conn, _ = project.load(settings, run["project_id"])
+    if port.pending_reviews(conn, run["port_id"]):
+        approve_reviews(settings, run_id, review_sig, channel=channel)
+    plan = inbox.load_run(settings, run_id).get("plan") or {}
+    out = {}
+    if plan.get("steps") and not plan.get("approved"):
+        out = approve_plan(settings, run_id, plan_sig, changes or {}, channel=channel)
+
+    def add(r):
+        r.setdefault("messages", []).append({
+            "text": "사용자가 계획을 승인하면서 고칠 점을 함께 보냈다 — 구현하면서 반영한다. 이 고칠 점 때문에 고치는 요구사항·합격 케이스·계획은 "
+                    "사용자가 이 자리에서 맡긴 것이라 툴킷이 자동 승인한다 (다시 확인을 기다리지 않는다). 고칠 점과 닿는 것만 바꾸고, 바꾼 것을 "
+                    "한 줄씩 보고한다:\n" + text, "at": _now(), "delivered": False, "from": "approve_with"})
+        if not out.get("new_look"):  # 디자인 방향을 바꾸기로 했으면 다시 낸 시안은 사용자가 고른다 — 자동 승인하지 않는다
+            r["auto_approve_round"] = int(r.get("round") or 0) + 1
+
+    inbox.update_run(settings, run_id, add)
+    inbox.log(settings, run_id, "user_message", text=text, with_approval=True)
+    return {"approved": True, **({"changed": out.get("changed")} if out.get("changed") else {})}
 
 
 def send_message(settings: Settings, run_id: str, text: str) -> dict:
@@ -182,8 +235,14 @@ def send_message(settings: Settings, run_id: str, text: str) -> dict:
         run.setdefault("messages", []).append({"text": text, "at": _now(), "delivered": False})
         if run.get("status") == "done":
             run["status"] = "stopped"
-            run.pop("handoff", None)
+            ho = run.pop("handoff", None)
+            if ho:  # 질문에 답만 하고 끝나면 실행기가 되살린다 (Runner._answered_only)
+                run["handoff_before"] = {"handoff": ho, "accepted_at": run.get("accepted_at") if run.get("accepted") else None}
             run["revision"] = True
+            if run.get("accepted"):  # 앱과 같게 — 바뀐 결과는 다시 수락받는다
+                run.setdefault("accepted_before", []).append(run.get("accepted_at") or _now())
+                run["accepted"] = False
+                run.pop("accepted_at", None)
         elif run.get("status") != "running" and run.get("handoff"):
             # 멈춘 실행의 인수인계는 이 메시지를 반영하기 전의 것 — 이어서 진행할 때 그대로 받아들여 끝나지 않게
             run.pop("handoff", None)

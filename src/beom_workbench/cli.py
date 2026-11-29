@@ -254,7 +254,9 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--feature", help="옮길 기능 (reference 모드)")
     p.add_argument("--max-rounds", type=int, default=0, help="0 = 제한 없음 (완료 조건을 채울 때까지, 헛돌면 멈춤)")
     p.add_argument("--confirm-at", choices=["start", "end"], default=None,
-                   help="start: 처음에 기준·계획을 한 번에 확인하고 끝까지 / end: 멈추지 않고 만든 뒤 마지막에 한 번 확인")
+                   help="start: 계획 확인 후 개발 (기준·계획을 먼저 확인) / end: 추천대로 진행 (자잘한 결정은 추천으로, 다 만든 뒤 한 번 확인)")
+    p.add_argument("--manual", action="store_true", default=None,
+                   help="프로그램 설명서 — 다 만들어 인계할 때 툴킷 기록으로 설명서(HTML)를 작업 폴더에 만든다 (request·reference 모드)")
     p.add_argument("--model")
     p.add_argument("--auth", choices=["subscription", "api_key"], default=None, help="기본 subscription")
     p.add_argument("--agent", choices=["claude", "codex", "gemini"], default=None, help="기본 claude")
@@ -430,11 +432,11 @@ def _run(args: argparse.Namespace) -> Any:
             run_id = runner.create(settings, mode=args.mode, target_root=args.target_root, request=args.request,
                                    name=args.name, source=args.source, feature=args.feature, max_rounds=args.max_rounds,
                                    model=args.model, auth=args.auth or "subscription", agent=args.agent or "claude",
-                                   confirm_at=args.confirm_at or "start", effort=args.effort,
+                                   confirm_at=args.confirm_at or "start", effort=args.effort, manual=bool(args.manual),
                                    policy=dict(runner.inbox.PERMISSION_MODES[perm]["policy"]))["id"]
             # 앱의 새 작업 창 기본값은 명령줄에서 직접 고른 것만 바꾼다 — 안 준 옵션(기본값)으로 앱 설정을 덮지 않게
             given = {k: v for k, v in {"agent": args.agent, "model": args.model, "effort": args.effort,
-                                       "confirm_at": args.confirm_at, "auth": args.auth}.items() if v}
+                                       "confirm_at": args.confirm_at, "auth": args.auth, "manual": args.manual}.items() if v}
             if args.permission:
                 given["policy"] = dict(runner.inbox.PERMISSION_MODES[perm]["policy"])
             if given:

@@ -69,6 +69,13 @@ def find_java21() -> str | None:
     explicit = os.environ.get("BEOM_WORKBENCH_JAVA_HOME")
     if explicit and Path(explicit).exists():
         return explicit
+    try:  # 툴킷이 받아 둔 JDK (tools/java/<버전>) — 앱의 [설치] 가 JDK 가 없을 때 받아 둔다
+        from beom_workbench.core import toolchains
+        got = toolchains.pick("java", ">=21")
+        if got:
+            return str(toolchains._bin("java", got[1]).parent)
+    except Exception:  # noqa: BLE001
+        pass
     import sys
     if sys.platform == "darwin":  # macOS 는 JDK 자리를 java_home 이 안다 (/Library/Java/JavaVirtualMachines/…/Contents/Home)
         import subprocess

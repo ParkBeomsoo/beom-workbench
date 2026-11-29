@@ -151,6 +151,80 @@ def _hwpx(z: zipfile.ZipFile) -> str:
     return "\n\n".join(out)
 
 
+def xlsx_append(path: Path, rows: list[list[str]]) -> dict:
+    """엑셀 첫 시트 끝에 줄을 더한다 — 다른 시트·서식·수식은 그대로 두고, 새 칸은 바로 위 줄의 서식을 따른다. 이미 있는 줄(칸의 글이 모두
+    같은 줄)은 건너뛴다. 표(Table)·시트 보호가 있는 파일은 고치지 않는다 (범위·보호가 깨진다). → {"added": [...], "skipped": [...]}"""
+    path = Path(path)
+    try:
+        return _xlsx_append(path, rows)
+    except (KeyError, zipfile.BadZipFile, UnicodeDecodeError, OSError) as e:  # 깨진 파일 — 오류 글 없이 도구가 죽지 않게 까닭을 돌려준다
+        raise ToolError("invalid_request", f"{path.name} 을(를) 엑셀 파일로 고칠 수 없다 ({type(e).__name__}: {e}) — 인계에 '사전에 더할 단어'로 남긴다") from e
+
+
+def _xlsx_append(path: Path, rows: list[list[str]]) -> dict:
+    import html
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+        wb = z.read("xl/workbook.xml").decode("utf-8") if "xl/workbook.xml" in names else ""
+        rels = z.read("xl/_rels/workbook.xml.rels").decode("utf-8") if "xl/_rels/workbook.xml.rels" in names else ""
+        first = re.search(r"<(?:\w+:)?sheet\b[^>]*?r:id=\"([^\"]+)\"", wb)
+        target = None
+        if first and rels:
+            m = re.search(r'<Relationship\b[^>]*Id="' + re.escape(first.group(1)) + r'"[^>]*Target="([^"]+)"', rels) or \
+                re.search(r'<Relationship\b[^>]*Target="([^"]+)"[^>]*Id="' + re.escape(first.group(1)) + r'"', rels)
+            if m:
+                t = m.group(1).lstrip("/")
+                target = t if t.startswith("xl/") else "xl/" + t
+        target = target if target in names else next((n for n in sorted(names) if re.match(r"xl/worksheets/sheet\d+\.xml$", n)), None)
+        if not target:
+            raise ToolError("invalid_request", f"{path.name} 에서 시트를 찾지 못함")
+        sheet = z.read(target).decode("utf-8")
+        if "<tableParts" in sheet or "<sheetProtection" in sheet:
+            raise ToolError("invalid_request", f"{path.name} 의 시트에 표(Table)나 시트 보호가 있어 툴킷이 고치지 않는다 — 인계에 '사전에 더할 단어'로 남긴다")
+        existing = {tuple(x.strip() for x in ln.split("|") if x.strip()) for ln in (to_text(path) or "").splitlines()}
+        blob = to_text(path) or ""
+        nums = [int(n) for n in re.findall(r"<(?:\w+:)?row\b[^>]*\br=\"(\d+)\"", sheet)]
+        last_n = max(nums) if nums else len(re.findall(r"<(?:\w+:)?row\b", sheet))  # 줄 번호(r)를 생략한 파일 — 줄 수로 센다
+        last_row = re.findall(r"<(?:\w+:)?row\b[^>]*\br=\"" + str(last_n) + r"\"[^>]*>(.*?)</(?:\w+:)?row>", sheet, re.S)
+        styles = {}
+        for col, st in re.findall(r"<(?:\w+:)?c\b[^>]*\br=\"([A-Z]+)\d+\"[^>]*?\bs=\"(\d+)\"", last_row[0] if last_row else ""):
+            styles[col] = st
+        prefix = (re.search(r"<(\w+:)?sheetData", sheet).group(1) or "") if re.search(r"<(\w+:)?sheetData", sheet) else ""
+        added, skipped, xml = [], [], []
+        n = last_n
+        for row in rows:
+            cells = [str(c).strip() for c in row]
+            if not any(cells):
+                continue
+            if any(all(c in ln for c in cells if c) for ln in blob.splitlines()) or tuple(c for c in cells if c) in existing:
+                skipped.append(cells)
+                continue
+            n += 1
+            cs = []
+            for i, c in enumerate(cells):
+                col = chr(ord("A") + i) if i < 26 else "A" + chr(ord("A") + i - 26)
+                st = f' s="{styles[col]}"' if col in styles else ""
+                cs.append(f'<{prefix}c r="{col}{n}" t="inlineStr"{st}><{prefix}is><{prefix}t xml:space="preserve">{html.escape(c, quote=False)}'
+                          f'</{prefix}t></{prefix}is></{prefix}c>')
+            xml.append(f'<{prefix}row r="{n}">' + "".join(cs) + f"</{prefix}row>")
+            added.append(cells)
+        if not added:
+            return {"added": [], "skipped": skipped}
+        if re.search(r"<(\w+:)?sheetData\s*/>", sheet):
+            sheet = re.sub(r"<(\w+:)?sheetData\s*/>", lambda m: f"<{m.group(1) or ''}sheetData>" + "".join(xml) + f"</{m.group(1) or ''}sheetData>", sheet, 1)
+        else:
+            sheet = re.sub(r"</(\w+:)?sheetData>", lambda m: "".join(xml) + m.group(0), sheet, 1)
+        sheet = re.sub(r'(<(?:\w+:)?dimension\b[^>]*\bref="[A-Z]+\d+:[A-Z]+)(\d+)"', lambda m: m.group(1) + str(max(int(m.group(2)), n)) + '"', sheet, 1)
+        data = {nm: (sheet.encode("utf-8") if nm == target else z.read(nm)) for nm in names}
+        infos = {i.filename: i for i in z.infolist()}
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as out:
+        for nm in names:
+            out.writestr(infos[nm], data[nm])
+    tmp.replace(path)
+    return {"added": added, "skipped": skipped}
+
+
 def to_text(path: Path) -> str | None:
     """문서에서 글만 — 바꿀 수 없는 형식이면 None."""
     ext = path.suffix.lower()
@@ -223,7 +297,7 @@ class _Tree(HTMLParser):
                         break
 
     def handle_starttag(self, tag, attrs):
-        if tag == "title":
+        if tag == "title" and not self.title:  # 문서 제목 하나만 — 그림(SVG) 안의 <title> 이 붙어 'MDNMDNMDN' 같은 이름이 됐다
             self._title = True
             return
         self._close_implied(tag)

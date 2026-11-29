@@ -113,6 +113,21 @@ def refresh_icon_files(home: Path) -> None:
         pass
 
 
+def _mark_orphan_runs(settings) -> None:
+    """앱이 갑자기 꺼지면(작업 관리자로 끝냄·업데이트·전원) 실행기 없이 '진행 중'으로 남는다 — 승인해도 아무 일이 없었다.
+    실행기 잠금의 심장 박동이 끊긴 것만 멈춤으로 바꾸고 대화창에 까닭을 남긴다 (다른 창·CLI 가 진행 중인 것은 건드리지 않는다)."""
+    try:
+        from beom_workbench.core import inbox, runner
+        active = set(runner._ACTIVE)
+        for r in inbox.list_runs(settings):
+            if r.get("status") in active and runner.lock_owner(settings, r["id"]) is None:
+                inbox.update_run(settings, r["id"], lambda x: x.update(status="stopped"))
+                inbox.log(settings, r["id"], "note", tone="warn",
+                          text="앱이 꺼져 멈춘 작업입니다 — 이어서 진행하거나 메시지를 보내면 계속합니다 (승인할 카드가 있으면 승인하면 이어 갑니다)")
+    except Exception:  # noqa: BLE001 — 표시를 못 바꿔도 앱은 뜬다
+        pass
+
+
 def write_icon_files(home: Path, dry: bool = False):
     """바로가기용 아이콘 파일 — app.ico(여러 크기 PNG 를 담은 ICO)와 app.png. 앱 창이 없어도 그린다. dry=True 면 쓰지 않고 ICO 바이트만."""
     import struct
@@ -261,6 +276,7 @@ class Window(QMainWindow):
         if not prof.urlSchemeHandler(PROTO_SCHEME):
             prof.installUrlSchemeHandler(PROTO_SCHEME, self.proto)
         self.api = Api(self.settings, self)
+        _mark_orphan_runs(self.settings)  # 앞서 앱이 갑자기 꺼져 '진행 중'으로 남은 작업 — 멈춤으로 바꾸고 까닭을 남긴다
         self.channel = QWebChannel(page)
         self.channel.registerObject("api", self.api)
         page.setWebChannel(self.channel)
@@ -327,6 +343,11 @@ class Window(QMainWindow):
             for rid in busy:
                 if rid in self.api.runners:
                     self.api.runners[rid].stop()
+                try:  # 대화창에 까닭을 남긴다 — 다시 켰을 때 왜 멈췄는지 보이게
+                    from beom_workbench.core import inbox as _ib
+                    _ib.log(self.settings, rid, "note", tone="warn", text="앱을 닫아 멈췄습니다 — 이어서 진행하거나 메시지를 보내면 계속합니다")
+                except Exception:  # noqa: BLE001
+                    pass
             until = time.monotonic() + 15
             for rid in busy:
                 self.api.threads[rid].join(max(0.1, until - time.monotonic()))
@@ -369,8 +390,8 @@ def _login_shell_path() -> None:
     got = out.rsplit("__OSS_PATH__", 1)[-1].strip() if "__OSS_PATH__" in out else ""
     have = os.environ.get("PATH", "").split(os.pathsep)
     extra = [p for p in got.split(os.pathsep) if p and p not in have]
-    if extra:
-        os.environ["PATH"] = os.pathsep.join(have + extra)
+    if extra:  # 로그인 셸의 PATH(Homebrew 등)를 앞에 — 뒤에 두면 Apple 의 /usr/bin 껍데기 git·python3 가 먼저 잡혔다
+        os.environ["PATH"] = os.pathsep.join(extra + have)
 
 
 def main(argv: list[str] | None = None) -> int:

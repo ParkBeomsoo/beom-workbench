@@ -187,14 +187,11 @@ def theme_from(roots: list[str | Path], limit: int = 600) -> dict:
 _VISUAL = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".fig", ".sketch", ".xd", ".pdf"}
 
 
-def look_basis(request_and_messages: str, attachments: list[str]) -> str:
-    """목업이 따를 모양 — 'user'(사용자가 준 그림·시안을 따르거나 새 모양을 원함) 또는 'product'(기존 제품 모양).
-    사실로만 정한다: 첨부에 그림·시안 파일이 있거나, 사용자의 말이 디자인을 새로·느낌을 바꾸라고 하면 'user'.
-    'user' 면 툴킷이 제품 모양(_theme.css)을 입히지 않는다 — 기존 틀에 가두지 않는다. 메뉴·기능 배치는 여전히 소스를 따른다."""
-    from beom_workbench.core.designscope import REDESIGN_RX, RESTYLE_RX
+def look_basis(attachments: list[str]) -> str:
+    """목업이 따를 모양 — 'user'(사용자가 준 그림·시안을 따름) 또는 'product'(기존 제품 모양). 사실로만 정한다: 첨부에 그림·시안 파일이
+    있으면 'user'. 디자인을 새로·느낌만 바꾸는 기획인지는 요청 글로 짐작하지 않고 에이전트가 wb_scope(design)로 알린다 — 그때 툴킷이
+    제품 모양(_theme.css)을 치운다. 'user' 면 기존 틀에 가두지 않는다. 메뉴·기능 배치는 여전히 소스를 따른다."""
     if any(Path(str(a)).suffix.lower() in _VISUAL for a in attachments or []):
-        return "user"
-    if REDESIGN_RX.search(request_and_messages or "") or RESTYLE_RX.search(request_and_messages or ""):
         return "user"
     return "product"
 

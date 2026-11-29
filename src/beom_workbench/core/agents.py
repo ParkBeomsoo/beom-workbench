@@ -267,6 +267,8 @@ def _codex_standalone() -> list[Path]:
         out += app  # Codex 데스크톱 앱이 쓰는 CLI (가장 최근 것)
     else:
         out += [Path("/opt/homebrew/bin/codex"), Path("/usr/local/bin/codex")]
+        if sys.platform == "darwin":  # Codex 데스크톱 앱에 든 CLI
+            out += [Path("/Applications/Codex.app/Contents/Resources/codex"), Path.home() / "Applications/Codex.app/Contents/Resources/codex"]
     return out
 
 
@@ -445,11 +447,14 @@ class ClaudeCode(Agent):
             # 다른 화면들이 쓰는 기존 공통 부품 — 편집 자동 허용(acceptEdits)에서도 이 파일들의 편집은 권한 처리기로 와서 사용자에게 묻는다
             ask = cfg.setdefault("permissions", {}).setdefault("ask", [])
             ask += [f"Edit(./{r})" for r in locked]  # Edit 규칙이 모든 편집 도구(Write·MultiEdit 포함)를 덮는다
+        gate = (f'"{Path(sys.executable).as_posix()}" -X utf8 -m beom_workbench.hookgate "{Path(settings.home).as_posix()}" '
+                f'{run["id"]}')
+        # 프로세스를 끝내는 셸 명령·비밀 값 파일(.env) 읽기는 모든 모드·권한 모드에서 문지기를 지난다 — 권한 카드는 자동 허용이면 뜨지 않는다
+        cfg.setdefault("hooks", {}).setdefault("PreToolUse", []).append(
+            {"matcher": "Bash|PowerShell|Read|Grep|Glob", "hooks": [{"type": "command", "command": gate, "timeout": 20}]})
         if run.get("mode") in ("request", "reference", "plan") or run.get("shared_parts"):
             # 순서는 툴킷이 지킨다 — 계획 전(기다리는 실행이면 승인 전)에는 제품 파일 편집을 막는 문지기 (모델이 순서를 건너뛰어도).
             # 승인 안 된 공통 부품의 편집은 편집하는 순간의 실행 기록으로 사용자에게 묻게 한다 (모든 모드)
-            gate = (f'"{Path(sys.executable).as_posix()}" -X utf8 -m beom_workbench.hookgate "{Path(settings.home).as_posix()}" '
-                    f'{run["id"]}')
             cfg.setdefault("hooks", {}).setdefault("PreToolUse", []).append(
                 {"matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [{"type": "command", "command": gate, "timeout": 20}]})
             if run.get("shared_parts"):

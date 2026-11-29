@@ -35,9 +35,79 @@ _GRAB = r"""(() => {
   const get = (u) => fetch(u, { credentials: 'include', headers: { Accept: 'application/json' } })
     .then((r) => r.ok ? r.json() : Promise.reject(r.status));
   const soft = (u) => get(u).catch(() => ({ results: [] }));
+  // 그 밖의 사이트(다른 위키·문서 도구·관리자 화면) — 어느 도구인지 몰라도 읽히게:
+  // 접힌 곳을 펴고, 늦게 뜨는 내용은 끝까지 내려 불러오고, 글이 가장 빽빽한 덩어리를 본문으로 고르고, 같은 사이트의 틀(iframe)도
+  // 함께 담고, 같은 사이트의 다른 문서로 가는 링크(목차·하위 문서)를 목록으로 남긴다.
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const textOf = (el) => (el && el.innerText || '').trim();
+  // 본문 고르기 — 문단·목록·표·제목이 실제로 들어 있는 덩어리만 후보로 (모든 div 의 innerText 를 재면 큰 문서에서 몇 분 걸렸다).
+  // 점수는 글자 수에서 링크 글자를 빼 (목차·메뉴는 링크가 대부분이라 진다). textContent 는 화면 배치를 다시 계산하지 않는다.
+  const tc = (el) => (el.textContent || '').replace(/\s+/g, ' ').length;
+  const density = (el) => tc(el) - [...el.querySelectorAll('a')].reduce((n, a) => n + tc(a), 0) * 1.5;
+  const mainBlock = () => {
+    const known = document.querySelector('#main-content, [data-testid="issue.views.issue-details.issue-layout"], main, article, [role=main], ' +
+      '.markdown-body, .wiki-content, .ProseMirror, .ql-editor, [contenteditable=true][role=textbox], .document, #content');
+    if (known && tc(known) > 400) return known;
+    const cands = new Set();
+    for (const n of document.querySelectorAll('p, li, h1, h2, h3, h4, td, pre, blockquote')) {
+      const p1 = n.parentElement, p2 = p1 && p1.parentElement;
+      if (p1 && p1 !== document.body) cands.add(p1);
+      if (p2 && p2 !== document.body) cands.add(p2);
+      if (cands.size > 600) break;
+    }
+    let best = document.body, score = density(document.body) * 0.6;  // 몸통 전체보다 확실히 나은 덩어리만
+    for (const el of cands) {
+      if (tc(el) < 300) continue;
+      const sc = density(el);
+      if (sc > score) { best = el; score = sc; }
+    }
+    return best;
+  };
+  const expand = async () => {
+    document.querySelectorAll('details:not([open])').forEach((d) => { d.open = true; });
+    let n = 0;
+    for (const b of document.querySelectorAll('[aria-expanded="false"][aria-controls]')) {
+      if (n >= 40 || b.closest('nav, header, [role=navigation], [role=menubar]') || b.tagName === 'A') continue;
+      try { b.click(); n++; } catch (e) { /* 다음 것 */ }
+    }
+    if (n) await sleep(600);
+  };
+  const lazy = async () => {
+    const box = document.scrollingElement || document.documentElement;
+    let last = -1;
+    for (let i = 0; i < 12 && box.scrollHeight !== last; i++) { last = box.scrollHeight; box.scrollTo(0, last); await sleep(350); }
+    box.scrollTo(0, 0);
+  };
+  const frames = () => [...document.querySelectorAll('iframe')].map((f) => {
+    try { const d = f.contentDocument; return d && d.body && textOf(d.body).length > 80 ? { heading: f.title || '포함된 화면', html: d.body.outerHTML.slice(0, 2000000) } : null; }
+    catch (e) { return null; }  // 다른 사이트의 틀은 읽을 수 없다 — 화면 그림에는 보인다
+  }).filter(Boolean);
+  const siteLinks = (el) => {
+    const seen = new Set(), out = [];
+    const areas = [...document.querySelectorAll('nav, aside, [role=navigation], [role=tree], .sidebar, #sidebar')];
+    for (const a of [...areas.flatMap((x) => [...x.querySelectorAll('a[href]')]), ...el.querySelectorAll('a[href]')]) {
+      let u; try { u = new URL(a.getAttribute('href'), location.href); } catch (e) { continue; }
+      if (u.origin !== location.origin || u.href.split('#')[0] === location.href.split('#')[0]) continue;
+      const t = textOf(a).replace(/\s+/g, ' ').slice(0, 80);
+      const k = u.href.split('#')[0];
+      if (!t || seen.has(k) || /^(로그인|로그아웃|login|logout|sign in|sign out|home|홈)$/i.test(t)) continue;
+      seen.add(k); out.push(`<li><a href="${esc(k)}">${esc(t)}</a></li>`);
+      if (out.length >= 60) break;
+    }
+    return out.length ? { heading: '같은 사이트의 관련 문서 (목차·하위 문서 링크 — 필요하면 그 주소도 가져온다)', html: `<ul>${out.join('')}</ul>` } : null;
+  };
+  const pageAsync = async () => {
+    await expand();
+    await lazy();
+    await expand();  // 불러온 뒤 새로 생긴 접힌 곳
+    const el = mainBlock();
+    const parts = [{ heading: '', html: (el ? el.outerHTML : '').slice(0, 6000000) }, ...frames()];
+    const rel = siteLinks(el || document.body);
+    if (rel) parts.push(rel);
+    return { how: 'page-login', title: document.title || '', base: location.href, parts, meta: [], attachments: [] };
+  };
   const page = () => {
-    const pick = document.querySelector('#main-content, [data-testid="issue.views.issue-details.issue-layout"], main, article, [role=main]');
-    const el = pick && pick.innerText.trim().length > 200 ? pick : document.body;
+    const el = mainBlock();
     return { how: 'page-login', title: document.title || '', base: location.href,
              parts: [{ heading: '', html: (el ? el.outerHTML : '').slice(0, 6000000) }], meta: [], attachments: [] };
   };
@@ -93,7 +163,7 @@ _GRAB = r"""(() => {
         attachments: (f.attachment || []).map((a) => ({ name: a.filename, url: a.content, media: a.mimeType, size: a.size })) });
     }).catch(() => done(page()));
   } else {
-    done(page());
+    pageAsync().then(done).catch(() => done(page()));
   }
   return 'started';
 })()"""
@@ -405,7 +475,9 @@ class LinkBrowser(QWidget):
         self.view.page().runJavaScript("window.__wbGrab", 0, self._polled)
 
     def _polled(self, raw) -> None:
-        if raw is None and self._polls < 150:  # 최대 30초 (하위 페이지·댓글까지)
+        # 아직 없음 — 이 Qt 는 JS 의 null·undefined 를 None 이 아니라 '' 로 돌려준다. None 만 기다렸더니 결과가 바로 나오지 않는
+        # 페이지(API 로 읽는 위키·이슈, 접힌 곳 펴기·늦게 뜨는 내용 불러오기)에서 첫 확인에 '읽지 못했습니다'가 떴다
+        if not raw and self._polls < 150:  # 최대 30초 (하위 페이지·댓글까지)
             QTimer.singleShot(200, self._poll)
             return
         self._got(raw)

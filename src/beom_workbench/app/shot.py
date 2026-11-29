@@ -22,8 +22,30 @@ from pathlib import Path
 # 화면 점검 — 대비·누르는 곳 크기·넘침·잘림·겹침·글꼴 등. 앱 자신의 화면 점검(tests/ui_audit)도 같은 것을 쓴다
 AUDIT_JS = r"""(() => {
       const vw = innerWidth, mobile = vw <= 480, cap = (a) => a.slice(0, 15);
+      // 닫힌 접기 상자(details) 안 — 브라우저에 따라 크기가 남아 보이지 않는 단추를 겹침·크기로 쟀다 (앱 자신의 인계 카드: 접힌 '이어서 할 일'의 단추)
+      const inClosed = (el) => { const d = el.closest("details:not([open])"); if (!d) return false; const sm = el.closest("summary"); return !(sm && sm.parentElement === d); };
       const vis = (el) => { const r = el.getBoundingClientRect(), s = getComputedStyle(el);
-        return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && parseFloat(s.opacity) > 0.05; };
+        return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && parseFloat(s.opacity) > 0.05 && !inClosed(el)
+          && (!el.checkVisibility || el.checkVisibility()); };
+      // 스크롤 상자 밖으로 밀려나 안 보이는 요소 — 읽을 수도 누를 수도 없다 (대화 흐름 위로 스크롤된 카드의 단추를 머리 띠의 단추와
+      // 겹친다고 잘못 알렸다). 넘침을 자르는 조상의 보이는 영역과 하나도 겹치지 않으면 재지 않는다
+      const clipBox = new Map();
+      // 보이는 부분 — 넘침을 자르는 조상들의 영역과 겹친 곳 (하나도 안 겹치면 null)
+      const shownRect = (el, r0) => {
+        let r = { left: r0.left, top: r0.top, right: r0.right, bottom: r0.bottom };
+        for (let e = el.parentElement; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
+          let c = clipBox.get(e);
+          if (c === undefined) {
+            const st = getComputedStyle(e);
+            c = /(auto|scroll|hidden|clip)/.test(st.overflowX + st.overflowY) ? e.getBoundingClientRect() : null;
+            clipBox.set(e, c);
+          }
+          if (c) r = { left: Math.max(r.left, c.left), top: Math.max(r.top, c.top), right: Math.min(r.right, c.right), bottom: Math.min(r.bottom, c.bottom) };
+          if (r.right - r.left <= 1 || r.bottom - r.top <= 1) return null;
+        }
+        return { ...r, width: r.right - r.left, height: r.bottom - r.top };
+      };
+      const scrolledOut = (el) => !shownRect(el, el.getBoundingClientRect());
       const name = (el) => el.id ? "#" + el.id : el.tagName.toLowerCase() + (el.classList.length ? "." + [...el.classList].slice(0, 2).join(".") : "");
       // 글자 단위로 자른다 — UTF-16 단위로 자르면 이모지가 반쪽(외톨이 서로게이트)이 되어 결과 JSON 전체를 쓰지 못했다
       const txt = (el) => [...(el.innerText || el.value || el.getAttribute("aria-label") || "").trim().replace(/\s+/g, " ")].slice(0, 30).join("");
@@ -206,7 +228,7 @@ AUDIT_JS = r"""(() => {
         return other ? { a: items[0], b: other } : null;
       };
       for (const el of (document.body ? document.body.querySelectorAll("*") : [])) {
-        if (!vis(el) || ["SCRIPT", "STYLE", "SVG", "PATH"].includes(el.tagName.toUpperCase()) || behind(el)) continue;
+        if (!vis(el) || ["SCRIPT", "STYLE", "SVG", "PATH"].includes(el.tagName.toUpperCase()) || behind(el) || scrolledOut(el)) continue;
         const s = getComputedStyle(el);
         const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
         const off = el.disabled || el.closest("[disabled],[aria-disabled='true']");
@@ -253,7 +275,7 @@ AUDIT_JS = r"""(() => {
             const sz = { el: name(el), text: txt(el), w: Math.round(r.width), h: Math.round(r.height) };
             if (r.width < 24 || r.height < 24) out.tiny_targets.push(sz);
             else if (mobile && (r.width < 44 || r.height < 44)) out.small_targets.push(sz);
-            if (hits.length < 150) hits.push([el, r]);
+            if (hits.length < 150) hits.push([el, shownRect(el, r) || r]);  // 겹침은 보이는 부분끼리 — 스크롤로 반쯤 가려진 단추
           }
           if (ctrls.length < 200) ctrls.push(el);
         }
@@ -270,11 +292,26 @@ AUDIT_JS = r"""(() => {
       }
       out.focus_hidden = rings(ctrls);
       for (const [cls, items] of Object.entries(btns)) { const m = mismatch(items); if (m) out.button_mismatch.push({ cls, ...m }); }
+      // 떠 있는 판(펼친 메뉴·팝오버 — fixed·absolute 이고 큰 것)이 그 아래 화면을 덮은 곳은 일부러 겹친 것이다. 겹친 자리에서 위에 보이는
+      // 것이 그런 판 안에 있고 둘 중 하나만 그 판 안이면 겹침으로 세지 않는다 (판 안의 단추끼리 겹친 것은 그대로 센다)
+      const floatPanel = (p) => {
+        for (let e = p; e && e !== document.body; e = e.parentElement) {
+          const st = getComputedStyle(e);
+          if (st.position !== "fixed" && st.position !== "absolute") continue;
+          const r = e.getBoundingClientRect();
+          if (r.width * r.height >= 40000) return e;
+        }
+        return null;
+      };
       for (let i = 0; i < hits.length; i++) for (let j = i + 1; j < hits.length; j++) {
         const [a, ra] = hits[i], [b, rb] = hits[j];
         if (a.contains(b) || b.contains(a)) continue;
         const w = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left), h = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
-        if (w > 4 && h > 4) out.overlap.push({ a: name(a), b: name(b) });
+        if (!(w > 4 && h > 4)) continue;
+        const top = document.elementFromPoint(Math.max(ra.left, rb.left) + w / 2, Math.max(ra.top, rb.top) + h / 2);
+        const L = top && floatPanel(top);
+        if (L && L.contains(a) !== L.contains(b)) continue;
+        out.overlap.push({ a: name(a), b: name(b) });
       }
       const sw = document.documentElement.scrollWidth;
       if (sw > vw + 1) {
@@ -681,6 +718,8 @@ def main() -> int:
             cur.update(text=res.get("text") or "", links=res.get("links") or [], pw=bool(res.get("pw")))
         cur.update(ok=True, title=res.get("title"), found=res.get("found", []) + [t for t in res.get("missing", []) if t not in miss],
                    missing=miss, selectors_missing=res.get("smissing", []))
+        if cur.get("_seen"):
+            cur["controls"] = {"seen": dict(list(cur["_seen"].items())[:200]), "used": sorted(cur.get("_used") or [])[:200]}
         w, h = int(p.get("width") or 1280), int(p.get("height") or 800)
         full = min(max(h, int(res.get("height") or h)), 6000) if p.get("full_page", True) else h
         view.resize(w, full)
@@ -735,6 +774,49 @@ def main() -> int:
       el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true }));
       return "";
     })(%s)"""
+    # 화면에 보이는 누를 수 있는 것(단추·링크·펼치기·고르기) — 동작 하나마다·확인 직전에 모아, 어느 케이스도 누르지 않은 단추를 툴킷이
+    # 알린다 (실험: 저장 뒤 알림에 뜨는 '열기'·'엑셀로 열기'를 누르는 케이스가 없어 동작하지 않는 단추가 검증을 통과했다).
+    # 같은 글의 단추가 여러 줄에 있으면(줄마다 '모듈 바꾸기') 하나로 센다 — 이름은 태그·id·보이는 글
+    # 같은 단추는 하나로 센다 — 개수·번호가 붙은 글('전체 3' = '전체 4')은 숫자를 지우고, 글이 데이터에서 온 단추(data-* 값이 글에 든 태그·
+    # 항목 이름 단추)는 글 대신 모양(태그·id·data 속성 이름)으로. 클래스는 고른 상태에 따라 바뀌어 쓰지 않는다 (실험 197: '전체 3·4·5'와
+    # 태그 이름마다 다른 단추로 세어 개수만 다른 화면 케이스를 여섯 개 더 만들었다)
+    CTRL_KEY = """const ctrlKey = (el) => { const t = (el.innerText || el.value || el.getAttribute("aria-label") || el.title || "")
+        .trim().replace(/\\s+/g, " ").slice(0, 40);
+        const data = [...el.attributes].filter((a) => a.name.startsWith("data-"));
+        const fromData = data.some((a) => a.value && t.includes(a.value));
+        const shape = el.tagName.toLowerCase() + (el.id ? "#" + el.id : "") + (data.length ? "[" + data.map((a) => a.name).sort().join(",") + "]" : "");
+        return [shape + "|" + (fromData ? "*" : t.replace(/[0-9]+/g, "#")), t || (el.id ? "#" + el.id : el.tagName.toLowerCase())]; };"""
+    CONTROLS_JS = """(() => { %s const out = {};
+      const q = "button, a[href], [role=button], input[type=button], input[type=submit], input[type=reset], summary, select";
+      for (const el of document.querySelectorAll(q)) {
+        const r = el.getBoundingClientRect(), st = getComputedStyle(el);
+        if (!r.width || !r.height || st.visibility === "hidden" || el.disabled || el.closest("[hidden],[aria-hidden=true]")) continue;
+        const [k, t] = ctrlKey(el); out[k] = t; }
+      return JSON.stringify(out); })()""" % CTRL_KEY
+    # 동작이 쓴 단추 — 누른 요소(안의 글자를 눌렀어도 그 단추), 폼 입력칸에서 Enter 면 그 폼의 제출 단추
+    USED_JS = """((sel, enter) => { %s let el; try { el = sel ? document.querySelector(sel) : document.activeElement; } catch (e) { el = null; }
+      if (!el) return "[]";
+      const c = el.closest("button, a[href], [role=button], input[type=button], input[type=submit], input[type=reset], summary, select") || el;
+      const got = [ctrlKey(c)[0]];
+      if (enter && el.form) for (const b of el.form.querySelectorAll("button:not([type=button]), input[type=submit]")) got.push(ctrlKey(b)[0]);
+      return JSON.stringify(got); })(%%s, %%s)""" % CTRL_KEY
+
+    def note_controls(raw):
+        try:
+            seen = json.loads(raw) if isinstance(raw, str) else {}
+        except ValueError:
+            seen = {}
+        if isinstance(seen, dict) and state["cur"] is not None:
+            state["cur"].setdefault("_seen", {}).update(seen)
+
+    def note_used(raw):
+        try:
+            used = json.loads(raw) if isinstance(raw, str) else []
+        except ValueError:
+            used = []
+        if isinstance(used, list) and state["cur"] is not None:
+            state["cur"].setdefault("_used", set()).update(str(x) for x in used)
+
     AIM_JS = """((sel, focus) => {
       let el; try { el = sel ? document.querySelector(sel) : document.activeElement; } catch (e) { el = null; }
       if (!el) return JSON.stringify({ missing: true });
@@ -822,6 +904,21 @@ def main() -> int:
             done()
             return
         a = acts[0]
+        if not set(a) <= {"wait_ms", "dialog"} and not state["cur"].get("_snap_" + str(len(acts))):
+            # 이 동작 전의 화면에 있던 단추를 모은 뒤 동작한다 (앞 동작으로 뜬 알림·창의 단추도 센다)
+            state["cur"]["_snap_" + str(len(acts))] = True
+            sel = a.get("click") if a.get("click") is not None else a.get("dblclick") if a.get("dblclick") is not None else (
+                a.get("on") if a.get("press") is not None else a.get("fill"))
+            enter = a.get("press") is not None and str(a["press"]).lower() in ("enter", "return")
+
+            def snapped(raw):
+                note_controls(raw)
+                if sel is None and not enter:
+                    return run_actions(idx, acts, done)
+                view.page().runJavaScript(USED_JS % (json.dumps(sel), "true" if enter else "false"), 0,
+                                          lambda r: (note_used(r), run_actions(idx, acts, done)))
+            view.page().runJavaScript(CONTROLS_JS, 0, snapped)
+            return
 
         def after(r):
             if idx != state["i"]:
@@ -915,9 +1012,10 @@ def main() -> int:
             "true" if p.get("dump") else "false")
         idx = state["i"]
 
-        def check():
+        def check():  # 마지막 모습의 단추도 모은다 (마지막 동작으로 뜬 알림의 '열기' 같은 것)
             if idx == state["i"]:
-                QTimer.singleShot(150 if p.get("actions") else 0, lambda: idx == state["i"] and view.page().runJavaScript(js, 0, lambda r: checked(r, idx)))
+                QTimer.singleShot(150 if p.get("actions") else 0, lambda: idx == state["i"] and view.page().runJavaScript(
+                    CONTROLS_JS, 0, lambda c: (note_controls(c), idx == state["i"] and view.page().runJavaScript(js, 0, lambda r: checked(r, idx)))))
 
         QTimer.singleShot(int(p.get("wait_ms") or 800), lambda: run_actions(idx, list(p.get("actions") or []), check))
 

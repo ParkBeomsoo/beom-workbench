@@ -127,9 +127,9 @@ class Attendant:
         w, t = self.write, self.t
         reqs = reviews.get("requirements") or []
         exp = reviews.get("expectations") or []
-        # 앱과 같은 제목 — 계획과 함께 받는 첫 확인은 '시작 전 확인'(끝에 한 번이면 '마지막 확인'), 그 뒤에 다시 받는 확인은 무엇을 받는지로
+        # 앱과 같은 제목 — 계획과 함께 받는 첫 확인은 '시작 전 확인'('추천대로 진행'이면 '완성 후 확인'), 그 뒤에 다시 받는 확인은 무엇을 받는지로
         if plan:
-            title = "마지막 확인" if (d.get("run") or {}).get("confirm_at") == "end" else "시작 전 확인"
+            title = "완성 후 확인" if (d.get("run") or {}).get("confirm_at") == "end" else "시작 전 확인"
         else:
             title = "요구사항과 합격 기준" if (reqs or exp) else "확인할 항목"
         w("\n" + t(title))

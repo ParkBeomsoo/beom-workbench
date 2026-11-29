@@ -1,7 +1,9 @@
 """자동 실행용 도구 — 실행기가 띄운 Claude Code 에서만 쓰인다(BEOM_WORKBENCH_RUN). 권한 판단과 사람에게 묻기."""
 from __future__ import annotations
 
+from beom_workbench.common.relpath import clean as _relclean
 import json
+import time
 import os
 import re
 import sys
@@ -13,8 +15,129 @@ from beom_workbench.server import mcp, settings
 
 
 def _policy_docs(run: dict) -> list[str]:
-    g = run.get("guides") or {}
-    return (g.get("hubs") or []) + (g.get("docs") or [])
+    g, b = run.get("guides") or {}, run.get("base_guides") or {}  # 기획 기준 폴더의 규칙 문서도
+    return (g.get("hubs") or []) + (g.get("docs") or []) + (b.get("hubs") or []) + (b.get("docs") or [])
+
+
+def _naming_unread(run: dict) -> list[str]:
+    """찾아 둔 이름 사전(대상 폴더·기획 기준 폴더) 중 이번 실행에서 에이전트가 연 기록이 없는 것 — 글로 바꾼 사본을 열었어도 읽은 것.
+    사용자가 사전을 따르지 않기로 했으면 묻지 않는다."""
+    from beom_workbench.core import rulechoice
+    if rulechoice.choice(run, "naming") == "free":
+        return []
+    out = []
+    for g in (run.get("guides") or {}, run.get("base_guides") or {}):
+        for n in g.get("naming") or []:
+            if _unread_docs(run, [n]) and _unread_docs(run, [(g.get("texts") or {}).get(n) or n]):
+                out.append(n)
+    return out
+
+
+def _dev_map_refs(run: dict) -> list[str]:
+    """정책서 '개발 참고' 표에서 기존 코드를 쓰거나 고친다는 줄의 파일 경로."""
+    from beom_workbench.core import brief
+    try:
+        policy = (brief.folder(run["target_root"]) / "정책서.md").read_text(encoding="utf-8")
+    except OSError:
+        return []
+    out = []
+    for head, rows in brief._tables(brief._section(policy, "개발 참고")):
+        ki = next((k for k, x in enumerate(head) if "새로" in x or "수정" in x or "사용" in x), None)
+        fi = next((k for k, x in enumerate(head) if "파일" in x or "경로" in x), None)
+        if ki is None or fi is None:
+            continue
+        out += [c[fi].strip().strip("`") for c in rows if len(c) > max(ki, fi) and c[ki].strip()[:2] in ("사용", "수정")]
+    return out
+
+
+def _references_unsearched(run: dict) -> str | None:
+    """기획서 '참고 서비스'를 웹에서 찾아본 기록 없이 아는 범위로만 썼나 — 웹이 허용된 실행에서 (간단히 깊이는 빼도 된다고 했다).
+    실험 181: 웹이 허용됐는데 '웹 검색 없이 아는 범위에서만 적음'으로 넘겼다. 기록(검색·연 페이지)으로 본다."""
+    from beom_workbench.core import brief
+    if (run.get("depth") or "standard") == "quick" or not _agent_ran(run):
+        return None
+    try:
+        if inbox.decide(run, "web") == "refuse":
+            return None
+    except (KeyError, TypeError):  # 권한 규칙이 없는 기록 — 웹이 허용됐는지 모르면 묻지 않는다
+        return None
+    try:
+        plan = (brief.folder(run["target_root"]) / "기획서.md").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    sec = brief._section(plan, "참고 서비스")
+    if not sec.strip() or "해당 없음" in sec or "http" in sec:
+        return None
+    searched = _opened_urls(run) or any(str(it.get("tool") or "").split("__")[-1] in ("WebSearch", "web_search")
+                                        for e in inbox.events(settings, run["id"])[0] if e.get("kind") == "agent"
+                                        for it in e.get("items") or [])
+    if searched:
+        return None
+    return ("기획서 '참고 서비스'를 웹에서 찾아본 기록 없이 썼다 — 웹 검색으로 같은 분야 서비스 2~3곳을 찾아 실제로 연 페이지 주소와 함께 "
+            "무엇을 어떻게 하는지 적는다. 비교할 서비스가 정말 없는 기능이면 그 절에 '해당 없음 — 까닭'을 쓴다")
+
+
+def _brief_check(run: dict, changes) -> dict:
+    """기획 패키지 점검 — brief.check 에 이 실행의 사실(이름 사전을 열었나)을 더한다."""
+    from beom_workbench.core import brief
+    cited = [Path(str(a)).name for a in _attachments_of(run)] + [r.split("「")[0].split(" (")[0] for g in (run.get("guides") or {},
+             run.get("base_guides") or {}) for r in g.get("refs") or []]  # 첨부·프로젝트 문서도 '그대로 따름'의 근거다
+    out = brief.check(run["target_root"], _policy_docs(run), changes, _user_words(run), _bases(run), extra_sources=cited)
+    rows = _dev_map_refs(run)
+    unopened = _evidence_unopened(run, rows)
+    if unopened:
+        text = ("정책서 '개발 참고'의 사용·수정 줄에 든 기존 파일을 이번 실행에서 연 기록이 없음: " + ", ".join(unopened[:6])
+                + " — 열어서 그 함수·설정이 이번 용도에 맞는지 확인한 뒤 적는다 (맞지 않으면 '새로')")
+        out = {**out, "ok": False, "problems": [*out.get("problems", []), text],
+               "findings": [*out.get("findings", []), {"level": "problem", "code": "dev_map_unopened", "text": text}]}
+    lazy = _references_unsearched(run)
+    if lazy:
+        out = {**out, "ok": False, "problems": [*out.get("problems", []), lazy],
+               "findings": [*out.get("findings", []), {"level": "problem", "code": "reference_not_searched", "text": lazy}]}
+    from beom_workbench.core import scope as _scope
+    basis = _scope.missing(run) if (brief.folder(run["target_root"]) / "화면설계.md").is_file() else None
+    if basis:
+        out = {**out, "ok": False, "problems": [*out.get("problems", []), basis],
+               "findings": [*out.get("findings", []), {"level": "problem", "code": "scope_unset", "text": basis}]}
+    conv = _conventions_unread(run)
+    if conv:
+        out = {**out, "ok": False, "problems": [*out.get("problems", []), conv],
+               "findings": [*out.get("findings", []), {"level": "problem", "code": "conventions_unread", "text": conv}]}
+    unread = _naming_unread(run)
+    if unread:
+        text = ("이름 사전·명명 규칙을 연 기록이 없음: " + ", ".join(unread[:4]) + " — 열어 읽고, 정책서·화면 설계의 항목·필드·화면 이름을 "
+                "사전의 단어·표기로 맞춘다. 사전에 없는 단어를 새로 쓰면 정책서에 그 단어와 까닭을 적는다")
+        out = {**out, "ok": False, "problems": [*out.get("problems", []), text],
+               "findings": [*out.get("findings", []), {"level": "problem", "code": "naming_unread", "text": text}]}
+    return out
+
+
+def _conventions_unread(run: dict) -> str | None:
+    """기존 화면이 있는 기준 저장소 위에서 화면설계를 썼는데 기존 화면 규칙을 뽑아 본 기록이 없다 — 사실로만 본다 (도구를 불렀나).
+    실제 백오피스 기획에서 셸·읽기로 코드를 훑기만 해, 번호·이름 열 더블클릭 같은 필드 동작을 놓쳤다."""
+    from beom_workbench.core import brief, conventions
+    if not _bases(run) and not run.get("context_project"):
+        return None
+    if not (brief.folder(run["target_root"]) / "화면설계.md").is_file():
+        return None
+    from beom_workbench.core import scope as _scope
+    if _scope.is_new(_scope.get(run)) or (_scope.get(run) or {}).get("design") in ("restyle", "redesign"):
+        return None  # 기존 화면을 따르지 않고 새로 그린다 (범위: 새 프로그램·디자인을 바꾸는 작업)
+    if any(e.get("kind") == "ui_conventions" for e in inbox.events(settings, run["id"])[0]):
+        return None
+    try:
+        root = _conventions_root(run, "")
+        if not isinstance(root, dict) and not conventions.ui_files(root, limit=20)[1]:
+            return None  # 기준 저장소에 화면이 없다 (여럿이라 고르게 한 경우는 화면이 있다)
+    except Exception:  # noqa: BLE001 — 확인하지 못하면 막지 않는다
+        return None
+    return ("기준 저장소의 기존 화면 규칙을 뽑아 본 기록이 없다 — wb_ui_conventions(root=화면 프로젝트 폴더, near=[비슷한 기존 화면 파일])로 "
+            "공통 부품의 쓰는 방식(shared)과 필드별 동작(field_actions — 예: 번호 열 더블클릭 → 상세)을 보고 화면설계·와이어프레임에 맞춘다")
+
+
+def _bases(run: dict) -> list[str]:
+    """기획 기준 폴더 — 기획의 기존 자산(점검이 '그대로 따름'·개발 참고 경로를 여기서도 찾는다)."""
+    return [run["base_dir"]] if run.get("base_dir") else []
 
 
 def _run() -> dict | None:
@@ -73,6 +196,13 @@ def approve_action(tool_name: str, input: dict, escalation: bool = False) -> str
         inbox.log(settings, run["id"], "permission", tool=tool_name, permission_kind="commands", decision="refuse",
                   what=mask_command(str((input or {}).get("command"))[:160]), why="foreground_server")
         return json.dumps({"behavior": "deny", "message": inbox.SERVER_HINT}, ensure_ascii=False)
+    if tool_name in ("Bash", "PowerShell"):
+        from beom_workbench.core import killguard
+        found = killguard.outside(run, str((input or {}).get("command") or ""))
+        if found:  # 이 실행이 띄우지 않은 프로세스를 끝내는 명령 — 사실(에이전트의 프로세스 계보)로 막는다
+            inbox.log(settings, run["id"], "permission", tool=tool_name, permission_kind="commands", decision="refuse",
+                      what=mask_command(str((input or {}).get("command"))[:160]), why="kill_outside")
+            return json.dumps({"behavior": "deny", "message": killguard.message(found)}, ensure_ascii=False)
     if tool_name in ("Bash", "PowerShell") and _SHELL_WRITE.search(str((input or {}).get("command") or "")):
         from beom_workbench import hookgate
         why = hookgate.verdict(run, "Write", {"file_path": str(root / "_shell_write")})
@@ -312,6 +442,282 @@ def wb_task(task: str, paths: list[str] | None = None, name: str = "", path: str
 
 
 @mcp.tool()
+def wb_person_step(title: str, steps: list[str], why: str, provides: str = "", name: str = "") -> dict:
+    """사람만 할 수 있는 단계를 사용자에게 맡긴다 — 계정 만들기·로그인·약관 동의·API 키 발급·인증 파일 받기 (큰 모델 내려받기는 허락만 받고 직접 한다). 대신하지 못하는
+    단계 때문에 기능을 빼거나 가짜로 채우지 않고, 사용자가 지금 해서 완성할지 나중에 할지 고르게 한다.
+    steps: 사용자가 할 일을 차례로 (어디서 무엇을 누르는지 — 공식 페이지 주소와 함께). why: 무엇을 위해 필요한지 한 줄.
+    provides: "secret"(API 키 같은 비밀 값 — name 은 환경 변수 이름, 툴킷이 대상 폴더 .env 에 넣고 값은 너에게 보이지 않는다) ·
+    "file"(인증 파일 등 — name 은 대상 폴더 안의 놓을 경로, git 에서 뺀다) · ""(사용자가 하기만 하면 되는 단계).
+    답: {"done": true, "secret_set"|"file_set": …} 이면 그것으로 실제로 연결해 완성한다 (코드는 .env·그 파일을 읽는다). {"later": true} 면
+    사용자가 나중에 하면 바로 쓰이게 연결 코드와 설정 자리를 만들어 두고 화면·README 에 할 일을 적는다 — 위험 항목에만 적고 빼지 않는다."""
+    from beom_workbench.core import personstep
+    run = _run()
+    if run is None:
+        return {"ok": False, "error": "자동 실행 밖"}
+    steps = [str(s).strip() for s in steps or [] if str(s).strip()][:12]
+    if not str(title).strip() or not steps or not str(why).strip():
+        return {"ok": False, "error": "title·steps(사용자가 할 일 차례)·why 가 필요하다"}
+    provides = str(provides or "").strip()
+    if provides not in ("", "secret", "file"):
+        return {"ok": False, "error": "provides 는 \"secret\" · \"file\" · \"\" 중 하나"}
+    if provides == "secret" and not personstep.valid_name(name):
+        return {"ok": False, "error": "provides=secret 이면 name 에 환경 변수 이름 (예: SERVICE_API_KEY — 대문자·숫자·_)"}
+    if provides == "file":
+        rel = _relclean(name)
+        if not rel or Path(rel).is_absolute() or ".." in Path(rel).parts:
+            return {"ok": False, "error": "provides=file 이면 name 에 대상 폴더 안의 놓을 경로 (예: secrets/client_secret.json)"}
+        name = rel
+    nl = chr(10)
+    body = (f"**{str(title).strip()}** — {str(why).strip()}" + nl * 2 + nl.join(f"{i}. {s}" for i, s in enumerate(steps, 1))
+            + (nl * 2 + "값은 이 PC 의 작업 폴더 `.env` 에만 저장되고 에이전트에게 보이지 않습니다." if provides == "secret" else "")
+            + (nl * 2 + f"고른 파일은 작업 폴더의 `{name}` 로 복사되고 git 에서 빠집니다." if provides == "file" else ""))
+    ans = inbox.ask(settings, run["id"], "question", {
+        "question": body, "choices": [personstep.DONE, personstep.LATER], "summary": f"사용자가 할 단계: {str(title).strip()}",
+        "step": {"title": str(title).strip(), "provides": provides, "name": name}})
+    if ans.get("timeout"):
+        return {"ok": False, "timeout": True}
+    later = ans.get("choice") == personstep.LATER
+    out = {"ok": True, "done": not later, "later": later, **{k: ans[k] for k in ("secret_set", "file_set", "file_error", "text") if k in ans}}
+    if not later and provides and not (ans.get("secret_set") or ans.get("file_set")):
+        out["note"] = "사용자가 했다고 했지만 값·파일은 주지 않았다 — 그 단계가 끝났는지 프로그램이 실행할 때 확인하게 하고, 없으면 할 일을 보여 준다"
+    return out
+
+
+@mcp.tool()
+def wb_media_look(path: str) -> dict:
+    """만든 결과 파일을 본다 — 길이·해상도·초당 프레임·소리 크기(평균·최고)와, 영상이면 장면 그림 몇 장(.beom/looks-media/). 그림은
+    Read 로 열어 요청·컨셉에 맞는지 직접 판단한다 (요청한 대상이 실제로 보이고 들리는지, 해상도·소리가 쓰일 곳에 맞는지). 본 결과는 인계 카드의
+    '만든 결과'에 실려 사용자가 그림을 보고 파일을 열어 들어 본다. path: 대상 폴더 안의 결과 파일."""
+    from beom_workbench.core import mediafacts
+    run = _run()
+    if run is None:
+        return {"ok": False, "error": "자동 실행 밖"}
+    root = Path(run["target_root"]).resolve()
+    f = (root / _relclean(path)).resolve() if not Path(str(path)).is_absolute() else Path(str(path)).resolve()
+    if not f.is_relative_to(root) or not f.is_file():
+        return {"ok": False, "error": f"대상 폴더 안의 결과 파일이 아니다: {path}"}
+    got = mediafacts.facts(f)
+    shots = mediafacts.frames(f, root / ".beom" / "looks-media")
+    rel = f.relative_to(root).as_posix()
+    rel_shots = [Path(x).resolve().relative_to(root).as_posix() for x in shots]
+    inbox.log(settings, run["id"], "media_look", path=rel, facts={k: v for k, v in got.items() if k != "mtime"}, frames=rel_shots)
+    return {"ok": True, "path": rel, "facts": got, "summary": mediafacts.summary(got), "frames": [str(x) for x in shots],
+            **({"note": "장면 그림을 뽑지 못했다 — ffmpeg 가 없거나 영상이 아니다 (소리는 사실로만 본다)"} if not shots and got.get("video") else {})}
+
+
+@mcp.tool()
+def wb_model_fetch(source: str, files: list[str] | None = None, dest: str = "", wait_seconds: int = 0, stop: bool = False,
+                   retry: bool = False) -> dict:
+    """AI 모델(가중치) 내려받기 — 셸로 받지 않는다 (셸은 시간 제한에 끊기고 진행이 안 보인다). source: 모델 허브 저장소 이름
+    (예: 'org/model-name') 또는 파일 주소(https). files: 받을 파일 패턴 (예: ['*.json', 'model-fp16.safetensors'] — 저장소에 같은
+    모델이 여러 형식으로 들어 있으면 쓸 것만; 고르지 않으면 툴킷이 형식 목록과 크기를 돌려준다). dest: 대상 폴더 안 저장 자리
+    (기본 models/<이름>, git 에서 뺀다) — 프로그램은 그 폴더에서 읽는다 (from_pretrained(경로) 등). 툴킷이 공식 목록으로 크기·
+    체크섬·리비전을 읽고 남은 디스크를 확인해 사용자에게 한 번 묻고, 떼어 낸 프로세스로 받는다 — 라운드가 끝나도 이어 가고, 끊기면
+    다시 부르면 멈춘 곳부터 받는다. 같은 source 로 다시 부르면 진행을 보고, wait_seconds 를 주면 그만큼(최대 540초) 기다렸다
+    돌려준다 — 그동안 다른 일을 해도 된다. stop=True 는 그만둔다(인계에 '이어 받기'로 남기지 않는다). 실패하면 까닭을 돌려준다 —
+    네트워크 문제면 다시 부르면 이어 받고, 그 밖은 retry=True 로 다시 시도한다. 사용자 계정이 필요한 모델(로그인·약관 동의·토큰)이면
+    state='needs_access' 와 할 일을 돌려준다 — wb_person_step(provides="secret", name="HF_TOKEN")으로 맡긴다.
+    받은 뒤에는 그 모델로 실제 결과를 만들어 wb_media_look 으로 본다 (대체 경로의 결과는 그 모델을 확인한 것이 아니다)."""
+    from beom_workbench.core import jobs as _jobs, modelfetch as mf
+    run = _run()
+    if run is None:
+        return {"ok": False, "error": "자동 실행 밖"}
+    src = str(source or "").strip()
+    if not src or (not mf.is_url(src) and src.count("/") != 1):
+        return {"ok": False, "error": "source 는 'org/model-name' 꼴의 허브 저장소 이름이나 https 파일 주소"}
+    root = Path(run["target_root"]).resolve()
+    name = (Path(urllib_parse_path(src)).name if mf.is_url(src) else src.split("/")[1]) or "model"
+    rel = _relclean(dest) if dest else f"models/{Path(name).stem if mf.is_url(src) else name}"
+    out = (root / rel).resolve()
+    if not out.is_relative_to(root) or out == root:
+        return {"ok": False, "error": f"dest 는 대상 폴더 안의 하위 폴더: {dest}"}
+    cur = mf.states(settings, run["id"]).get(src) or {}
+
+    def progress(s: dict) -> dict:
+        return {"done": mf.gb(s.get("done_bytes", 0)), "total": mf.gb(s.get("total_bytes", 0)), "file": s.get("file", ""),
+                "dest": Path(s["dest"]).relative_to(root).as_posix() if s.get("dest") and Path(s["dest"]).is_relative_to(root) else rel}
+
+    if stop:
+        if not cur:
+            return {"ok": False, "error": f"'{src}' 내려받기가 없다"}
+        mf.stop(cur)
+        mf.save(settings, run["id"], src, abandoned=True, state=cur.get("state") if cur.get("state") == "done" else "stopped")
+        inbox.log(settings, run["id"], "model_fetch", source=src, state="stopped", by="agent")
+        return {"ok": True, "state": "stopped", "note": "그만뒀다 — 인계에 '이어 받기'로 남기지 않는다 (까닭은 risks 에)"}
+    if cur.get("state") == "downloading" and mf.alive(cur):
+        deadline = time.monotonic() + max(0, min(int(wait_seconds or 0), _jobs.MAX_WAIT))
+        while time.monotonic() < deadline:
+            time.sleep(2)
+            cur = mf.states(settings, run["id"]).get(src) or cur
+            if cur.get("state") != "downloading" or not mf.alive(cur):
+                break
+        if cur.get("state") == "downloading" and mf.alive(cur):
+            return {"ok": True, "state": "downloading", **progress(cur), "note": "받는 중 — 다른 일을 하다가 다시 부르거나 wait_seconds 로 기다린다"}
+    import fnmatch as _fn
+    same = not files or all(any(_fn.fnmatch(n, p) or n == p for n in cur.get("files") or []) for p in files)
+    if cur.get("state") == "done" and Path(cur.get("dest") or out).is_dir() and same:
+        if not cur.get("logged_end"):
+            inbox.log(settings, run["id"], "model_fetch", source=src, state="done", bytes=cur.get("total_bytes"), dest=rel)
+            mf.save(settings, run["id"], src, logged_end=True)
+        return {"ok": True, "state": "done", **progress(cur), "files": cur.get("files"),
+                "note": "받았다 — 이 모델로 실제 결과를 만들어 wb_media_look 으로 본다"}
+    if cur.get("state") == "failed" and not cur.get("transient") and not retry:  # 실패를 조용히 다시 시작하지 않는다
+        if int(cur.get("status") or 0) in (401, 403):
+            return _model_access(src, mf.token(root))
+        return {"ok": False, "state": "failed", "error": cur.get("error") or "내려받기 실패",
+                "recovery": "까닭을 고친 뒤 retry=True 로 다시 시도하거나, 다른 모델·파일을 고른다 (그만두려면 stop=True)"}
+    tok = mf.token(root)
+    try:
+        lst = mf.listing(src, tok)
+    except mf.FetchError as e:
+        if e.status in (401, 403):
+            return _model_access(src, tok)
+        return {"ok": False, "error": str(e), **({"transient": True, "note": "네트워크 문제 — 다른 일을 먼저 하고 다시 부른다"} if e.transient else {})}
+    chosen = mf.pick(lst["files"], files)
+    listed = [{"name": f["name"], "size": mf.gb(f["size"])} for f in lst["files"]][:80]
+    if not chosen:
+        return {"ok": False, "error": "고른 파일이 없다", "available": listed}
+    formats = mf.weight_formats(chosen)
+    if not files and len(formats) > 1:  # 같은 모델이 여러 형식으로 들어 있다 (사실) — 통째로 받지 않고 쓸 것을 고르게 한다
+        return {"ok": False, "error": f"이 저장소에는 가중치가 여러 형식({', '.join(formats)})으로 들어 있다 — 프로그램이 읽을 형식만 files 로 고른다",
+                "available": listed}
+    if lst.get("gated") and not tok:
+        return _model_access(src, tok)
+    total = sum(f["size"] for f in chosen)
+    have = sum((out / f["name"]).stat().st_size for f in chosen if (out / f["name"]).is_file())
+    free = mf.free_bytes(out)
+    need = max(0, total - have)
+    if free and need > free:
+        return {"ok": False, "error": f"디스크가 모자란다 — 받을 것 {mf.gb(need)}, 남은 공간 {mf.gb(free)}",
+                "recovery": "더 작은 모델·정밀도를 고르거나 wb_person_ask 로 사용자에게 공간을 비울지 묻는다"}
+    import hashlib as _hl
+    # 허락은 이 파일 묶음에 — 같은 저장소라도 다른(더 큰) 파일을 받으면 크기를 보이고 다시 묻는다
+    key = f"model:{src}:" + _hl.sha1("|".join(sorted(f["name"] for f in chosen)).encode()).hexdigest()[:12]
+    if key not in (run.get("approved_cmds") or []):
+        if inbox.decide(run, "web") == "refuse":
+            return {"ok": False, "error": "규칙상 웹 접속이 허용되지 않아 모델을 받을 수 없다"}
+        ans = inbox.ask(settings, run["id"], "permission", {
+            "summary": f"모델 내려받기: {src} — 파일 {len(chosen)}개 {mf.gb(total)} → {rel} (남은 디스크 {mf.gb(free)}, 받은 뒤 {mf.gb(max(0, free - need))})"
+                       + (f" · 라이선스 {lst['license']}" if lst.get("license") else ""),
+            "tool": "mcp:wb_model_fetch", "input": {"source": src, "files": [f["name"] for f in chosen]}, "permission_kind": "web"})
+        if not ans.get("allow"):
+            return {"ok": False, "error": "사용자가 모델 내려받기를 거절했다", "recovery": "대체 경로로 만들고 인계 risks 에 그 모델을 확인하지 못했다고 적는다"}
+        inbox.update_run(settings, run["id"], lambda r: r.update(approved_cmds=list(dict.fromkeys((r.get("approved_cmds") or []) + [key]))))
+    out.mkdir(parents=True, exist_ok=True)
+    from beom_workbench.core import personstep
+    personstep._ignore(root, rel.rstrip("/") + "/")
+    if cur.get("revision") and lst.get("revision") and cur["revision"] != lst["revision"]:
+        for f in chosen:  # 리비전이 바뀌었다 — 앞 리비전의 조각을 이어 붙이지 않는다
+            (out / (f["name"] + ".part")).unlink(missing_ok=True)
+    mf.start(settings, run["id"], src, chosen, out, tok, lst.get("revision", ""))
+    inbox.log(settings, run["id"], "model_fetch", source=src, state="started", bytes=total, files=len(chosen), dest=rel)
+    return {"ok": True, "state": "downloading", "total": mf.gb(total), "files": len(chosen), "dest": rel,
+            "note": "떼어 낸 프로세스로 받는다 (라운드가 끝나도 이어 간다) — 그동안 이 모델이 필요 없는 일을 하고, 같은 source 로 다시 불러 "
+                    "진행을 보거나 wait_seconds 로 기다린다. 받은 뒤 이 모델로 실제 결과를 만들어 wb_media_look 으로 본다"}
+
+
+@mcp.tool()
+def wb_job(name: str, command: str = "", wait_seconds: int = 0, stop: bool = False, cap_percent: int = 0) -> dict:
+    """몇 분 넘게 걸리는 실행(모델로 만들기·긴 렌더링·긴 변환)은 이 도구로 — 셸에서 백그라운드로 띄우고 sleep 으로 기다리지 않는다
+    (라운드가 끝나면 남은 백그라운드 작업은 꺼지고, 기다리는 명령마다 허락 카드가 뜬다). command 를 주면 대상 폴더에서 떼어 띄운다 —
+    라운드가 끝나도 계속 돌고 출력은 .beom/jobs/<name>.log 에 남는다. command 없이 부르면 상태(도는 중·끝남·실패·멈춤, 경과 분,
+    마지막 출력)를 돌려준다. wait_seconds: 끝날 때까지 최대 그만큼 기다렸다 돌려준다 (한 번에 최대 540초 — 더 기다리려면 다시 부른다;
+    그동안 다른 일을 해도 된다). stop=True 면 끈다. 이 PC 에서 너무 오래 걸리면 잰 속도(출력의 진행률·경과 분)를 근거로 길이·해상도·
+    모델을 바꿀지 사용자에게 묻는다 (wb_person_ask). 셸 문법을 쓰지 말고 프로그램과 인자만 적는다 (예: python -m app render --seconds 10).
+    cap_percent: CPU 사용 상한 — 비우면 사용자가 정한 값, 아직 없으면 툴킷이 이 PC 의 사양·지금 부하로 선택지를 만들어 한 번 묻는다.
+    작업은 낮은 우선순위와 그 비율의 코어로 돌고, 도는 동안의 상태에
+    지금 부하(CPU %, 그래픽카드 사용률·메모리·온도)가 실린다 — 그래픽카드는 툴킷이 직접 막지 못하니 프로그램의 설정(해상도·메모리 아끼기·
+    한 번에 하나)으로 맞춘다."""
+    from beom_workbench.core import jobs as _jobs
+    run = _run()
+    if run is None:
+        return {"ok": False, "error": "자동 실행 밖"}
+    if not _jobs.NAME_RX.match(str(name or "")):
+        return {"ok": False, "error": "name 은 영문·숫자·_.- 로 된 짧은 이름 (예: render-1)"}
+    root = Path(run["target_root"])
+    cur = (run.get("jobs") or {}).get(name)
+    if command:
+        if cur and _jobs.status(cur)["state"] == "running":
+            return {"ok": False, "error": f"'{name}' 이(가) 이미 도는 중 — 상태는 command 없이, 끄려면 stop=True"}
+        # wb_run 과 같은 허락·같은 셸·같은 프로젝트 환경 — 격리 밖에서 라운드를 넘어 도는 일이라 '격리 없이 실행' 규칙을 거친다
+        err = _outside_permit(run, command, "mcp:wb_job", f"긴 작업 시작 (격리 밖 · 라운드가 끝나도 돈다 · 출력은 .beom/jobs/{name}.log)")
+        if err:
+            return err
+        from beom_workbench.core import execenv, machine
+        user_cap = int(run.get("resource_cap") or 0)
+        if not user_cap:  # 쓸 만큼은 사용자가 정한다 — 툴킷이 이 PC 의 사양·지금 부하를 재어 선택지를 만들고 한 번 묻는다
+            ld, cores = machine.load(), os.cpu_count() or 1
+            choices = _jobs.cap_choices(ld, cores)
+            ans = inbox.ask(settings, run["id"], "question", {"question": _jobs.cap_question(ld, cores, machine.gpus()),
+                                                             "choices": [c[0] for c in choices], "origin": "toolkit"})
+            answered = _jobs.parse_cap(ans, choices)
+            if answered:
+                user_cap = answered
+                inbox.update_run(settings, run["id"], lambda r: r.update(resource_cap=answered))
+                inbox.log(settings, run["id"], "resource_cap", cap=answered, load=ld)
+        # 답이 없으면 이번 작업만 가장 가벼운 선택지로 — 사용자 선택으로 저장하지 않는다 (다음 작업 때 다시 묻는다)
+        ceiling = user_cap or _jobs.cap_choices(machine.load(), os.cpu_count() or 1)[0][1]
+        cap = min(int(cap_percent), ceiling) if cap_percent else ceiling  # 에이전트는 사용자가 정한 상한을 낮출 수만 있다
+        job = _jobs.start(root, name, _shell_argv(command), execenv.command_env(root), cap=max(1, min(100, cap)), label=command)
+        inbox.update_run(settings, run["id"], lambda r: r.setdefault("jobs", {}).update({name: job}))
+        inbox.log(settings, run["id"], "job", name=name, state="started", command=mask_command(command[:200]), cap=cap)
+        cur = job
+        if not wait_seconds:
+            return {"ok": True, "state": "running", "log": f".beom/jobs/{name}.log", "cap_percent": cap, "resource_cap": user_cap or None,
+                    "limits": _jobs.LIMITS,
+                    "note": "떼어 띄웠다 — 다른 일을 하다가 wb_job(name, wait_seconds=…) 로 진행을 본다. 끝나면 결과를 wb_media_look 등으로 본다. "
+                            "resource_cap 은 사용자가 정한 사용량이다 — 만드는 프로그램의 사용량 설정 기본값으로 쓴다"}
+    if not cur:
+        return {"ok": False, "error": f"'{name}' 작업이 없다 — command 를 주어 시작한다"}
+    if stop:
+        _jobs.stop(cur)
+        st = _jobs.status(cur)
+        # 에이전트가 정해서 멈춘 것 — 인계에 '다시 돌리기'로 자동으로 붙이지 않는다 (까닭은 에이전트가 risks 에 적는다)
+        inbox.update_run(settings, run["id"], lambda r: (r.get("jobs") or {}).get(name, {}).update(stopped_by="agent"))
+        inbox.log(settings, run["id"], "job", name=name, state="stopped", minutes=st["minutes"], by="agent")
+        return {"ok": True, **st}
+    deadline = time.monotonic() + max(0, min(int(wait_seconds or 0), _jobs.MAX_WAIT))
+    st = _jobs.status(cur)
+    while st["state"] == "running" and time.monotonic() < deadline:
+        time.sleep(2)
+        st = _jobs.status(cur)
+    if st["state"] != "running" and not cur.get("logged_end"):
+        inbox.log(settings, run["id"], "job", name=name, state=st["state"], exit_code=st["exit_code"], minutes=st["minutes"])
+        inbox.update_run(settings, run["id"], lambda r: (r.get("jobs") or {}).get(name, {}).update(logged_end=True))
+    return {"ok": True, **st}
+
+
+def urllib_parse_path(url: str) -> str:
+    import urllib.parse
+    return urllib.parse.urlparse(url).path
+
+
+def _model_access(src: str, tok: str) -> dict:
+    """사용자 계정이 필요한 모델 — 사람 단계로 맡길 할 일."""
+    steps = [f"https://huggingface.co/{src} 에서 로그인하고 모델 약관(접근 요청)에 동의한다",
+             "https://huggingface.co/settings/tokens 에서 읽기(Read) 토큰을 만든다", "만든 토큰을 이 카드에 넣는다"]
+    return {"ok": False, "state": "needs_access", "error": ("토큰이 맞지 않거나 약관 동의가 안 됐다" if tok else "이 모델은 로그인·약관 동의·토큰이 필요하다"),
+            "person_step": {"title": f"{src} 모델 쓰기 허락", "steps": steps, "provides": "secret", "name": "HF_TOKEN"},
+            "recovery": "wb_person_step 으로 위 단계를 사용자에게 맡기고(했어요면 다시 부른다, 나중에 할게면 대체 경로로 만들고 인계에 남긴다) — "
+                        "모델을 빼거나 선택 기능으로 낮추지 않는다"}
+
+
+@mcp.tool()
+def wb_machine(tools: list[str] | None = None) -> dict:
+    """이 PC 의 사양 — 운영체제·CPU·메모리·그래픽카드(이름·VRAM·드라이버)·대상 폴더 드라이브의 남은 공간·지금 부하·실행 도구의
+    버전 (일반 도구, 대상 폴더의 코드가 띄우는 실행 파일, 그리고 tools 로 물은 실행 파일 이름 — 예: 쓰려는 모델 실행기·변환 도구).
+    툴킷이 읽기만 하는 명령으로 모은다 (허락 카드 없음). 로컬에서 돌릴 모델·해상도·길이·도구를 고를 때 이 사실과 공식 문서로 판단한다.
+    못 읽은 칸은 비어 있다 — 짐작해 채우지 않는다."""
+    from beom_workbench.core import machine
+    run = _run()
+    got = machine.facts(run["target_root"] if run else None, tuple(tools or ())[:12])
+    if run is not None:
+        got["resource_cap"] = run.get("resource_cap")  # 사용자가 정한 사용량(%) — 아직 안 정했으면 비어 있다 (첫 긴 작업 때 묻는다)
+        inbox.log(settings, run["id"], "machine", facts=got)
+    return {"ok": True, **got}
+
+
+@mcp.tool()
 def wb_remove(paths: list[str]) -> dict:
     """대상 폴더 안의 파일·폴더를 지운다 (Remove-Item·rm 대신). 이번 실행에서 만든 것과 .beom/tmp·.beom/helpers 는 바로 지우고,
     실행 전부터 있던 사용자 파일은 셸로 지울 때와 같은 규칙대로 (편집 자동 허용이면 카드). 지운 것은 체크포인트로 되돌릴 수 있다.
@@ -344,21 +750,81 @@ def _native_shot(run: dict, app, width, height) -> dict:
 
 
 @mcp.tool()
-def wb_deps() -> dict:
+def wb_deps(paths: list[str] | None = None) -> dict:
     """의존성 준비 — package.json·requirements.txt·pyproject.toml 을 쓰거나 고친 뒤 부른다. 툴킷이 같은 자리에 설치한다
     (Node: 프로젝트 node_modules · Python: .beom/venv 에 의존성과 pytest·coverage). 내용이 바뀔 때만 다시 설치하고, 권한 규칙대로
     한 번 묻는다. npm install·pip install·가상 환경 만들기를 직접 하지 않는다. 테스트는 wb_task 로 (명령에는 경로 없이 python).
-    검증(wb_port_verify)·화면 찍기는 돌기 전에 스스로 이것을 부른다."""
+    검증(wb_port_verify)·화면 찍기는 돌기 전에 스스로 이것을 부른다. 대상 폴더가 프로젝트 여럿을 담은 저장소면 계획 단계의 파일이 든
+    하위 프로젝트에 설치한다 — 다른 하위 프로젝트가 필요하면 paths=["admin-web"] 처럼 그 폴더를 준다."""
     from beom_workbench.core import deps
     run = _run()
     if run is None:
         return {"ok": False, "error": "자동 실행 밖"}
-    out = deps.ensure(settings, run, Path(run["target_root"]))
+    out = deps.ensure(settings, run, Path(run["target_root"]), paths=[str(x) for x in (paths if isinstance(paths, list) else [paths] if paths else [])])
     failed = [x for x in out["installed"] if not x["ok"]]
+    if failed and all(x.get("transient") for x in failed):  # 시간 초과·네트워크 — 다시 하면 될 일이다
+        out["note"] = ("설치가 시간 초과·네트워크 문제로 끝나지 않았다 (다시 하면 될 일). 사용자에게 묻지 말고 이 설치가 필요 없는 일(코드·"
+                       "다른 확인)을 먼저 한다 — 다음 라운드 전에 툴킷이 다시 시도한다. 끝내 안 되면 툴킷이 인계에 '다시 시도'로 남긴다")
     return {"ok": not failed, **out}
 
 
 _READ_GIT = re.compile(r"\s*git\s+(?:status|diff|log|show|branch\s+--show-current|rev-parse|ls-files|blame)\b(?![^|;&]*[|;&>])", re.I)
+
+
+def _outside_permit(run: dict, cmd: str, tool: str, head: str) -> dict | None:
+    """툴킷이 격리 밖에서 돌리는 명령의 허락 — wb_run 과 wb_job 이 같은 판정을 쓴다 (한쪽만 고쳐져 어긋나지 않게). 막으면 돌려줄
+    오류, 돌려도 되면 None. 순서: 이 실행이 띄우지 않은 프로세스 끝내기 → 명령 종류·'격리 없이 실행' 규칙(거절) → 설치는 wb_deps,
+    테스트·빌드는 wb_task 로 → 사람이 허락한 명령·규칙이 아니면 카드."""
+    root = Path(run["target_root"])
+    from beom_workbench.core import killguard
+    found = killguard.outside(run, cmd)
+    if found:  # 이 실행이 띄우지 않은 프로세스를 끝내는 명령
+        inbox.log(settings, run["id"], "permission", tool=tool, permission_kind="commands", decision="refuse",
+                  what=mask_command(cmd[:160]), why="kill_outside")
+        return {"ok": False, "error": killguard.message(found)}
+    kind = inbox.classify("PowerShell" if sys.platform == "win32" else "Bash", {"command": cmd}, root, [settings.home],
+                          read_roots=inbox.read_roots(run, settings))
+    dk, du = inbox.decide(run, kind), inbox.decide(run, "unsandboxed")
+    if "refuse" in (dk, du):
+        inbox.log(settings, run["id"], "permission", tool=tool, permission_kind=kind if dk == "refuse" else "unsandboxed",
+                  decision="refuse", what=mask_command(cmd[:160]))
+        return {"ok": False, "error": f"규칙상 허용되지 않음 ({inbox.KINDS.get(kind if dk == 'refuse' else 'unsandboxed')}): {cmd[:200]}",
+                "recovery": "다른 방법을 쓰거나 wb_person_ask 로 사용자에게 이유와 함께 묻는다"}
+    if INSTALL_CMD.search(cmd):  # 설치는 툴킷이 프로젝트의 .beom/venv·node_modules 에 한다 — 셸로 깔면 엉뚱한 파이썬에 들어간다
+        inbox.log(settings, run["id"], "permission", tool=tool, permission_kind=kind, decision="redirect", what=mask_command(cmd[:160]))
+        return {"ok": False, "error": REDIRECT_INSTALL}
+    known = inbox.approved_command(run, cmd) or inbox.matches_rule(run, cmd, root)
+    if not known and (dk != "allow" or du != "allow"):
+        from beom_workbench.core import tasks
+        task = inbox.task_like(cmd)
+        if task and tasks.available(root, task):
+            inbox.log(settings, run["id"], "permission", tool=tool, permission_kind=kind, decision="redirect",
+                      what=mask_command(cmd[:160]))
+            return {"ok": False, "error": REDIRECT_TASK}
+        rule = inbox.command_rule(cmd, root) if kind == "commands" else None
+        extra = "" if kind in ("build", "edit") else f" — {inbox.KINDS.get(kind, kind)}"
+        ans = inbox.ask(settings, run["id"], "permission", {
+            "summary": mask_command(f"{head}{extra}: {cmd[:300]}"),
+            "tool": tool, "input": {"command": cmd}, "permission_kind": "unsandboxed", **({"rule": rule} if rule else {})})
+        if not ans.get("allow"):
+            return {"ok": False, "error": "사용자가 실행을 거절함: " + cmd[:200],
+                    "recovery": "다른 방법을 쓰거나 wb_person_ask 로 사용자에게 이유와 함께 묻는다"}
+        if ans.get("always"):  # '이 프로젝트에서 항상' — 격리 밖 실행을 허용으로 (명령 종류의 규칙은 그대로)
+            inbox.allow_always(settings, run["id"], "unsandboxed")
+        inbox.update_run(settings, run["id"], lambda r: r.update(approved_cmds=list(dict.fromkeys((r.get("approved_cmds") or []) + [cmd]))))
+    inbox.log(settings, run["id"], "permission", tool=tool, permission_kind="unsandboxed", decision="allow", what=mask_command(cmd[:160]))
+    return None
+
+
+def _shell_argv(cmd: str) -> list[str]:
+    """툴킷이 셸 명령을 돌리는 말 — Windows 는 PowerShell, 그 밖은 sh."""
+    if sys.platform == "win32":
+        # 실행 정책은 건드리지 않는다 — PowerShell 에서 npm 이 npm.ps1(스크립트)로 연결돼 기본 정책(Restricted)에 막히는 것이 원인이라,
+        # npm·npx·pnpm·yarn 을 같은 이름의 실행 파일(.cmd)로 부르게 한다 (함수가 외부 명령보다 먼저 — 그룹 정책 PC 에서도 같다)
+        from beom_workbench.core import sandbox
+        return ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; " + sandbox.ps_script(cmd)]
+    return ["sh", "-c", cmd]
 
 
 @mcp.tool()
@@ -391,44 +857,10 @@ def wb_run(command: str, timeout: int = 600) -> dict:
     if run.get("agent") == "codex" and _agents.get("codex").app_server():
         return {"ok": False, "error": "격리 때문에 막힌 명령은 그 명령을 권한 상승(escalated permissions)으로 다시 요청한다 — 툴킷이 권한 "
                                       "규칙대로 허락하거나 사용자에게 묻는다. 테스트·빌드는 wb_task, 설치는 wb_deps."}
-    kind = inbox.classify("PowerShell", {"command": cmd}, root, [settings.home], read_roots=inbox.read_roots(run, settings))
-    dk, du = inbox.decide(run, kind), inbox.decide(run, "unsandboxed")
-    if "refuse" in (dk, du):
-        inbox.log(settings, run["id"], "permission", tool="mcp:wb_run", permission_kind=kind if dk == "refuse" else "unsandboxed",
-                  decision="refuse", what=mask_command(cmd[:160]))
-        return {"ok": False, "error": f"규칙상 허용되지 않음 ({inbox.KINDS.get(kind if dk == 'refuse' else 'unsandboxed')}): {cmd[:200]}",
-                "recovery": "다른 방법을 쓰거나 wb_person_ask 로 사용자에게 이유와 함께 묻는다"}
-    if INSTALL_CMD.search(cmd):  # 설치는 툴킷이 프로젝트의 .beom/venv·node_modules 에 한다 — 셸로 깔면 엉뚱한 파이썬에 들어간다
-        inbox.log(settings, run["id"], "permission", tool="mcp:wb_run", permission_kind=kind, decision="redirect", what=mask_command(cmd[:160]))
-        return {"ok": False, "error": REDIRECT_INSTALL}
-    known = inbox.approved_command(run, cmd) or inbox.matches_rule(run, cmd, root)
-    if not known and (dk != "allow" or du != "allow"):
-        from beom_workbench.core import tasks
-        task = inbox.task_like(cmd)
-        if task and tasks.available(root, task):
-            inbox.log(settings, run["id"], "permission", tool="mcp:wb_run", permission_kind=kind, decision="redirect",
-                      what=mask_command(cmd[:160]))
-            return {"ok": False, "error": REDIRECT_TASK}
-        rule = inbox.command_rule(cmd, root) if kind == "commands" else None
-        extra = "" if kind in ("build", "edit") else f" — {inbox.KINDS.get(kind, kind)}"
-        ans = inbox.ask(settings, run["id"], "permission", {
-            "summary": mask_command(f"격리 밖 실행 (Codex 샌드박스는 인터넷이 막혀 있음){extra}: {cmd[:300]}"),
-            "tool": "mcp:wb_run", "input": {"command": cmd}, "permission_kind": "unsandboxed", **({"rule": rule} if rule else {})})
-        if not ans.get("allow"):
-            return {"ok": False, "error": "사용자가 실행을 거절함: " + cmd[:200],
-                    "recovery": "다른 방법을 쓰거나 wb_person_ask 로 사용자에게 이유와 함께 묻는다"}
-        if ans.get("always"):  # '이 프로젝트에서 항상' — 격리 밖 실행을 허용으로 (명령 종류의 규칙은 그대로)
-            inbox.allow_always(settings, run["id"], "unsandboxed")
-        inbox.update_run(settings, run["id"], lambda r: r.update(approved_cmds=list(dict.fromkeys((r.get("approved_cmds") or []) + [cmd]))))
-    inbox.log(settings, run["id"], "permission", tool="mcp:wb_run", permission_kind="unsandboxed", decision="allow", what=mask_command(cmd[:160]))
-    if sys.platform == "win32":
-        # 실행 정책은 건드리지 않는다 — PowerShell 에서 npm 이 npm.ps1(스크립트)로 연결돼 기본 정책(Restricted)에 막히는 것이 원인이라,
-        # npm·npx·pnpm·yarn 을 같은 이름의 실행 파일(.cmd)로 부르게 한다 (함수가 외부 명령보다 먼저 — 그룹 정책 PC 에서도 같다)
-        from beom_workbench.core import sandbox
-        argv = ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; " + sandbox.ps_script(cmd)]
-    else:
-        argv = ["sh", "-c", cmd]
+    err = _outside_permit(run, cmd, "mcp:wb_run", "격리 밖 실행 (Codex 샌드박스는 인터넷이 막혀 있음)")
+    if err:
+        return err
+    argv = _shell_argv(cmd)
     from beom_workbench.core import execenv
     env = execenv.command_env(root)  # 프로젝트가 정한 JDK·Node 와 준비한 의존성 — 툴킷의 다른 실행 자리와 같게
     try:
@@ -443,32 +875,52 @@ def wb_run(command: str, timeout: int = 600) -> dict:
 
 @mcp.tool()
 @_record_refusal
-def wb_person_ask(question: str, choices: list[str] | None = None, questions: list[dict] | None = None) -> dict:
+def wb_person_ask(question: str, choices: list[str] | None = None, questions: list[dict] | None = None, must: bool = False,
+                  blocks: str = "") -> dict:
     """사용자에게 묻고 답을 기다린다(앱의 질문 카드). 요구사항이 애매하거나 결정이 필요할 때. 답이 없으면 timeout.
     처음 보는 사람이 읽고 바로 답할 수 있게 쓴다 — 질문마다: 무엇을 정하는지(사용자가 아는 말로), 지금 무엇을 근거로 묻는지(본 문서·코드·
     조사), 선택지마다 실제로 무엇을 하게 되는지 한 줄, 추천과 그 까닭. 전문 용어·서비스 이름·줄임말은 처음 나올 때 괄호로 풀이한다
-    (예: 'GTIN(상품 바코드 번호)'). 지금 바로 실행하는 일인지, 문서·계획에 쓸 방향을 정하는 것인지도 밝힌다.
+    (예: 'API 키(서비스가 발급하는 비밀 값)'). 지금 바로 실행하는 일인지, 문서·계획에 쓸 방향을 정하는 것인지도 밝힌다.
     고를 수 있는 질문은 questions 로 준다 — 카드에 단추(하나만: 동그라미, 여럿: 네모)로 나오고 추천이 미리 골라져 있으며, 사용자는
     고르거나 '직접 입력'에 적어 한 번에 보낸다. 항목: {"question": 질문 한두 줄, "options": [짧은 이름 2~6개], "recommended": 추천
     (이름 하나, multi 면 목록), "multi": 여럿 고르기면 true, "why": 추천 까닭 한 줄(선택)}. 이때 question 은 왜 묻는지 한 줄이다.
     필요한 질문은 빠짐없이 한 번에 준다 — 4개가 넘으면 툴킷이 4개씩 카드를 나눠 차례로 묻고, 끝에 고른 답을 모아 보여 주며
     최종 확인을 받는다. 한 번에 12개가 넘으면 앞 12개를 먼저 묻고 not_asked 로 알린다 — 남은 것은 그 답을 반영해 다시 묻는다.
     문서·코드·검색으로 알 수 있는 것은 묻지 않는다. 앞 답에 따라 달라지는 질문만 그 답을 받은 뒤 다시 묻는다.
-    선택지로 나눌 수 없는 질문(이름·값을 적어야 하는 것)만 question 글로 묻는다."""
+    선택지로 나눌 수 없는 질문(이름·값을 적어야 하는 것)만 question 글로 묻는다.
+    '추천대로 진행' 실행은 자잘한 결정을 묻지 않고 추천으로 정한다 — 꼭 물을 것만 must: true 로 묻는다: 사용자의 요청이 저장소 규칙·
+    문서와 다르거나 설정끼리 부딪치는 것, 답 없이는 진행할 수 없는 사실(쓸 계정·접속 주소·파일 위치처럼 추천으로 정할 수 없는 것).
+    규칙 질문(질문에 rule 칸)은 꼭 물을 것으로 친다 — {"rule": 규칙, "recommended": 선택지 키, "why": …} 로 주고 options 는 비운다
+    (선택지는 툴킷이 정한 문구로 채운다). 키: naming=follow_add·follow·free, policy_docs=update·note, mockups=show·skip,
+    project_tests=add·skip, lockfile=commit·ignore, layout=standard·keep, language=existing·guide.
+    계획대로 만드는 중(승인 뒤)에는 계획을 진행하는 데 막힌 것만 묻는다 — blocks 에 막힌 요구사항 번호(R3)·단계 번호·결정 주제를,
+    사용자가 진행 중에 보낸 말에 대해 묻는 것이면 "message" 를 준다. 요청에 없는 개선·추가 기능은 묻지 않고 인계 follow_ups 에 남긴다."""
     run = _run()
     if run is None:
         return {"ok": False, "error": "자동 실행 밖에서는 사용자에게 직접 묻는다"}
+    from beom_workbench.core import rulechoice
+    rule_ask = any(isinstance(q, dict) and q.get("rule") in rulechoice.RULES for q in questions or [])
+    if run.get("confirm_at") == "end" and not must and not rule_ask:
+        # 사용자가 추천대로 맡겼다 — 자잘한 결정은 추천으로. 꼭 물을 것(요청과 규칙·설정이 어긋남, 정할 수 없는 사실)은 이 모드에서도 묻는다
+        return {"ok": False, "error": "이 실행은 '추천대로 진행'이라 자잘한 결정은 묻지 않는다 — 추천으로 정해 계획의 decisions 에 남긴다. "
+                "사용자의 요청이 저장소 규칙·문서와 다르거나 설정끼리 부딪치는 것, 답 없이는 진행할 수 없는 사실(쓸 계정·주소 등)이면 "
+                "무엇과 무엇이 어긋나는지 적어 must: true 로 다시 묻는다"}
+    off = None if rule_ask else _off_plan_ask(run, blocks)
+    if off:
+        return {"ok": False, "error": off}
     qs, bad = _ask_items(questions)
     rest = int(bad.split(":")[1]) if bad.startswith("rest:") else 0
     if bad and not rest:
         return {"ok": False, "error": bad}
+    qs = _with_prev(run, qs)
     from beom_workbench.core import runner as runner_core
     ui = runner_core.ui_task(run) if (run.get("plan") or {}).get("steps") else runner_core.screens_at_start(run, at_least=1)
     fields = [("질문", question), *[(f"선택지 {i + 1}", c) for i, c in enumerate(choices or [])]]
     for n, q in enumerate(qs, 1):
         fields += [(f"질문 {n}", q["question"]), *[(f"질문 {n} 선택지", o) for o in q["options"]],
                    *([(f"질문 {n} 까닭", q["why"])] if q.get("why") else [])]
-    jargon = _card_jargon(run, fields, paths=ui, idents=ui)
+    # 규칙이 어긋난다고 물을 때는 그 문서·파일 이름을 말해야 한다 — 경로·코드 이름은 막지 않고 내부 번호(R3 등)만 본다
+    jargon = _card_jargon(run, fields, paths=False, idents=False)
     if jargon:  # 묻기 전에 — 사용자가 못 알아듣는 질문은 답도 엉뚱해진다
         return {"ok": False, "error": "질문에 사용자가 모르는 내부 표시가 있다: " + "; ".join(jargon[:4]) + " — 요구사항 번호 대신 그 내용을, "
                 "파일·코드 이름 대신 화면에서 보이는 것을 말로 쓰고 다시 묻는다"}
@@ -497,11 +949,161 @@ def wb_person_ask(question: str, choices: list[str] | None = None, questions: li
             return {"ok": False, "answer": text, "timeout": True}
         if fin.get("text"):  # 고칠 것을 적었다 — 앞의 답보다 이 말이 우선한다
             text += "\n[최종 확인에서 사용자가 고친 것 — 앞의 답보다 우선] " + fin["text"]
+    _record_rules(run, qs, answers, text)
     out = {"ok": True, "answer": text, "answers": answers, "timeout": False}
     if rest:  # 한 번에 너무 많았다 — 남은 질문은 이 답을 반영해 다시 묻는다 (이미 정해진 것·문서와 코드로 알 수 있는 것은 빼고)
         out["not_asked"] = (f"질문이 {ASK_MAX + rest}개여서 앞 {ASK_MAX}개만 물었다 — 남은 {rest}개 중 이 답으로 정해졌거나 문서·코드로 "
                             "알 수 있는 것은 빼고, 남은 것만 다시 wb_person_ask 로 묻는다")
     return out
+
+
+def _building(run: dict) -> bool:
+    """계획대로 만드는 중인가 — 계획이 승인됐거나 승인을 기다리지 않는 실행에서 계획이 나왔다 (요청사항·레퍼런스)."""
+    plan = run.get("plan") or {}
+    if run.get("mode") not in ("request", "reference") or not plan.get("steps"):
+        return False
+    return bool(plan.get("approved") or run.get("confirm_at") == "end" or not run.get("plan_approval", True))
+
+
+def _off_plan_ask(run: dict, blocks: str) -> str | None:
+    """승인한 계획을 만드는 중에 묻는 질문이 계획의 무엇에 막혔는지 — 계획에 있는 요구사항 번호·단계·결정 주제, 또는 사용자가 진행 중에
+    보낸 말. 사실로만 본다 (그 이름이 계획에 있나·승인 뒤 사용자의 말이 있나). 에이전트가 요청에 없는 개선을 묻고 '추천대로'라는 답으로
+    계획에 끼워 넣는 것을 막는다 — 그런 것은 인계 follow_ups 로."""
+    if not _building(run):
+        return None
+    plan = run.get("plan") or {}
+    b = str(blocks or "").strip()
+    how = ("계획대로 만드는 중이다 — 계획을 진행하다 막힌 것만 묻는다: blocks 에 막힌 요구사항 번호(R3)·단계 번호·결정 주제를 준다. "
+           "사용자가 진행 중에 보낸 말에 대해 묻는 것이면 blocks: \"message\", 계획은 다 했는데 툴킷의 완료 조건에 막혔으면 \"완료 조건\". 요청에 없는 개선·추가 기능·고치면 좋을 다른 곳은 묻지 말고 "
+           "인계 follow_ups 에 남긴다 (사용자가 끝난 뒤 단추로 잇는다)")
+    if not b:
+        return how
+    if b in ("완료 조건", "gate") or b.startswith("완료 조건"):
+        # 계획은 다 했는데 툴킷의 완료 조건(케이스가 범위를 다 거쳤나 등)에 막혔다 — 그 조건이 정말 남았을 때만 (사실로 본다)
+        try:
+            from beom_workbench.core import port as port_core, project as project_core
+            conn, _ = project_core.load(settings, run["project_id"])
+            unmet = [k for k, v in (port_core.status_(conn, run["port_id"], brief=True).get("gates") or {}).items() if not v]
+        except Exception:  # noqa: BLE001
+            unmet = []
+        if unmet:
+            return None
+        return "완료 조건이 모두 채워져 있다 — " + how
+    if b.lower() == "message":
+        since = str(plan.get("approved_at") or "")
+        if any(m.get("from") != "decision" and (not since or str(m.get("at") or "") >= since) for m in run.get("messages") or []):
+            return None
+        return "승인 뒤 사용자가 보낸 말이 없다 — " + how
+    ids = {str(r) for st in plan.get("steps") or [] for r in st.get("requirements") or []}
+    for tok in re.findall(r"R\d+", b):
+        if tok in ids:
+            return None
+    nums = re.findall(r"(?<![R\d])(\d{1,2})(?!\d)", b)
+    if any(1 <= int(n) <= len(plan.get("steps") or []) for n in nums):
+        return None
+    sq = _squash(b)
+    names = [str(st.get("title") or "") for st in plan.get("steps") or []] + [str(d.get("topic") or "") for d in plan.get("decisions") or []]
+    if len(sq) >= 4 and any(sq in _squash(n) or (len(_squash(n)) >= 4 and _squash(n) in sq) for n in names if n):
+        return None
+    return f"blocks '{b[:60]}' 는 승인한 계획의 요구사항·단계·결정에 없다 — " + how
+
+
+def _norm_q(text: str) -> str:
+    return re.sub(r"[\s?？.。!]+", "", str(text or ""))
+
+
+def _with_prev(run: dict, qs: list[dict]) -> list[dict]:
+    """같은 질문을 다시 물으면(되돌린 뒤 등) 막지 않고, 지난번 답을 카드에 미리 골라 둔다 — 글이 같은 질문만 (뜻을 짐작하지 않는다)."""
+    if not qs:
+        return qs
+    from beom_workbench.core import runner as runner_core
+    try:
+        seen = {}
+        for card in runner_core.answered_items(settings, run["id"]):
+            for it in card["items"]:
+                if it.get("question") and (it.get("picked") or it.get("other")):
+                    seen[_norm_q(it["question"])] = it
+    except Exception:  # noqa: BLE001 — 기록을 못 읽어도 질문은 그대로 묻는다
+        return qs
+    out = []
+    for q in qs:
+        it = seen.get(_norm_q(q["question"]))
+        if it:
+            q = {**q, "prev": {"picked": [p for p in it.get("picked") or [] if p in q["options"]], "other": it.get("other") or ""}}
+        out.append(q)
+    return out
+
+
+def _record_rules(run: dict, qs: list[dict], answers: list[dict], text: str) -> dict:
+    """규칙 질문의 답을 실행 기록에 — 고른 문구를 그대로 견준다. 직접 입력만 했으면 고른 것이 없으니 남기지 않는다 (에이전트가 읽고 따른다)."""
+    from beom_workbench.core import rulechoice
+    got = {}
+    for i, q in enumerate(qs):
+        rule = q.get("rule")
+        if rule not in rulechoice.RULES:
+            continue
+        a = answers[i] if i < len(answers) and isinstance(answers[i], dict) else {}
+        key = next((rulechoice.key_of(rule, p) for p in a.get("picked") or [] if rulechoice.key_of(rule, p)), None)
+        if key is None and a.get("followed"):  # 앱이 '추천대로'로 보낸 답 (구조로 — 답 글의 낱말로 짐작하지 않는다)
+            key = next((rulechoice.key_of(rule, r) for r in q.get("recommended") or [] if rulechoice.key_of(rule, r)), None)
+        if key:
+            got[rule] = key
+    if got:
+        inbox.update_run(settings, run["id"], lambda r: r.setdefault("rule_choices", {}).update(got))
+    return got
+
+
+def _scope_told(run: dict, sc: dict | None) -> str:
+    """범위를 정했다 — 실행 기록의 기존 자산·규칙 문서를 그 범위로 바꾸고(scope.apply), 이번 라운드의 지시와 달라진 것을 에이전트에게 바로
+    알린다. 지시(시스템 규칙)는 라운드를 시작할 때 실려서 지금 라운드는 정하기 전의 규칙으로 돌고 있다 — 다음 라운드를 기다리면 맞지 않는
+    규칙으로 계획을 쓴다."""
+    from beom_workbench.core import runner as runner_core, scope as _scope
+    before = inbox.load_run(settings, run["id"])
+    after, note = _scope.apply(settings, run["id"], sc)
+    parts = []
+    if after.get("mode") in ("request", "reference"):
+        if after.get("existing") is not None:
+            parts.append(runner_core._existing_line(after["existing"], after))
+        parts.append(runner_core.profile_line(after))
+        old_rules, new_rules = runner_core.fit_rules(before).splitlines(), runner_core.fit_rules(after).splitlines()
+        added = [x for x in new_rules if x.strip() and x not in set(old_rules)]
+        dropped = [x.strip()[:70] for x in old_rules if x.strip() and x not in set(new_rules)]
+        if dropped:
+            parts.append("[이제 쓰지 않는 규칙 — 지금 지시에서 빠진 것] " + " / ".join(dropped[:20]) + (" …" if len(dropped) > 20 else ""))
+        if added:
+            parts.append("[이제 적용하는 규칙 — 이 실행의 지시에 더해진 것]\n" + "\n".join(added))
+        ds = runner_core._design_sources_line(settings, after).strip()
+        if ds:
+            parts.append(ds)
+    if after.get("mode") == "plan":
+        parts.append(_scope.plan_line(after))
+    if (sc or {}).get("rule_docs") == "skip":
+        parts += runner_core._guides_lines(after.get("base_guides" if after.get("mode") == "plan" else "guides"))
+    if note:
+        parts.append(note)
+    return "\n".join(x for x in parts if x)
+
+
+@mcp.tool()
+def wb_scope(why: str, projects: list[str] | None = None, new_folder: str = "", screens: bool | None = None, design: str = "",
+             skip_rule_docs: str = "") -> dict:
+    """이번 작업의 범위를 알린다 — 요청을 읽고 네가 판단한 것 (혼자 일할 때처럼). 툴킷은 글을 짐작하지 않고 네 판단을 사실로 확인해
+    기존 자산·작업 유형과 규칙 묶음·화면 규칙·제품 모양을 그 범위로 맞춰 바로 돌려준다. 계획 카드에 '작업 범위'로 보여 사용자가 본다.
+    projects: 작업 공간(프로젝트 여럿을 모은 폴더)에서 이번 작업이 닿는 프로젝트 이름 — 여럿·전부 가능 (기획: 화면이 들어갈 프로젝트).
+    new_folder: 새 프로그램을 따로 만들면 둘 새 폴더 이름 (기획: 새로 그리면 새 프로그램의 이름). 함께 고칠 기존 프로젝트는 projects 에.
+    screens: 화면을 만들거나 고치는 작업인가 (지시의 작업 유형과 다를 때). design: 기존 화면이 있으면 keep(그대로)·restyle(느낌만 바꿈)·
+    redesign(새 방향으로) — 요청이 디자인을 바꾸라고 하면 알린다. skip_rule_docs: 사용자가 작업 공간의 규칙 문서를 따르지 말라고 했으면 그
+    말을 그대로 (없으면 비운다). why: 무엇을 보고 이렇게 판단했는지 (사용자의 말·README·같은 기능의 파일). 판단이 바뀌면 다시 부른다."""
+    from beom_workbench.core import scope as _scope
+    run = _run()
+    if run is None:
+        return {"ok": False, "error": "자동 실행 밖"}
+    sc, bad = _scope.check(run, projects, new_folder, screens, design, skip_rule_docs, why)
+    if bad:
+        return {"ok": False, "error": bad}
+    told = _scope_told(run, sc)
+    inbox.log(settings, run["id"], "scope", scope=sc)
+    return {"ok": True, "scope": sc, "told": told}
 
 
 def _handoff_choices(choices: list[dict] | None) -> tuple[list[dict], list[str]]:
@@ -534,8 +1136,21 @@ def _handoff_choices(choices: list[dict] | None) -> tuple[list[dict], list[str]]
 
 def _ask_items(questions: list[dict] | None) -> tuple[list[dict], str]:
     """questions 를 카드에 그릴 수 있게 다듬는다 — 모양이 틀리면 (빈 목록, 고칠 점)."""
+    from beom_workbench.core import rulechoice
     out = []
     for n, q in enumerate(questions or [], 1):
+        if isinstance(q, dict) and q.get("rule") in rulechoice.RULES:  # 사용자가 정하는 규칙 — 선택지는 툴킷이 정한 문구로
+            r = rulechoice.RULES[q["rule"]]
+            rec0 = q.get("recommended")
+            rec0 = r["labels"].get(rec0, rec0) if isinstance(rec0, str) else None  # 키(free)로 줘도 된다
+            if rec0 is not None and rec0 not in r["labels"].values():
+                # 에이전트가 자기 선택지 글로 추천했다 — 툴킷 문구로 바꾸며 추천이 기본값(규칙 쪽)으로 뒤집혔다 (실험 189: 요청 쪽을 추천했는데
+                # 카드에는 '사전대로'가 추천으로 나갔다). 뜻을 짐작하지 않고 키로 다시 달라고 한다
+                return [], (f"questions[{n}] 은 규칙 질문(rule: {q['rule']})이라 선택지는 툴킷 문구로 채운다 — recommended 에는 선택지 키를 준다: "
+                            + ", ".join(f"{k}={v}" for k, v in r["labels"].items()) + " (options 는 비운다)")
+            rec0 = rec0 or r["labels"][r["default"]]
+            q = {**q, "question": str(q.get("question") or "").strip() or r["question"], "options": rulechoice.labels(q["rule"]),
+                 "recommended": rec0, "multi": False, "why": q.get("why") or r["why"]}
         if not isinstance(q, dict) or not str(q.get("question") or "").strip():
             return [], f"questions[{n}] 에 question 이 없다"
         opts = list(dict.fromkeys(str(o).strip() for o in (q.get("options") or []) if str(o).strip()))
@@ -549,7 +1164,8 @@ def _ask_items(questions: list[dict] | None) -> tuple[list[dict], str]:
         if not multi and len(rec) > 1:
             return [], f"questions[{n}] 은 하나만 고르는 질문인데 추천이 여럿이다 — multi: true 로 하거나 추천을 하나로"
         out.append({"question": str(q["question"]).strip(), "options": opts, "recommended": rec, "multi": multi,
-                    **({"why": str(q["why"]).strip()} if str(q.get("why") or "").strip() else {})})
+                    **({"why": str(q["why"]).strip()} if str(q.get("why") or "").strip() else {}),
+                    **({"rule": str(q["rule"])} if q.get("rule") else {})})
     if len(out) > ASK_MAX:  # 막지 않는다 — 앞 12개를 먼저 묻고, 나머지는 그 답을 받은 뒤 다시 묻게 알린다 (물을 것은 다 묻는다)
         return out[:ASK_MAX], f"rest:{len(out) - ASK_MAX}"
     return out, ""
@@ -632,8 +1248,10 @@ def _follows(run: dict | None, steps: list[dict], follows: list[dict] | None, sc
         # 그래서 툴킷이 계획한 화면 파일로 대신 뽑는다. 계획에 이미 기존 화면에서 확인한 규칙(근거 파일 2개 이상)이 있으면 계획은 받고
         # 뽑은 것을 답에 실어 구현 때 쓰게 한다 — 도구를 안 불렀다는 까닭만으로 돌려보내면 다시 내느라 한 번을 더 썼다
         if not any(e.get("kind") == "ui_conventions" for e in inbox.events(settings, run["id"])[0]):
-            conv = conventions.scan(root, near=ui[:10])
-            inbox.log(settings, run["id"], "ui_conventions", near=ui[:10], by="plan_set")
+            where = _conventions_root(run, "", ui[:10])  # 프로젝트 여럿을 담은 저장소면 계획한 화면 파일이 든 프로젝트만
+            if not isinstance(where, dict):
+                conv = conventions.scan(where, near=_near_in(run, where, ui[:10]))
+                inbox.log(settings, run["id"], "ui_conventions", near=ui[:10], by="plan_set", root=str(where))
         # 근거는 다른 화면들의 코드 — 문서(정책 조항은 rules_checked·근거 문서로 따로 본다)·.beom(시안·메모)·이번에 만든 파일은 세지 않는다
         before = _files_at_start(run)
         files = {f for f in (_rel(_path_part(e)) for r in rules for e in r["evidence"])
@@ -664,14 +1282,22 @@ def _rules_checked(run: dict | None, checked: list[str] | None, rules: list[dict
 
     # 에이전트 지시는 대상 폴더와 그 위의 것만 이번 작업에 적용된다 (옆 패키지·하위 폴더의 AGENTS.md 는 그 폴더를 고칠 때)
     on_path = {root, *root.parents}
-    must = [a for a in g.get("agents", []) if norm(a).parent in on_path] + list(g.get("hubs", []))
+    from beom_workbench.core import rulechoice
+    naming = list(g.get("naming", [])) if rulechoice.choice(run, "naming") != "free" else []  # 사전을 따르지 않기로 했으면 읽기도 묻지 않는다
+    must = [a for a in g.get("agents", []) if norm(a).parent in on_path] + list(g.get("hubs", [])) + naming
     some = g.get("docs", [])
     said = [str(x) for x in checked or []][:30]
     if not must and not some:  # 찾아 둔 규칙 문서가 없다 — 묻지 않고, 에이전트가 읽었다고 밝힌 것은 남긴다
         return [x for x in said if norm(x).exists()], None
 
     got = {norm(x) for x in said} | {norm(e) for r in rules or [] for e in r["evidence"]}
+    got |= {norm(n) for n, t in (g.get("texts") or {}).items() if norm(t) in got}  # 글로 바꾼 사본을 읽었으면 원본을 읽은 것
+    loaded = {"codex": "agents.md"}.get(run.get("agent") or "", "claude.md")  # 에이전트 프로그램이 스스로 읽어 들인 지침 — 적지 않아도 읽은 것
+    got |= {norm(a) for a in g.get("agents", []) if Path(a).name.lower() == loaded}
     missing = [m for m in must if norm(m) not in got]
+    if missing and _agent_ran(run):  # 목록에 적지 않았어도 이번 실행에서 연 기록이 있으면 읽은 것 — 적는 것이 아니라 읽는 것이 일이다
+        texts = g.get("texts") or {}
+        missing = [m for m in missing if _unread_docs(run, [m]) and _unread_docs(run, [texts.get(m) or m])]
     doc_ok = not some or any(norm(d) in got or any(p.is_relative_to(norm(d)) for p in got) for d in some)
     unread = _unread_docs(run, [x for x in said if norm(x).exists()])
     if not missing and doc_ok and not unread:
@@ -681,7 +1307,7 @@ def _rules_checked(run: dict | None, checked: list[str] | None, rules: list[dict
                     "파일을 열어 읽고(읽기 도구나 셸로) 다시 낸다. 툴킷은 이번 실행에서 그 파일을 연 기록을 본다")
     parts = []
     if missing:
-        parts.append("에이전트 지시·규칙 허브 " + ", ".join(missing))
+        parts.append("에이전트 지시·규칙 허브·이름 사전 " + ", ".join(missing))
     if not doc_ok:
         parts.append("정책·가이드 문서(" + ", ".join(some[:5]) + ") 중 이번 작업에 닿는 것")
     return [], ("대상 저장소의 규칙 문서를 읽었다고 밝히지 않음: " + " · ".join(parts) +
@@ -705,7 +1331,60 @@ def _unread_docs(run: dict, docs: list[str]) -> list[str]:
             if tool and "wb_" not in tool:
                 seen.append(str(it.get("input") or "").replace("\\\\", "/").replace("\\", "/"))
     blob = chr(10).join(seen)
-    return [d for d in docs if Path(_path_part(d)).name.lower() not in AUTO_LOADED and Path(_path_part(d)).name not in blob]
+    pats = _read_patterns(seen)
+    root = str(run.get("target_root") or "").replace("\\", "/").rstrip("/")
+
+    def opened(d: str) -> bool:
+        rel = _relclean(_path_part(d))
+        if Path(rel).name in blob:
+            return True
+        import fnmatch
+        cands = [rel.lower(), f"{root}/{rel}".lower()]
+        return any(fnmatch.fnmatchcase(c, pt) or fnmatch.fnmatchcase(c, "*/" + _relclean(pt)) for pt in pats for c in cands)
+    return [d for d in docs if Path(_path_part(d)).name.lower() not in AUTO_LOADED and not opened(d)]
+
+
+def _read_patterns(inputs: list[str]) -> list[str]:
+    """에이전트가 와일드카드·폴더로 연 파일의 모양 — 'cat js/common/*.js', Grep(path, glob). 실험 179: 공통 파일 셋을 *.js 로 열어
+    읽었는데 이름이 명령에 없어 '연 기록 없음'으로 계획이 거절됐다."""
+    out = []
+    for raw in inputs:
+        try:
+            obj = json.loads(raw) if raw.strip().startswith("{") else {}
+        except ValueError:
+            obj = {}
+        if isinstance(obj, dict) and obj.get("path") and ("glob" in obj or "pattern" in obj) and "command" not in obj:
+            base = str(obj["path"]).replace("\\", "/").rstrip("/")
+            glob = str(obj.get("glob") or "")
+            out.append((base + "/*" + glob.lstrip("*")).lower())
+        cmd = str(obj.get("command") or raw) if isinstance(obj, dict) else raw
+        out += [t.strip("'\"").replace("\\", "/").lower() for t in re.findall(r"[^\s'\"|;&<>()]*[*?][^\s'\"|;&<>()]*", cmd)
+                if len(t.strip("*?./")) > 1]
+    return out[:200]
+
+
+def _agent_ran(run: dict) -> bool:
+    """이 실행에 에이전트의 도구 기록이 있나 — 없으면(명령줄에서 도구를 직접 부른 경우) '연 기록' 점검은 하지 않는다."""
+    from beom_workbench.common.response import ToolError
+    try:
+        evs = inbox.events(settings, run["id"])[0]
+    except (ToolError, KeyError, OSError):  # 기록이 없는 실행(명령줄·시험) — 연 기록 점검을 하지 않는다
+        return False
+    return any(e.get("kind") == "agent" and any(it.get("tool") for it in e.get("items") or []) for e in evs)
+
+
+def _evidence_unopened(run: dict | None, refs: list[str]) -> list[str]:
+    """근거로 든 파일 중 이번 실행에서 에이전트가 연 기록이 없는 것 — 규칙 문서와 같은 점검을 근거 파일 모두에 (실험: '사용'이라 적은
+    업로더를 열어 보지 않아 이번 용도에 맞지 않는 것을 몰랐다). 없는 파일은 다른 점검이 본다."""
+    if run is None or not refs or not _agent_ran(run):
+        return []
+    roots = [Path(run["target_root"]), *[Path(b) for b in _bases(run)]]
+    files = []
+    for r in refs:
+        p = _path_part(r)
+        if p and p not in files and any((root / p).is_file() for root in roots):
+            files.append(p)
+    return _unread_docs(run, files)
 
 
 def _design_pick(picks: list[dict]) -> dict | None:
@@ -908,7 +1587,8 @@ def _golden_cases(run: dict) -> list[dict]:
     return [c for c in cases if isinstance(c, dict)]
 
 
-VALUE_DECIDE = "사용자가 정할 값이면 계획의 decisions 에 추천안(choice)과 대안(options)으로 내고 그 요구사항을 from=decision 으로 잇는다"
+VALUE_DECIDE = ("사용자가 정할 값이면 추천안과 함께 사용자에게 묻고(wb_person_ask — '추천대로 진행' 실행은 추천으로), 계획의 decisions 에 "
+                "그 결정을 실어 요구사항을 from=decision 으로 잇는다")
 VALUE_OTHER = ("지금 있는 동작의 값이면 from=existing 과 그 값이 적힌 파일(file)로 잇는다. 데이터 개수·예시 입력처럼 동작을 정하는 규칙이 "
                "아닌 값은 요구사항 문장에서 빼고 합격 케이스에 둔다")
 
@@ -957,10 +1637,7 @@ def _unsourced_values(run: dict, picks: list[dict], reqs: list[dict] | None = No
     def in_origin(rid, num: str) -> bool:
         o = meta.get(str(rid)) or {}
         f = _origin_file(o, root) if o.get("from") == "existing" else ""
-        try:
-            return bool(f) and found(num, (root / f).read_text(encoding="utf-8", errors="replace")[:400_000])
-        except OSError:
-            return False
+        return bool(f) and found(num, _origin_text(run, f))
 
     left = [w for w in left if not in_origin(w[0], w[2])]
     if not left:
@@ -1017,7 +1694,51 @@ def req_origin(r: dict) -> dict:
     if "screen" in r:
         v = r["screen"]
         out["screen"] = v if isinstance(v, bool) else str(v).strip().lower() not in ("false", "0", "no", "아니오", "아님", "")
+    oc = r.get("outcome")
+    if oc:  # 실행해서 얻어야 하는 결과 — 인계 때 실제로 돌린 파일과 숫자를 낸다 (wb_handoff 의 results)
+        measure = str(oc.get("measure") if isinstance(oc, dict) else oc if isinstance(oc, str) else "").strip()
+        out["outcome"] = {"measure": measure[:200]}
     return out
+
+
+SPEC_SUFFIXES = (".md", ".mdx", ".txt", ".pdf", ".docx", ".adoc", ".rst", ".xlsx", ".csv", ".tsv", ".pptx", ".hwpx")
+
+
+def _spec_file(f: str) -> bool:
+    return str(f).lower().endswith(SPEC_SUFFIXES)
+
+
+def _origin_path(run: dict, f: str) -> Path | None:
+    """출처 파일의 실제 자리 — 대상 폴더 기준(../ 로 저장소 위도), 없으면 기획 기준 폴더 기준."""
+    for base in [run["target_root"], *_bases(run)]:
+        p = Path(base) / f
+        if p.is_file():
+            return p
+    return None
+
+
+def _origin_text(run: dict, f: str) -> str:
+    """출처 파일의 글 — 오피스 문서는 글로 바꿔 둔 사본이나 바로 바꾼 글 (엑셀·워드의 값도 근거로 찾는다)."""
+    p = _origin_path(run, f)
+    if p is None:
+        return ""
+    if p.suffix.lower() in (".docx", ".xlsx", ".pptx", ".hwpx"):
+        for g in (run.get("guides") or {}, run.get("base_guides") or {}):
+            for k, v in (g.get("texts") or {}).items():
+                if _same_file(_rel(k), _rel(f)) or Path(k).name == p.name:
+                    try:
+                        return (Path(run["target_root"]) / v).read_text(encoding="utf-8")[:400_000]
+                    except OSError:
+                        pass
+        try:
+            from beom_workbench.core import docs
+            return (docs.to_text(p) or "")[:400_000]
+        except Exception:  # noqa: BLE001
+            return ""
+    try:
+        return p.read_text(encoding="utf-8", errors="replace")[:400_000]
+    except OSError:
+        return ""
 
 
 def _origin_file(o: dict, root: str | Path | None = None) -> str:
@@ -1078,15 +1799,18 @@ def origin_problems(run: dict, reqs: list[dict], user_rows: dict | None = None) 
             f = _origin_file(o, root)
             if not f:
                 out.append(f"{rid}: from=existing 인데 file 이 없다")
+            elif _spec_file(f) and _origin_path(run, f) is not None:
+                pass  # 명세·정책 문서의 값 — 대상 폴더 밖(저장소의 ../docs·기획 기준 폴더)이어도 그 문서가 근거다
             elif (_fold(f) not in before_l) if before is not None else not (root / f).is_file():
                 out.append(f"{rid}: file '{f}' 은(는) 작업을 시작할 때 있던 파일이 아니다")
         else:  # needed
             targets = o.get("for") or []
             if not targets:
                 out.append(f"{rid}: from=needed 인데 for 가 없다")
-            bad = [t for t in targets if (by_id.get(t) or {}).get("from") not in ("request", "decision", "user")]
+            bad = [t for t in targets if (by_id.get(t) or {}).get("from") not in ("request", "decision", "user")
+                   and not ((by_id.get(t) or {}).get("from") == "existing" and _spec_file(_origin_file(by_id.get(t) or {}, root)))]  # 명세 문서의 규칙을 이루는 데 필요한 것도
             if bad:
-                out.append(f"{rid}: for 의 {', '.join(bad)} 은(는) 이 목록에서 요청·결정에서 온 요구사항이 아니다")
+                out.append(f"{rid}: for 의 {', '.join(bad)} 은(는) 이 목록에서 요청·결정·명세 문서에서 온 요구사항이 아니다")
     return out
 
 
@@ -1110,14 +1834,70 @@ def _origin_plan_problems(picks: list[dict], steps: list[dict], meta: dict, req_
         elif o.get("from") == "existing":
             f = _origin_file(o)
             cover = [s for s in steps if rid in (s.get("requirements") or [])]
-            if f and cover and not any(_same_file(_rel(x), f) for s in cover for x in s.get("files") or []):
+            spec = f and f.lower().endswith(DOC_SUFFIXES + (".xlsx", ".csv", ".pptx", ".hwpx"))  # 명세·정책 문서의 값 — 근거일 뿐 고치지 않는다
+            if f and not spec and cover and not any(_same_file(_rel(x), f) for s in cover for x in s.get("files") or []):
                 out.append(f"{rid} 은(는) 지금 있는 동작({f})이라고 했는데 그것을 맡는 단계가 그 파일을 고치지 않는다")
     return out
 
 
 ORIGIN_PLAN_HOW = ("결정에 딸린 요구사항이면 그 결정을 계획의 decisions 에 넣는다 (decision 칸에 적은 이름 그대로). '지금 있는 동작'"
-                   "(existing)을 맡는 단계는 그 파일을 고친다 — 다른 화면을 본떠 새로 넣는 것이면 지금 있는 동작이 아니라 요청에 없는 "
+                   "(existing)을 맡는 단계는 그 파일을 고친다 — 고치지 않고 그대로 두는 동작이면 단계의 requirements 에서 빼면 된다. 다른 화면을 본떠 새로 넣는 것이면 지금 있는 동작이 아니라 요청에 없는 "
                    "추가다: decisions 에 '추가 제안: …'으로 내고 그 요구사항을 from=decision 으로 잇는다")
+
+
+def _decisions_unasked(run: dict | None, picks: list[dict]) -> list[str]:
+    """요청사항 실행에서 대안이 있는(사용자가 고를) 결정인데, 이 실행에서 답을 받은 질문 카드가 하나도 없으면 그 주제들.
+    사실로만 본다 — 답한 질문이 있었나. '추천대로 진행'·기획 패키지로 만들기(결정이 이미 기획에 있다)·이미 승인한 결정은 묻지 않아도 된다."""
+    if run is None or run.get("mode") != "request" or run.get("confirm_at") == "end" or run.get("plan_approval") is False:
+        return []  # 계획 승인을 끈 실행(사람이 보지 않는다)은 추천으로 정한다 — 물으면 시간 초과만 되풀이된다
+    open_ = [d["topic"] for d in picks if d.get("options") and not d.get("settled") and d.get("kind") != "design_scope"
+             and not str(d.get("kind") or "").startswith("rule:")
+             and not d.get("looks") and not d.get("shots")]  # 시안을 붙인 결정은 그림을 보고 카드에서 고른다
+    if not open_:
+        return []
+    if any(Path(str(a)).name == "기획서.md" for a in _attachments_of(run)):
+        return []
+    evs = inbox.events(settings, run["id"])[0]
+    asked = _agent_questions(evs)
+    if any(e.get("kind") == "answer" and e.get("id") in asked and not (e.get("answer") or {}).get("timeout") for e in evs):
+        return []
+    return open_
+
+
+def _brief_uncovered(run: dict | None, picks: list[dict]) -> list[str]:
+    """첨부한 기획서(.beom/brief/기획서.md 의 요구사항 R1…)마다 이번 요구사항이 옮겼나 — 요구사항의 quote 가 그 줄의 말이면 옮긴 것,
+    계획의 결정이 그 내용을 다루면(범위 밖 등) 사용자가 본 것. 사실로만 본다 (글의 포함). 실험·실사용: 기획서를 첨부해 만들어 달라고
+    했는데 일부 요구사항이 조용히 빠졌다."""
+    if run is None or run.get("mode") != "request":
+        return []
+    if not any(Path(str(a)).name == "기획서.md" for a in _attachments_of(run)):
+        return []  # 기획서를 첨부해 만드는 실행만 — 같은 폴더에 남은 예전 기획은 이번 요청이 아니다
+    from beom_workbench.core import brief as brief_mod
+    try:
+        breqs = brief_mod.requirements(run["target_root"])
+    except OSError:
+        return []
+    if not breqs:
+        return []
+    meta = _req_meta(run)
+    quotes = [_squash(o.get("quote")) for o in meta.values() if isinstance(o, dict) and o.get("quote")]
+    said = _squash(" ".join(str(d.get(k) or "") for d in picks for k in ("topic", "choice", "why")))
+    left = []
+    for rid, text in breqs.items():
+        st = _squash(text)
+        if not st:
+            continue
+        if any(q and len(q) >= 4 and (q in st or st in q) for q in quotes):
+            continue
+        if st[:14] in said or (len(st) > 24 and st[-14:] in said):
+            continue
+        left.append(f"{rid}({text[:40]})")
+    return left
+
+
+def _attachments_of(run: dict) -> list:
+    o = run.get("origin") if isinstance(run.get("origin"), dict) else {}
+    return list(o.get("attachments") or run.get("attachments") or [])
 
 
 def _settled_decisions(prev: dict) -> dict:
@@ -1225,7 +2005,7 @@ def _shared_gate(run: dict, steps: list[dict], changes: list[dict] | None, prev:
     """기존 화면 쪽 공통 부품을 고치는 계획 — 신고(shared_changes: 파일·이유)가 있어야 한다. 사용자가 계획 카드에서 보고 승인한다.
     셋째 값: 공통 부품이 아니라 신고에서 뺀 파일 (그냥 고치면 된다)."""
     parts = run.get("shared_parts") or {}
-    norm = lambda f: _path_part(f).replace("\\", "/").lstrip("./")  # noqa: E731
+    norm = lambda f: _relclean(_path_part(f))  # noqa: E731
     root = Path(run["target_root"])
     style = lambda f: f.lower().endswith(STYLE_EXTS) and (root / f).is_file() and bool(run.get("existing"))  # noqa: E731
     if not parts and not any(style(norm(c.get("file", ""))) for c in changes or [] if isinstance(c, dict)):
@@ -1253,9 +2033,56 @@ def _shared_gate(run: dict, steps: list[dict], changes: list[dict] | None, prev:
     touch = sorted({norm(f) for s in steps for f in s["files"]} & set(parts) - declared)
     if touch:
         return [], ("계획이 다른 화면들이 쓰는 기존 공통 부품을 고친다: " + ", ".join(f"{f}({parts[f]}곳)" for f in touch[:6])
-                    + " — 공통 부품은 고치지 않고 새 화면 쪽에서 해결하도록 steps 를 바꾼다. 꼭 고쳐야 하면 shared_changes=[{file, why}] 로 "
-                      "신고한다 (사용자가 계획 카드에서 보고 승인해야 고칠 수 있다)"), dropped
+                    + " — 새 화면 쪽에서 해결되면 steps 를 바꾼다. 기존 쓰임을 바꾸지 않는 더하기(선택 옵션·새 함수·새 클래스)나 꼭 필요한 "
+                      "고침이면 shared_changes=[{file, why}] 로 신고한다 (사용자가 계획 카드에서 보고 승인해야 고칠 수 있다)"), dropped
     return out, None, dropped
+
+
+def _same_plan(old: dict, steps: list[dict], summary: str, picks: list[dict]) -> bool:
+    """단계(이름·파일·요구사항)·요약·결정이 승인된 계획과 같은가 — 공통 부품 신고만 더한 계획인지 본다."""
+    key = lambda ss: [(s.get("title"), list(s.get("files") or []), list(s.get("requirements") or [])) for s in ss or []]  # noqa: E731
+    pick = lambda ds: sorted((d.get("topic"), d.get("choice")) for d in ds or [])  # noqa: E731
+    return (key(old.get("steps")) == key(steps) and str(old.get("summary") or "").strip() == summary.strip()[:1000]
+            and pick(old.get("decisions")) == pick(picks))
+
+
+def _structure_items(raw) -> list[dict]:
+    """계획의 구조 칸 — [{path, role, shared?, existing?}] 를 깨끗하게. 잘못된 줄은 버린다 (돌려보낼 일은 _structure_missing 이 본다)."""
+    out = []
+    for x in raw if isinstance(raw, list) else []:
+        if not isinstance(x, dict):
+            continue
+        path = str(x.get("path") or x.get("file") or "").strip().strip("`").replace("\\", "/")[:200]
+        role = " ".join(str(x.get("role") or "").split())[:160]
+        if path and role:
+            out.append({"path": path, "role": role, **({"shared": True} if x.get("shared") else {}),
+                        **({"existing": True} if x.get("existing") else {})})
+    return out[:40]
+
+
+STRUCTURE_MIN_FILES = 3  # 이만큼 새 코드 파일을 만드는 계획이면 파일마다 맡는 일(구조)을 먼저 적는다
+
+
+def _structure_missing(run: dict, steps: list[dict], items: list[dict]) -> list[str]:
+    """새로 만드는 코드 파일 중 구조 칸에 역할이 없는 것 — 코드를 짜기 전에 파일마다 맡는 일과 공통 부품을 정하게 (흐름 시험 174:
+    세 실행 모두 구조를 계획의 파일 목록으로만 남겨, 사용자는 무엇을 공통으로 두는지 코드를 짜기 전에 볼 수 없었다).
+    요청사항·레퍼런스 모드만. 이미 있는 파일을 고치는 것은 보지 않는다."""
+    if run.get("mode") not in ("request", "reference"):
+        return []
+    root = Path(run["target_root"])
+    known = {_relclean(i["path"]).lower() for i in items}
+    new: list[str] = []
+    for s in steps:
+        for f in s.get("files") or []:
+            rel = _relclean(str(f).strip().strip("`"))
+            low = rel.lower()
+            if not low.endswith(CODE_EXTS) or low.endswith((".css", ".scss", ".sass", ".less", ".html", ".htm")) \
+                    or "/test" in "/" + low or Path(rel).name.lower() == "__init__.py" or (root / rel).exists():
+                continue  # 테스트·스타일·마크업·빈 패키지 표시·이미 있는 파일은 역할을 묻지 않는다
+            if rel not in new:
+                new.append(rel)
+    # 새 코드 파일이 셋 이상일 때만 — 한두 파일을 더하는 일은 나눌 구조가 없다 (그때는 적어도 되고 안 적어도 된다)
+    return [f for f in new if f.lower() not in known] if len(new) >= STRUCTURE_MIN_FILES else []
 
 
 def _layout_gate(run: dict, steps: list[dict], basis: str) -> list[str]:
@@ -1264,8 +2091,32 @@ def _layout_gate(run: dict, steps: list[dict], basis: str) -> list[str]:
     from beom_workbench.core import runner as runner_core, scaffold
     if basis.strip() or run.get("mode") not in ("request", "reference") or not runner_core.new_project(run):
         return []
+    from beom_workbench.core import scope as _scope
+    root = _scope.product_root(run)
+    pre = root.relative_to(Path(run["target_root"])).as_posix().rstrip(".").strip("/")
     planned = [f for s in steps for f in s["files"]]
-    return scaffold.check(planned, scaffold.files_now(Path(run["target_root"])))
+    if pre:  # 새 폴더의 새 프로그램 — 그 폴더 안의 파일만, 그 폴더 기준 경로로 본다
+        planned = [_scope._rel(run, f)[len(pre) + 1:] for f in planned if _scope._rel(run, f).lower().startswith(pre.lower() + "/")]
+    return scaffold.check(planned, scaffold.files_now(root))
+
+
+def _scope_widen(run: dict, steps: list[dict], structure) -> str:
+    """계획의 파일(단계 files·structure)이 알린 범위 밖 프로젝트에 있다 — 사실이다. 막지 않고 범위를 넓혀 기록하고, 계획 카드의 '작업 범위'에
+    보인다 (사용자가 본다). 넓힌 범위에 맞는 규칙 변화를 돌려준다."""
+    from beom_workbench.core import scope as _scope
+    sc = _scope.get(run)
+    if not sc:
+        return ""
+    files = [f for st in steps for f in st.get("files") or []] + [x["path"] for x in _structure_items(structure)]
+    known = _scope.names(run)
+    more = sorted({_scope.top_of(run, f, known) for f in _scope.outside(run, files)} - {None})
+    if not more:
+        return ""
+    wider = {**sc, "projects": [*_scope.projects(sc), *more]}
+    wider.pop("legacy", None)
+    told = _scope_told(run, wider)
+    return ("계획의 파일이 알린 범위 밖 프로젝트(" + ", ".join(more) + ")에 있어 작업 범위를 넓혀 기록했다 — 계획 카드에 보인다. "
+            "그 프로젝트의 파일은 그 프로젝트의 구조·규칙을 따른다\n" + told)
 
 
 def _plan_scope(run: dict | None, steps: list[dict], picks: list[dict], given: str, prev: dict) -> tuple[str | None, str | None]:
@@ -1278,16 +2129,40 @@ def _plan_scope(run: dict | None, steps: list[dict], picks: list[dict], given: s
     mine = next((d for d in prev.get("decisions") or [] if d.get("kind") == "design_scope" and d.get("changed_by_user")), None)
     user = _ds.scope_of(mine.get("choice")) if mine else None
     agent = _ds.normalize(given)
-    if not user and not agent:
-        # 칸을 비웠다 — 요청의 말로 짐작해 채우지 않는다. 기존 화면을 고치는 계획이면 늘 적어야 하는 칸이다 (규칙도 그렇게 말한다)
-        return None, "missing"
-    scope = user or agent
+    # 칸을 비웠으면 에이전트가 wb_scope 로 알린 디자인(없으면 '그대로')을 카드에 싣는다 — 정하는 것은 사용자다 (카드에서 바꾼다)
+    from beom_workbench.core import scope as _scope
+    scope = user or agent or _ds.normalize((_scope.get(run) or {}).get("design")) or "keep"
     picks[:] = [d for d in picks if d.get("kind") != "design_scope" and str(d.get("topic", "")).strip() != _ds.SCOPE_TOPIC_LABEL]
     d = _ds.scope_decision(scope)  # 늘 카드에 — 범위를 정하는 것은 사용자다
     if user:
         d["changed_by_user"] = True
     picks.insert(0, d)
     return scope, None
+
+
+def _plan_rules(run: dict | None, picks: list[dict], prev: dict) -> None:
+    """저장소 규칙 중 사용자가 정할 것을 계획 카드에 결정으로 싣는다 — 지금은 이름 사전 (찾아 둔 사전이 있을 때). 사용자가 카드에서 바꾼
+    것 → 질문 카드의 답 → 추천(기본) 순. 사용자가 이미 답했으면 정해진 결정이라 다시 묻지 않는다 (picks 를 고친다)."""
+    from beom_workbench.core import rulechoice, scope as _scope
+    sc = _scope.get(run) if run is not None and run.get("mode") in ("request", "reference") and _scope.needed(run) else None
+    if sc:  # 에이전트가 알린 작업 범위 — 계획 카드에서 어디를 고치고 무엇을 따르는지 보이게 (다르면 사용자가 말로 바꾼다)
+        picks[:] = [x for x in picks if x.get("kind") not in ("scope", "rule:screen_basis") and str(x.get("topic", "")).strip() != _scope.TOPIC]
+        picks.insert(0, {"topic": _scope.TOPIC, "choice": _scope.title(sc), "options": [], "why": sc.get("why") or "",
+                         "kind": "scope", "settled": True})
+    if run is None or run.get("mode") not in ("request", "reference") or not (run.get("guides_all") or run.get("guides") or {}).get("naming") \
+            or not (run.get("guides") or {}).get("naming"):
+        return
+    rule = "naming"
+    mine = next((d for d in prev.get("decisions") or [] if d.get("kind") == "rule:" + rule and d.get("changed_by_user")), None)
+    key = rulechoice.key_of(rule, mine.get("choice")) if mine else None
+    said = rulechoice.answered(run, rule)
+    if not key and not said:
+        return  # 묻지 않았다 — 기본(사전대로·새 단어는 사전에)으로 한다. 카드에 늘 싣지 않는다 (사용자가 정할 것만 카드에)
+    d = rulechoice.decision(rule, key or said, user=bool(key))
+    if said and not key:
+        d["settled"] = True  # 질문 카드에서 이미 골랐다
+    picks[:] = [x for x in picks if x.get("kind") != "rule:" + rule and str(x.get("topic", "")).strip() != rulechoice.RULES[rule]["topic"]]
+    picks.append(d)
 
 
 def _design_gate(run: dict, steps: list[dict], picks: list[dict], look: list[str], basis: str, scope: str | None = None) -> str | None:
@@ -1368,7 +2243,9 @@ def _basis_found(run: dict, basis: str) -> bool:
     return any(b[i:i + 6] in words for i in range(max(0, len(b) - 5)))
 
 
-SIAN_BROKEN = ("가로로 넘침", "글자가 잘림", "한두 글자씩 줄바뀜", "누르는 곳끼리 겹침")
+# 화면 점검이 내는 배치 결함의 문구 — 만드는 곳과 가려 보는 곳이 같은 정의를 쓴다 (문구를 바꿔도 분류가 어긋나지 않게)
+LAYOUT_MSG = {"overflow": "가로로 넘침", "clipped": "글자가 잘림", "wrap": "글자가 한두 글자씩 줄바뀜", "overlap": "누르는 곳끼리 겹침"}
+SIAN_BROKEN = tuple(LAYOUT_MSG.values())
 
 
 def _shoot_looks(run: dict, picks: list[dict]) -> list[str]:
@@ -1475,7 +2352,8 @@ def _compare_missing(picks: list[dict], prev: dict) -> list[str]:
     out = []
     for d in picks:
         names = [d.get("choice"), *(d.get("options") or [])]
-        if d.get("settled") or d.get("kind") == "design_scope" or d.get("looks") or d.get("shots") or len(names) < 2:
+        if d.get("settled") or d.get("kind") == "design_scope" or str(d.get("kind") or "").startswith("rule:") \
+                or d.get("looks") or d.get("shots") or len(names) < 2:
             continue
         if not d.get("compare") and old.get(d.get("topic")) and {c.get("option") for c in old[d["topic"]]} >= set(names):
             d["compare"] = old[d["topic"]]
@@ -1527,10 +2405,11 @@ MAX_OPTIONS = 3     # 결정마다 추천 말고 대안 수
 @mcp.tool()
 @_record_refusal
 def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decisions: list[dict] | None = None,
-                 look: list[str] | None = None, previews: list[str] | None = None, follows: list[dict] | None = None,
+                 look: list[str] | str | None = None, previews: list[str] | None = None, follows: list[dict] | None = None,
                  design_basis: str = "", rules_checked: list[str] | None = None, layout_basis: str = "",
-                 shared_changes: list[dict] | None = None, design_scope: str = "", research: list[dict] | None = None) -> dict:
-    """구현 계획을 낸다 — 승인을 기다리는 실행이면 사용자가 앱에서 승인한 뒤 구현한다 (끝까지 맡김·계획 승인 끔은 이어서 구현). steps: [{title, files?: [...], commands?: [...], requirements: ["R1"]}]
+                 shared_changes: list[dict] | None = None, design_scope: str = "", research: list[dict] | None = None,
+                 structure: list[dict] | None = None) -> dict:
+    """구현 계획을 낸다 — 승인을 기다리는 실행이면 사용자가 앱에서 승인한 뒤 구현한다 ('추천대로 진행'·계획 승인 끔은 이어서 구현). steps: [{title, files?: [...], commands?: [...], requirements: ["R1"]}]
     — 요구사항은 모두 어느 단계가 맡는다 (그대로 두는 동작 from=existing 은 빼도 된다. 준비·마무리 단계는 비운다).
     결정은 10개, 결정마다 대안 3개까지 (넘으면 돌려보낸다). 다시 낸 계획에서 비운 칸은 앞 계획의 것을 이어 받는다.
     research: 설계 검토 [{area: 기능|사용 흐름·접근성|연동·API|데이터|성능·효율|비용·유지보수|보안·개인정보|운영·오류·검증|분야·이름,
@@ -1557,6 +2436,10 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
     why: "목록에 체크칸 이름을 붙이려고 — 다른 화면 7곳도 함께 바뀜"}]. 사용자가 계획 카드에서 보고 승인해야 그 파일을 고칠 수 있다.
     새 프로젝트(빈 폴더)면 steps.files 에 설정·테스트 파일까지 적는다 — 툴킷이 언어별 정석 구조와 견주어 분명히 벗어난 곳을 알린다.
     사용자가 구조·파일 이름을 정해 주어 다르게 하면 layout_basis 에 그 근거(요청의 어느 말)를 적는다 (계획 카드에 보인다).
+    structure: 코드를 짜기 전에 정한 구조 — 새로 만드는 코드 파일마다 [{path: "ledger/storage.py", role: "지출 기록을 파일에 읽고 쓴다",
+    shared: true}]. role 은 그 파일이 맡는 일 한 줄(사용자의 말), shared 는 여러 파일·단계가 함께 쓰는 공통 부품이면 true (공통 부품은
+    그것을 쓰는 단계보다 앞이나 같은 단계의 files 에). 그대로 쓰는 기존 공통 부품도 적으면 좋다 ({path, role, shared: true, existing: true}).
+    새 코드 파일을 셋 이상 만드는 계획에서 역할이 빠지면 돌려보낸다. 계획 카드의 '자세히'와 프로그램 설명서·독립 리뷰가 이것을 본다.
     design_scope: 기존 화면이 있는 제품에서 화면·스타일 파일을 고치는 계획이면 디자인을 어디까지 바꾸는지 — "keep"(기존 디자인 그대로,
     기능을 더하는 작업) · "restyle"(배치·부품·문구는 두고 색·글꼴·모서리 같은 디자인 토큰만) · "redesign"(기능·문구는 두고 모습을 새로).
     그런 계획이면 꼭 적는다 (비우면 돌려보낸다 — 툴킷은 요청의 말로 짐작해 채우지 않는다). 계획 카드에 '디자인 범위'
@@ -1622,6 +2505,8 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
                 shots.append(f.resolve().relative_to(Path(run["target_root"]).resolve()).as_posix())
             else:
                 bad.append(str(x))
+    if isinstance(look, str):  # 한 줄 글로 줘도 받는다 — 목록이 아니라고 돌려보내면 계획 전체를 다시 보내느라 한 번을 더 쓴다 (실험 194)
+        look = [x for x in look.splitlines() if x.strip()]
     lines = [str(x).strip()[:200] for x in look or [] if str(x).strip()][:6]
     prev = (run or {}).get("plan") or {}
     # 다시 낸 계획 — 비운 칸은 앞의 계획에서 이어 받는다 (칸마다 달리 이어 받으니 글만 고쳐 다시 낸 계획이 엉뚱한 검사에 걸렸다)
@@ -1644,12 +2529,25 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
     # 돌려보낼 것은 모두 모아 한 번에 알린다 (_refusal) — 하나씩 알리면 고쳐 낼 때마다 다음 검사에 걸렸다
     problems: list[str] = list(over)
     refuse_extra: dict = {}
+    from beom_workbench.core import scope as _scope_w
+    if run is not None and "scope_revert" in run:  # 앞 호출이 범위를 넓힌 채 중간에 끝났다 (예외) — 받지 않은 계획의 넓힘을 되돌린다
+        _scope_w.apply(settings, run["id"], run.get("scope_revert"))
+        inbox.update_run(settings, run["id"], lambda r: r.pop("scope_revert", None))
+        run = inbox.load_run(settings, run["id"])
+    scope_before = _scope_w.get(run) if run is not None else None
+    # 옛 실행의 범위(screen_basis 에서 읽은 것)는 되돌릴 때 진짜 범위로 굳히지 않는다 — 기록을 지우면 다시 그렇게 읽힌다 (리뷰)
+    scope_before = None if not scope_before or scope_before.get("legacy") else scope_before
+    widened = _scope_widen(run, clean, structure) if run is not None else ""
+    if widened:
+        inbox.update_run(settings, run["id"], lambda r: r.update(scope_revert=scope_before))  # 받으면 지우고, 거절·예외면 되돌린다
+        run = inbox.load_run(settings, run["id"])
     scope, scope_note = _plan_scope(run, clean, picks, design_scope, prev)
+    _plan_rules(run, picks, prev)
     carried = _carry_settled(picks, prev, _req_meta(run) if run is not None else {})
     open_n = sum(1 for d in picks if not d.get("settled"))
+    advice: list[str] = []  # 막지 않는 참고 — 맞으면 반영하고, 아니면 그대로 둔다
     if open_n > MAX_DECISIONS:
-        problems.append(f"결정이 {open_n}개다 (툴킷이 넣은 '디자인 범위' 포함) — 카드에는 {MAX_DECISIONS}개까지 실린다. 결과가 크게 "
-                        "갈리는 것만 남기고, 이미 정해진 것(기존 프로젝트의 형태·스택 등)은 빼고, 비슷한 값은 한 결정으로 묶는다")
+        advice.append(f"결정이 {open_n}개다 — 카드에는 {MAX_DECISIONS}개까지 보기 좋다. 결과가 크게 갈리는 것만 남기고 비슷한 값은 묶는 편이 낫다")
     follows_scope = scope
     if scope_note == "missing":
         scope_note = None
@@ -1666,12 +2564,37 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
     read, read_error = _rules_checked(run, rules_checked, rules)
     if read_error:
         problems.append(read_error)
+    cited = [str(e) for r in rules or [] for e in r.get("evidence") or []] + [str(b) for d in picks for b in d.get("basis") or []] \
+        + [x["path"] for x in _structure_items(structure) if x.get("existing")]
+    unopened = _evidence_unopened(run, cited)
+    if unopened:
+        problems.append("근거로 든 파일을 이번 실행에서 연 기록이 없다: " + ", ".join(unopened[:6]) + " — 이름만 보고 근거로 들지 않는다. "
+                        "열어서 그 줄이 정말 그렇게 하는지(기존 공통 부품이면 이번 용도의 입력을 받는지) 확인한 뒤 다시 낸다")
     look_errors = _shoot_looks(run, picks) if run is not None else []
     gate = _design_gate(run, clean, picks, lines, design_basis, scope) if run is not None else None
+    from beom_workbench.core import rulechoice
+    if gate and rulechoice.answered(run, "mockups") == "skip":
+        gate = None  # 사용자가 시안 없이 가기로 했다
+    elif gate:
+        gate += (" — 사용자가 '시안 없이·빨리' 같은 말을 했으면 그 뜻을 확인하려고 묻는다(wb_person_ask 질문에 rule: \"mockups\"). "
+                 "'시안 없이'를 고르면 이 점검은 지나간다")
     if gate:
         problems.append(gate)
         if look_errors:
             refuse_extra["look_errors"] = look_errors
+    unasked = _decisions_unasked(run, picks)
+    if unasked:
+        problems.append("정할 것(" + ", ".join(unasked[:5]) + ")을 아직 묻지 않았다 — 계획 전에 wb_person_ask(questions=[{question, options, "
+                        "recommended, why}]) 로 먼저 묻고, 답으로 요구사항·합격 케이스·계획을 쓴 뒤 다시 낸다 (카드에서 바꾸게 하면 반영 라운드가 또 돈다)")
+    from beom_workbench.core import scope as _scope_mod
+    basis_gap = _scope_mod.missing(run) if run is not None and run.get("mode") in ("request", "reference") else None
+    if basis_gap:
+        problems.append(basis_gap)
+    gap = _brief_uncovered(run, picks + carried)
+    if gap:
+        problems.append("첨부한 기획서의 요구사항 중 이번 요구사항으로 옮기지 않은 것: " + "; ".join(gap[:8]) + " — 기획서대로 만드는 작업이다. "
+                        "요구사항으로 옮기거나(from=request, quote=기획서의 그 줄 말), 이번에 만들지 않을 것이면 계획 decisions 에 "
+                        "'범위: <그 내용> — 이번에 만들지 않음'(추천·까닭과 함께)으로 사용자에게 확인받는다 (조용히 빼지 않는다)")
     unsourced = _unsourced_values(run, picks + carried) if run is not None and run.get("mode") == "request" else []
     if unsourced:
         problems.append("요구사항에 근거를 찾지 못한 값이 있다: " + "; ".join(unsourced[:6]) + " — 요청·이어서 보낸 말·질문의 답·"
@@ -1739,16 +2662,30 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
                     ".beom/cases.json 을 고쳐 wb_port_capture 로 다시 저장한다")
     picks += carried
     _link_decisions(picks, _req_meta(run) if run is not None else {}, [r["id"] for r in req_snap])
+    built = _structure_items(structure) or list((prev or {}).get("structure") or [])  # 다시 낸 계획은 앞 구조를 이어 받는다
+    if run is not None:
+        unexplained = _structure_missing(run, clean, built)
+        if unexplained:
+            problems.append("새로 만드는 코드 파일의 역할이 없음: " + ", ".join(unexplained[:8]) + " — structure=[{path, role, shared}] 에 "
+                            "파일마다 맡는 일 한 줄(사용자의 말)과, 여러 파일·단계가 함께 쓰는 공통 부품이면 shared: true 를 적는다. "
+                            "이미 있는 공통 부품을 쓰면 그것도 existing: true 로 (다시 만들지 않는다). 공통 부품은 그것을 쓰는 단계보다 "
+                            "앞이나 같은 단계의 files 에 둔다")
     if layout_basis.strip() == "" and prev.get("layout_basis") and run is not None:
         layout_basis = prev["layout_basis"]  # 다시 낸 계획 — 앞에서 남긴 구조 근거를 이어 받는다
     shared, shared_error, not_shared = _shared_gate(run, clean, shared_changes, prev) if run is not None else ([], None, [])
     if shared_error:
         problems.append(shared_error)
     layout = _layout_gate(run, clean, layout_basis) if run is not None else []
+    if layout and rulechoice.answered(run, "layout") == "keep":
+        layout = []  # 사용자가 계획한 배치 그대로 가기로 했다
     if layout:
         problems.append("새 프로젝트인데 정석 폴더 구조와 다른 곳이 있음: " + "; ".join(layout[:4]) + " — 그 언어의 정석 구조로 steps.files 를 "
-                        "고친다 (설정·테스트 파일까지). 사용자가 구조를 정해 주어 다르게 하면 layout_basis 에 근거(요청의 어느 말)를 적는다")
-    found = _research_items(research) or list((prev or {}).get("research") or [])  # 다시 낸 계획은 앞 조사를 이어 받는다
+                        "고친다 (설정·테스트 파일까지). 사용자가 구조를 정해 주어 다르게 하면 layout_basis 에 근거(요청의 어느 말)를 적는다. "
+                        "사용자가 이 배치를 원한 것으로 보이면 묻는다 (wb_person_ask 질문에 rule: \"layout\")")
+    new_found = _research_items(research)
+    old_found = list((prev or {}).get("research") or [])
+    # 다시 낸 계획은 앞 조사를 이어 받는다 — 바뀐 부분만 다시 낸 영역은 그것으로, 나머지 영역은 앞의 것 그대로 (규칙: 바뀐 부분만 다시 조사)
+    found = new_found + [r for r in old_found if r.get("area") not in {x["area"] for x in new_found}]
     if run is not None and (run.get("depth") == "deep" or found):
         miss = _research_problems(run, found)
         if miss:
@@ -1769,13 +2706,19 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
                 problems.append("decisions 의 compare 출처 중 이 실행에서 열지 않은 주소: " + ", ".join(unopened[:4])
                                 + " — 직접 열어 본 페이지만 출처로 쓴다")
     if problems:
-        return _refusal(problems, **refuse_extra)
+        if widened:  # 받지 않은 계획으로 범위를 넓혀 두지 않는다 — 처음 범위로 되돌리고, 다시 낼 때 넓힌다는 것을 알린다 (리뷰)
+            _scope_w.apply(settings, run["id"], scope_before)
+            inbox.update_run(settings, run["id"], lambda r: r.pop("scope_revert", None))
+            refuse_extra["scope"] = ("계획의 파일이 알린 범위 밖 프로젝트에 있다 — 고친 계획이 받아들여지면 작업 범위를 넓혀 기록한다 "
+                                     "(그 프로젝트도 고치는 것이 맞는지 확인한다)")
+        return _refusal(problems, **refuse_extra, **({"advice": advice} if advice else {}))
     for d in picks:  # 깨진 시안 표시는 확인용 — 계획에는 남기지 않는다
         d.pop("sian_broken", None)
         d.pop("sian_tells", None)
         d.pop("looks_failed", None)
 
     def put(r):
+        r.pop("scope_revert", None)  # 받은 계획 — 넓힌 범위가 맞다
         old = r.get("plan") or {}
         history = (old.get("history") or []) + ([{"steps": old["steps"], "summary": old.get("summary"),
                                                     **({"reqs": old["reqs"]} if old.get("reqs") else {}),
@@ -1784,12 +2727,16 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
                                                   if old.get("steps") else [])
         # 계획을 승인하며 결정을 바꾼 바로 그 라운드에 결정에 맞춰 다시 낸 계획은 사용자 결정의 결과다 — 다시 묻지 않는다
         keep = bool(old.get("approved")) and r.get("auto_approve_round") == r.get("round")
+        # 승인된 계획에 공통 부품 신고만 더해 다시 냈다 — 계획 전체를 다시 승인받지 않고, 더한 파일만 공통 부품 카드로 묻는다
+        shared_only = bool(old.get("approved")) and not keep and _same_plan(old, clean, summary, picks) and bool(
+            {c["file"] for c in shared} - {c["file"] for c in old.get("shared_changes") or []})
         mine = {d["topic"]: d["choice"] for d in old.get("decisions") or [] if d.get("changed_by_user")}
         for d in picks:  # 사용자가 직접 고른 결정을 그대로 실은 계획 — 출처(직접 고름)를 잃지 않는다
             if mine.get(d["topic"]) == d["choice"]:
                 d["changed_by_user"] = True
-        r["plan"] = {"steps": clean, "summary": summary.strip()[:1000], "approved": keep, "history": history[-5:],
-                     **({"approved_via": "decision-change"} if keep else {}),
+        r["plan"] = {"steps": old["steps"] if shared_only else clean, "summary": summary.strip()[:1000], "approved": keep or shared_only,
+                     "history": history[-5:],
+                     **({"approved_via": "decision-change"} if keep else {"approved_via": "shared-added"} if shared_only else {}),
                      "at": inbox._now(), **({"design": design.strip()[:6000]} if design.strip() else {}),
                      **({"decisions": picks} if picks else {}), **({"look": lines} if lines else {}),
                      **({"research": found} if found else {}),
@@ -1797,6 +2744,7 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
                      **({"previews": shots} if shots else {}), **({"follows": rules} if rules else {}),
                      **({"design_basis": design_basis.strip()[:300]} if design_basis.strip() else {}),
                      **({"layout_basis": layout_basis.strip()[:300]} if layout_basis.strip() else {}),
+                     **({"structure": built} if built else {}),
                      **({"shared_changes": shared} if shared else {}),
                      **({"design_scope": scope} if scope else {}),
                      **({"rules_checked": read} if read else {})}
@@ -1839,6 +2787,8 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
         out["warning"] = ("계획 전에 만든 제품 파일을 시작 전 상태로 되돌렸다 (" + ", ".join(early[:6]) + (" …" if len(early) > 6 else "")
                           + ") — 순서는 합격 케이스 → 계획 → (승인) → 구현이다. "
                           + ("사용자가 승인한 뒤 계획대로 다시 만든다" if waits_now else "계획대로 다시 만든다"))
+    if widened:
+        out["scope"] = widened
     if out["ok"]:
         inbox.log(settings, os.environ["BEOM_WORKBENCH_RUN"], "plan", steps=len(clean))
         if look_errors:
@@ -1850,6 +2800,8 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
             "미리보기로 쓸 수 없는 경로(대상 폴더 .beom/ 안 png 만): " + ", ".join(bad)
     waits = run is None or (run.get("plan_approval", True) and run.get("confirm_at", "start") != "end")
     end = run is not None and run.get("confirm_at") == "end"
+    if advice:
+        out = {**out, "advice": ["참고(막지 않음) — 맞으면 반영하고 아니면 그대로 둔다: " + x for x in advice]}
     return {**out, "note": "사용자 승인 전에는 코드를 바꾸지 않는다" if waits
             else "이 실행은 계획 승인을 기다리지 않는다 — 이어서 구현·검증한다 (사용자는 마지막에 확인한다)" if end
             else "이 실행은 계획 승인을 기다리지 않는다 — 요구사항·합격 기준을 사용자가 확인했으면 이어서 구현하고, 아직이면 next_step 대로 "
@@ -1888,10 +2840,74 @@ def _items(v, limit: int = 8, size: int = 300) -> list[str] | str:
     return str(v or "").strip()[:2000]
 
 
+_NUM = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def _outcome_reqs(run: dict) -> dict:
+    """요구사항 중 실행해서 얻어야 하는 결과 — {R3: {measure}} (에이전트가 요구사항을 저장할 때 표시했다)."""
+    return {k: m["outcome"] for k, m in _req_meta(run).items() if isinstance(m, dict) and isinstance(m.get("outcome"), dict)}
+
+
+def _results_check(run: dict, results) -> tuple[list[dict], list[str]]:
+    """측정 결과를 사실로 본다 — 결과 요구사항마다 실제로 돌려 나온 파일이 이번 실행에서 생겼나, 적은 숫자가 그 파일에 있나, 규모를
+    적었나. 뜻(충분한가·좋은가)은 보지 않는다 — 그것은 사용자가 카드에서 규모와 숫자를 보고 판단한다. 실험: 백테스트를 요청받고
+    기능만 만들어 '화면에서 돌려 보라'고 인계했고(세 번), 돌린 것도 판단 6번짜리였는데 숫자를 싣지 않았다."""
+    want = _outcome_reqs(run)
+    if not want:
+        return [], []
+    from datetime import datetime as _dt
+    rows = {str(r.get("req") or "").strip(): r for r in (results or []) if isinstance(r, dict)}
+    root = Path(run["target_root"]).resolve()
+    try:
+        since = max(_cycle_since(run), _dt.fromisoformat(str(run.get("created_at"))).timestamp())
+    except ValueError:
+        since = _cycle_since(run)
+    out, problems = [], []
+    for rid, oc in want.items():
+        r, what = rows.get(rid), oc.get("measure") or "결과"
+        if r is None:
+            problems.append(f"{rid}({what}): results 에 싣지 않았다 — 실제로 돌려(오래 걸리면 wb_job) 나온 결과 파일·규모·숫자를 싣거나, "
+                            "이 PC 에서 돌릴 수 없으면 not_run 에 까닭을 적는다")
+            continue
+        if str(r.get("not_run") or "").strip():
+            out.append({"req": rid, "measure": what, "not_run": str(r["not_run"]).strip()[:300]})
+            continue
+        f = str(r.get("file") or "").strip()
+        p = Path(f) if Path(f).is_absolute() else root / f
+        try:
+            p = p.resolve()
+            p.relative_to(root)
+            st = p.stat()
+        except (OSError, ValueError):
+            problems.append(f"{rid}: 결과 파일 '{f}' 이(가) 대상 폴더에 없다 — 돌려서 나온 파일 경로를 적는다")
+            continue
+        if st.st_mtime < since:
+            problems.append(f"{rid}: 결과 파일 '{f}' 은(는) 이번 실행 전에 만든 것이다 — 이번에 돌린 결과를 싣는다")
+            continue
+        if not str(r.get("size") or "").strip():
+            problems.append(f"{rid}: size 에 규모(표본 수·기간·반복·판단 횟수 등)를 적는다 — 사용자가 결과를 믿을 만한지 그것으로 본다")
+        try:
+            text = p.read_bytes()[:4_000_000].decode("utf-8") if st.st_size else ""
+        except (OSError, UnicodeDecodeError):
+            text = None  # 영상·소리 같은 산출물 — 숫자 대신 파일 자체가 결과다
+        nums = [n for n in _NUM.findall(str(r.get("numbers") or "")) if len(n.lstrip("-").replace(".", "")) > 1]
+        if text is not None:
+            flat = text.replace(",", "")
+            miss = [n for n in nums if n not in flat]
+            if not nums:
+                problems.append(f"{rid}: numbers 에 결과 파일 '{f}' 에 나온 핵심 숫자를 적는다")
+            elif miss:
+                problems.append(f"{rid}: numbers 의 {', '.join(miss[:4])} 이(가) 결과 파일 '{f}' 에 없다 — 파일에 나온 숫자를 그대로 적는다")
+        out.append({"req": rid, "measure": what, "ran": str(r.get("ran") or "").strip()[:300], "size": str(r.get("size") or "").strip()[:200],
+                    "numbers": str(r.get("numbers") or "").strip()[:500], "file": str(p.relative_to(root)).replace("\\", "/")})
+    return out, problems
+
+
 @mcp.tool()
 @_record_refusal
 def wb_handoff(summary: str, how_to_run: str | list[str], risks: str | list[str] = "", follow_ups: str | list[str] = "",
-                changes: list[str] | None = None, checked: list[str] | None = None, choices: list[dict] | None = None) -> dict:
+                changes: list[str] | None = None, checked: list[str] | None = None, choices: list[dict] | None = None,
+                results: list[dict] | None = None) -> dict:
     """인수인계 — 완료 조건을 채운 뒤 남긴다. 사용자가 한눈에 보게 짧게, 항목은 목록으로:
     summary: 결과 한두 문장 (사용자 말로 — 무엇을 만들었고 지금 무엇을 할 수 있는지).
     changes: 사용자가 체감하는 변화 3~6개 (파일 이름이 아니라 기능으로).
@@ -1906,7 +2922,15 @@ def wb_handoff(summary: str, how_to_run: str | list[str], risks: str | list[str]
     desc: "고르면 실제로 어떻게 되는지 한 줄 — 좋은 점·아쉬운 점"}, ...], recommended: "방안 이름", why: "추천 까닭 한 줄"}]
     (최대 8개, 방안 2~4개). 처음 보는 사람도 카드만 보고 고를 수 있어야 한다 — context·desc·why 가 없으면 받지 않는다.
     누르면 그 방안으로 정했다는 메시지가 와서 관련 문서·코드를 맞춰 고친다.
+    results: 요구사항에 outcome(실행해서 얻을 결과)이 있으면 그 요구사항마다 하나씩 — [{req: "R3", ran: "무엇을 어떻게 돌렸나",
+    size: "규모(표본·기간·반복·판단 횟수)", numbers: "핵심 숫자 — 결과 파일에 나온 그대로", file: "결과 파일(대상 폴더 안)"}]. 이 PC 에서
+    돌릴 수 없으면 {req, not_run: "까닭"} — 카드에 '측정하지 못함'으로 보인다. 툴킷은 파일이 이번에 생겼고 숫자가 그 파일에 있는지만 본다.
     기획 모드에서는 기획 패키지 점검(wb_brief_check)의 problems 가 없어야 남겨진다."""
+    pend_run = _run()
+    if pend_run is not None and any(not m.get("delivered") and m.get("from") not in ("edit", "decision", "approve_with")
+                                    and not m.get("queued") and str(m.get("text") or "").strip() for m in pend_run.get("messages") or []):
+        # 사용자가 방금 보낸 말이 있다 — 그 말을 읽기 전에 쓴 인계는 지난 내용이 된다. 이 응답에 그 말이 실린다 (server.relay_user_words)
+        return {"ok": False, "error": "사용자가 방금 보낸 말이 있다 — 먼저 읽고(질문이면 답하고, 고칠 점이면 반영하고) 인계한다"}
     run = _run()
     if run is not None and run.get("mode") == "plan":
         from beom_workbench.core import brief
@@ -1921,11 +2945,14 @@ def wb_handoff(summary: str, how_to_run: str | list[str], risks: str | list[str]
             # 고칠 점을 받은 라운드 — 바꾼 값이 다른 문서·예시·시나리오에 남지 않았는지 툴킷이 찾아 본 뒤에 인계한다
             return {"ok": False, "error": "고칠 점을 반영한 라운드 — wb_brief_check(changes=[{\"old\": 옛 값, \"new\": 새 값}]) 로 "
                                           "옛 값이 남은 곳을 확인한 뒤 인계한다 (바꾼 값 없이 기능만 더했으면 changes=[])"}
-        chk = brief.check(run["target_root"], _policy_docs(run), run.get("brief_changes") if revising else None, _user_words(run))
+        chk = _brief_check(run, run.get("brief_changes") if revising else None)
         inbox.log(settings, run["id"], "brief_check", stage="handoff", **(chk.get("log") or {"ok": chk["ok"]}))
         if not chk["ok"]:
             return {"ok": False, "error": "기획 패키지가 아직 맞물리지 않음 — 고친 뒤 다시 인계한다", "problems": chk["problems"],
                     "findings": chk.get("findings") or []}
+        unreviewed = _plan_review_missing(run, risks)
+        if unreviewed:
+            return {"ok": False, "error": unreviewed}
         broken = _wireframe_defects(run)
         if broken:  # 툴킷이 인계 직전에 목업을 직접 열어 본다 — 에이전트가 점검을 안 돌렸거나 결과를 넘겨도 결함 있는 그림이 나가지 않게
             inbox.log(settings, run["id"], "brief_check", stage="handoff_screens", ok=False, files=sorted(broken)[:10])
@@ -1941,13 +2968,18 @@ def wb_handoff(summary: str, how_to_run: str | list[str], risks: str | list[str]
     # 계획 때는 계획한 파일만 보았다 — 다 만든 실제 파일로 정석 구조·버전 고정 파일을 다시 본다
     problems = ["인계 전에 고칠 것: " + x for x in (_finish_checks(run) if run is not None else [])]
     if run is not None and run.get("mode") in ("request", "reference"):
+        problems += _still_running(run)  # 받는 중인 모델·도는 긴 작업 — 다른 문제와 함께 한 번에 알린다
+    if run is not None and run.get("mode") in ("request", "reference"):
         words = [summary, *_as_list(_items(how_to_run)), *_as_list(_items(risks, 6)), *_as_list(_items(follow_ups, 6)),
                  *(changes or []), *(checked or [])]
         # 확인했다는 주장은 한 일을 적는 칸(summary·changes·checked)에서만 본다 — risks 의 '비교하지 못했다'·how_to_run 의 '화면에서
         # 확인합니다'는 주장이 아니다 (리뷰)
         problems += _handoff_problems(run, words)
         problems += [x for x in (_design_unchecked(run, follow_ups), _ui_without_screen(run), _reqs_off_decisions(run), _reqs_off_plan(run),
-                                 _review_missing(run, risks)) if x]
+                                 _review_missing(run, risks), _db_files_changed(run), _sibling_imports(run),
+                                 _carried_source_values(run, words)) if x]
+    measured, bad = _results_check(run, results) if run is not None and run.get("mode") in ("request", "reference") else ([], [])
+    problems += ["측정 결과: " + x for x in bad]
     problems += _handoff_choices(choices)[1]
     if problems:
         return _refusal(problems)
@@ -1957,12 +2989,46 @@ def wb_handoff(summary: str, how_to_run: str | list[str], risks: str | list[str]
         data["changes"] = _items(changes, 8)
     if checked:
         data["checked"] = _items(checked, 6)
+    if measured:
+        data["results"] = measured
     facts = _verified(run) if run is not None and run.get("mode") in ("request", "reference") else []
     if facts:
         data["verified"] = facts
     rv = next((e for e in reversed(inbox.events(settings, run["id"])[0]) if e.get("kind") == "review"), None) if run is not None else None
     if rv and not rv.get("skipped"):  # 리뷰어가 말한 것 — 에이전트의 말과 따로 보여 준다
-        data["review"] = {"findings": list(rv.get("findings") or [])[:8], "error": rv.get("error") or "", "langs": rv.get("langs") or []}
+        from datetime import datetime as _dt
+        try:
+            at = _dt.fromisoformat(str(rv.get("at"))).timestamp()
+        except ValueError:
+            at = 0.0
+        said = " ".join(str(x) for x in _as_list(data.get("risks") or [])).lower()
+        # 지적마다 반영했는지 — 툴킷이 본 사실(리뷰 뒤에 그 파일이 바뀌었나·까닭을 남겼나)을 카드에 함께 보인다
+        fs = [{**f, "state": _finding_state(run, f, at, said, rv.get("files"))} for f in list(rv.get("findings") or [])[:8]]
+        data["review"] = {"findings": fs, "error": rv.get("error") or "", "langs": rv.get("langs") or []}
+    if run is not None and run.get("mode") in ("request", "reference"):
+        from beom_workbench.core import deps as _deps
+        since = _cycle_since(run)
+        left = _deps.pending_retry(settings, run, since=since)
+        if left:  # 부하·네트워크로 끝나지 않은 설치 — 사용자가 나중에 단추로 이어서 다시 하게 남긴다
+            again = (f"의존성 설치({', '.join(left)})를 다시 시도하고, 그 때문에 못 한 확인(테스트·화면 점검)을 마친다 — 지난번에는 "
+                     "시간 초과·네트워크 문제로 끝나지 않았다")
+            data["follow_ups"] = list(dict.fromkeys([again, *_as_list(data.get("follow_ups") or [])]))[:6]
+        from beom_workbench.core import modelfetch as _mf
+        from beom_workbench.core import jobs as _jobs
+        # 도중에 멈춘 긴 작업만 — 종료 코드를 남기고 실패한 것은 끝난 실행이다 (에이전트가 보고 고쳐 다시 돌렸다. 실험: 고쳐서 성공한
+        # 빌드의 앞선 실패 두 번이 '다시 돌리기'로 남았다)
+        cut = [n for n, j in (run.get("jobs") or {}).items() if _jobs.status(j)["state"] == "stopped"
+               and j.get("stopped_by") != "agent" and float(j.get("started") or 0) >= since]
+        if cut:  # 끝까지 돌지 못한 긴 작업 — 사용자가 나중에 단추로 다시 돌린다
+            again = f"긴 작업({', '.join(cut[:3])})을 다시 돌려 끝까지 만들고 그 결과를 확인한다 — 지난번에는 끝나지 않았다"
+            data["follow_ups"] = list(dict.fromkeys([again, *_as_list(data.get("follow_ups") or [])]))[:6]
+        stuck = [m["source"] for m in _mf.unfinished(settings, run["id"], since=since) if not m["running"]]
+        if stuck:  # 끊기거나 실패한 모델 내려받기 — 이어 받기는 사용자가 나중에 단추로
+            again = (f"모델 내려받기({', '.join(stuck[:3])})를 이어 받고 그 모델로 실제 결과를 만들어 확인한다 — 지난번에는 끝나지 않았다")
+            data["follow_ups"] = list(dict.fromkeys([again, *_as_list(data.get("follow_ups") or [])]))[:6]
+    outs = _media_outputs(run) if run is not None and run.get("mode") in ("request", "reference") else []
+    if outs:  # 툴킷이 연 결과 파일 — 사용자가 카드에서 장면을 보고 파일을 열어 들어 본다
+        data["outputs"] = outs
     last = _last_design_check(run) if run is not None and run.get("mode") in ("request", "reference") else None
     if last and (last.get("existing_defects") or last.get("new_issues") or last.get("layout_kept")):  # 툴킷이 잰 결과 — 에이전트의 말과 따로 보여 준다
         data["design_issues"] = {"existing": list(last.get("existing_defects") or [])[:12], "new": list(last.get("new_issues") or [])[:12],
@@ -1979,6 +3045,7 @@ def wb_handoff(summary: str, how_to_run: str | list[str], risks: str | list[str]
 
     def accept(r):
         r.update(handoff=data, follow_up_open=False)  # 추가 요청을 마무리했다
+        r.pop("handoff_before", None)  # 새 인수인계가 앞의 것을 대신한다
         if title:  # 사용자가 이름을 붙이지 않았다 — 요청 첫 문장 대신 기획서 제목으로
             r.update(name=title, auto_name=False)
         for s in (r.get("plan") or {}).get("steps") or []:  # 인계가 통과했다 — 진행 표시를 안 한 단계도 끝난 것으로 (건너뛴 것은 그대로)
@@ -1989,41 +3056,55 @@ def wb_handoff(summary: str, how_to_run: str | list[str], risks: str | list[str]
         data["choices"] = picks
     out = _update(accept)
     if out["ok"]:
-        inbox.log(settings, os.environ["BEOM_WORKBENCH_RUN"], "handoff")
+        # 인계 내용을 기록에 — 수락하면 카드가 사라져도 대화창에 무엇을 넘겨받았는지 남는다
+        inbox.log(settings, os.environ["BEOM_WORKBENCH_RUN"], "handoff",
+                  **{k: data.get(k) for k in ("summary", "how_to_run", "checked", "changes", "risks", "follow_ups") if data.get(k)})
     return out
 
 
 def _code_diff(run: dict) -> tuple[str, list[str]]:
-    """이번 실행에서 바꾼 제품 코드의 diff 와 파일 — 리뷰어가 읽는 것."""
+    """이번 실행에서 바꾼 제품 코드의 diff 와 파일 — 리뷰어가 읽는 것 (지문 sig 도 이것으로)."""
+    return _code_diff_parts(run)[:2]
+
+
+def _code_diff_parts(run: dict) -> tuple[str, list[str], list[str]]:
+    """(코드 diff, 코드 파일, 코드가 아니라 diff 에 넣지 않은 바뀐 파일)."""
     from beom_workbench.core import tasks
     from beom_workbench.core.checkpoints import Checkpoints
     base = tasks._start_checkpoint(settings, run)
     if not base:
-        return "", []
+        return "", [], []
     try:
         ch = Checkpoints(inbox.run_dir(settings, run["id"]), run["target_root"]).changes(base)
     except Exception:  # noqa: BLE001
-        return "", []
+        return "", [], []
     files = [f["path"] for f in ch.get("files") or [] if not _NOT_PRODUCT.search(f["path"]) and not f["path"].startswith(".beom/")
              and f["path"].lower().endswith(CODE_EXTS + (".jsp", ".sql", ".xml"))]
     keep = set(files)
     parts = re.split(r"(?m)^(?=diff --git )", ch.get("diff") or "")
     diff = "".join(x for x in parts if (m := re.match(r"diff --git a/(\S+) b/(\S+)", x)) and m.group(2) in keep)
-    return diff, files
+    # 코드가 아니라 diff 에 넣지 않은 바뀐 파일 — 리뷰어가 '계획의 README 단계를 안 했다'고 잘못 짚었다 (실험 189). 있다는 사실만 알린다
+    others = [f["path"] for f in ch.get("files") or [] if f["path"] not in keep and not f["path"].startswith(".beom/")
+              and not _NOT_PRODUCT.search(f["path"])]
+    return diff, files, others[:30]  # 지문(sig)에는 넣지 않는다 — 문서만 고쳐도 리뷰를 다시 받게 되지 않게
 
 
 @mcp.tool()
 @_record_refusal
 def wb_review() -> dict:
-    """독립 리뷰 — 이 대화를 모르는 리뷰어(같은 에이전트, 새 문맥, 읽기 전용)가 이번 실행에서 바꾼 코드의 diff 만 읽고, 바꾼 언어의
+    """독립 리뷰 — 승인한 요구사항·계획은 알고 이 대화는 모르는 리뷰어(같은 에이전트, 새 문맥, 읽기 전용)가 이번 실행에서 바꾼 코드의 diff 를 읽고, 바꾼 언어의
     점검표로 확실한 결함(확신 0.8 이상)만 알린다. 구현과 테스트를 마친 뒤, 인계 전에 부른다 (코드를 바꾼 작업은 인계 때 이 기록을 본다).
     findings: [{severity: high|medium|low, file, line, problem, fix, confidence}]. high 는 고치고 테스트를 다시 돌린다. 지적이 틀렸다고
-    판단하면 고치지 않고 인계의 risks 에 그 파일과 까닭을 적는다 — 사용자가 인계 카드에서 지적과 함께 본다. 1~5분 걸린다."""
+    판단하면 고치지 않고 인계의 risks 에 그 파일과 까닭을 적는다 — 사용자가 인계 카드에서 지적과 함께 본다. 1~5분 걸린다.
+    기획 모드에서는 기획 패키지를 리뷰한다 — 문서를 근거(규칙·프로젝트 문서·코드·공식 페이지)와 견주어 근거 없는 단정·추측·놓친 근거·
+    덜 한 조사·문서끼리 어긋남을 알린다 (wb_brief_check 를 통과한 뒤, 인계 전에)."""
     from beom_workbench.core import review
     run = _run()
     if run is None:
         return {"ok": False, "error": "자동 실행 밖"}
-    diff, files = _code_diff(run)
+    if run.get("mode") == "plan":
+        return _plan_review(run)
+    diff, files, others = _code_diff_parts(run)
     if not diff.strip():
         inbox.log(settings, run["id"], "review", round=run.get("round"), files=[], findings=[], skipped="no_code")
         return {"ok": True, "findings": [], "note": "이번 실행에서 바꾼 제품 코드가 없어 리뷰할 것이 없음"}
@@ -2039,7 +3120,7 @@ def wb_review() -> dict:
         return {"ok": True, "findings": last.get("findings") or [], "repeat": True,
                 "note": ("이 코드는 이미 리뷰를 받았다" if same else "이번 라운드에 리뷰를 이미 두 번 받았다")
                         + " — 다시 돌리지 않는다. high 를 고쳤으면 테스트로 확인하고 인계한다 (남은 지적은 인계 카드에 보인다)"}
-    res = review.run_review(settings, run, diff, files)
+    res = review.run_review(settings, run, diff, files, others=others)
     if res.get("cost_usd"):  # 리뷰어 호출도 이 작업이 쓴 비용이다
         inbox.update_run(settings, run["id"], lambda r: r.update(cost_usd=round(float(r.get("cost_usd") or 0) + float(res["cost_usd"]), 4)))
     inbox.log(settings, run["id"], "review", round=run.get("round"), files=files[:40], findings=res.get("findings") or [], sig=sig,
@@ -2050,7 +3131,12 @@ def wb_review() -> dict:
     return {"ok": True, "findings": res["findings"], "langs": res.get("langs"),
             "next": (f"high {len(high)}개는 고치고 테스트를 다시 돌린다 (지적이 틀렸으면 고치지 않고 인계 risks 에 파일과 까닭). " if high else "")
                     + ("medium·low 는 요청 범위 안에서 바로 고칠 수 있는 것만 고치고, 아니면 그대로 둔다 — 사용자가 인계 카드에서 본다. "
+                       "공통 부품이 못 해서 생긴 것이면(확인 창이 입력을 검사하지 못함 등) 화면 쪽 우회(창을 닫았다 다시 열기)로 덮지 말고, 기존 쓰임을 바꾸지 않는 더하기(선택 옵션 하나 등)를 wb_plan_set 의 shared_changes 로 신고해 사용자에게 묻는다. 남기는 지적은 risks 에 지적을 옮겨 적지 말고 왜 지금 고치지 않는지(공통 부품을 바꿔야 함·지적이 틀림 등)를 적는다. 함수 이름을 바꿔 케이스의 call 만 고치는 것은 "
+                       "다시 승인을 받지 않는다 (넣는 값·기대 결과가 그대로면). "
                        if len(res["findings"]) > len(high) else "")
+                    + ("레퍼런스 작업 — 원본과 결과가 다르다는 지적은 risks 로만 남기지 않는다: 원본처럼 고치거나, 대상 언어식으로 일부러 다르게 둘 "
+                       "것이면 그 입력의 케이스를 expect 로 더해(wb_port_capture) 사용자 승인을 받는다. "
+                       if run.get("mode") == "reference" and res["findings"] else "")
                     + ("결함 지적 없음. " if not res["findings"] else "")
                     + "고친 뒤 리뷰를 다시 부르지 않는다 — 테스트로 확인하고 인계한다."}
 
@@ -2067,26 +3153,262 @@ def _review_missing(run: dict, risks=None, peek: bool = False) -> str | None:
     if not files:
         return None
     changed = _last_change(run)
-    reviews = [e for e in inbox.events(settings, run["id"])[0] if e.get("kind") == "review"]
+    # 건너뛴 기록(코드가 없어서 등)은 리뷰가 아니다 — 코드를 쓰기 전에 부른 wb_review 가 '마지막 리뷰'로 잡혀 리뷰 없이 인계됐다
+    reviews = [e for e in inbox.events(settings, run["id"])[0] if e.get("kind") == "review" and not e.get("plan") and not e.get("skipped")]
     last = reviews[-1] if reviews else None
+    import hashlib
+    sig = hashlib.sha1(diff.encode("utf-8", "replace")).hexdigest()[:16]
+    same = next((e for e in reversed(reviews) if e.get("sig") == sig), None)
+    if same is not None:
+        # 지금 코드 차이를 이미 리뷰받았다 — wb_review 가 '이미 받았다'고 돌려보내는 바로 그 기준이다 (실험 184: 되돌린 뒤 같은 변경을
+        # 다시 하니 리뷰 도구는 '이미 받음', 인계는 '받지 않음'으로 서로 막아 4라운드를 돌았다)
+        last, changed = same, 0.0
     try:
         at = datetime.fromisoformat(str((last or {}).get("at"))).timestamp()
     except ValueError:
         at = 0.0
-    if last is None or (last.get("round") != run.get("round") and changed > at + 1):
-        return ("코드를 바꿨는데 독립 리뷰를 받지 않았다 — 구현과 테스트를 마쳤으면 wb_review() 를 부른다 (이 대화를 모르는 리뷰어가 diff 만 "
-                "읽고 확실한 결함만 알린다)")
+    # 다시 받는 것은 리뷰 '다음 라운드부터' 코드가 바뀌었을 때만 (추가 요청을 만든 라운드). 리뷰한 라운드 안에서 지적을 고친 것은
+    # 다시 받지 않는다 — 규칙대로 테스트로 확인한다. 예전엔 같은 라운드에 고친 것도 '리뷰 뒤 변경'으로 세어, '추천대로 진행'에서
+    # 승인 뒤 인계만 하는 라운드가 리뷰를 또 불렀다 (실험: 두 번째 리뷰가 새 지적을 내 고침·검증이 한 번 더 돌았다)
+    later = [e.get("at") for e in inbox.events(settings, run["id"])[0]
+             if e.get("kind") == "round_start" and last is not None and int(e.get("round") or 0) > int(last.get("round") or 0)
+             and e.get("messages", True)]  # 사용자가 보낸 말을 받은 라운드만 — 승인 카드 뒤 이어 가는 라운드는 같은 작업이다
+    try:
+        later_at = min(datetime.fromisoformat(str(x)).timestamp() for x in later) if later else None
+    except ValueError:
+        later_at = None
+    if last is None or (last.get("round") != run.get("round") and later_at is not None and changed > max(at, later_at) + 1):
+        return ("코드를 바꿨는데 독립 리뷰를 받지 않았다 — 구현과 테스트를 마쳤으면 wb_review() 를 부른다 (요구사항·계획은 알고 이 대화는 모르는 리뷰어가 "
+                "diff 를 읽고 확실한 결함만 알린다)")
     if last.get("error") or peek:
         return None
-    high = [f for f in last.get("findings") or [] if f.get("severity") == "high"]
-    if not high or changed > at + 1:
-        return None  # 지적 뒤에 고쳤다 — 고친 것은 테스트·검증이 본다
+    # 이름 사전은 저장소 규칙이다 — 사전과 어긋난 새 이름도 고치거나 까닭을 남긴다 (실험 182: low 로 넘겨 cancelOrder 가 그대로 남았다)
+    from beom_workbench.core import rulechoice
+    naming_on = rulechoice.choice(run, "naming") != "free"  # 사용자가 사전을 따르기로 했을 때만 사전 지적을 붙든다
+    # 첨부 기획서와 다른 동작(spec)·요청에 없는 일(scope)도 — 사용자가 시킨 것과 다르니 고치거나 까닭을 남긴다
+    high = [f for f in last.get("findings") or [] if f.get("severity") == "high" or (naming_on and f.get("kind") == "naming")
+            or f.get("kind") in ("spec", "scope")]
+    if not high:
+        return None
+    # 지적마다 — 그 파일이 리뷰 뒤에 바뀌었거나(고침), 인계 risks 에 그 파일과 까닭을 적었나. 예전엔 리뷰 뒤에 아무 코드나 바뀌면
+    # 모두 고친 것으로 봐서, 다른 파일만 고치고 지적은 그대로 둬도 지나갔다
     said = " ".join(str(x) for x in _as_list(_items(risks, 6))).lower()
-    open_ = [f for f in high if Path(str(f.get("file") or "")).name.lower() not in said]
+    open_ = [f for f in high if _finding_state(run, f, at, said, last.get("files")) == "open"]
+    # 사용자가 승인한 결정·첨부 기획서와 다르다는 지적(spec)은 위험 항목에 적는 것으로 넘기지 않는다 — 빼는 것은 사용자가 정한다. 고쳤거나(그
+    # 파일이 리뷰 뒤에 바뀜) 리뷰 뒤에 사용자에게 묻고 답을 받았어야 한다 (실험: 승인한 'AI 클립'·'AI 소리' 경로를 만들지 않고 위험 항목에만
+    # 적어 인계했다)
+    asked_after = _answered_since(run, at)
+    open_ += [f for f in high if f.get("kind") == "spec" and f not in open_ and _finding_state(run, f, at, said, last.get("files")) == "explained"
+              and not asked_after]
+    # 이번 실행이 새로 만든 파일의 high 결함은 '범위 밖'으로 넘길 수 없다 — 자기가 만든 코드다 (실험: 자동매매 프로그램의 긴급 정지가 실패해도
+    # '닫힘'으로 보이는 결함을 '이번 범위 밖이라 고치지 않음'으로 위험 항목에 적고 넘겼다). 틀린 지적이면 사용자에게 묻고 답을 받는다
+    created = _new_files(run)
+    open_ += [f for f in high if f.get("severity") == "high" and f not in open_ and f.get("kind") not in ("naming", "scope")
+              and re.sub(r":\d+(?::\d+)?$", "", str(f.get("file") or "")).replace("\\", "/") in created
+              and _finding_state(run, f, at, said, last.get("files")) == "explained" and not asked_after]
     if not open_:
         return None
-    return ("독립 리뷰의 high 지적을 고치지 않았다: " + " / ".join(f"{f.get('file')}:{f.get('line')} {f.get('problem')}" for f in open_[:4])
-            + " — 고치고 테스트를 다시 돌린다. 지적이 틀렸으면 인계의 risks 에 그 파일 이름과 까닭을 적는다")
+    if any(f.get("kind") == "spec" for f in open_):
+        return ("사용자가 승인한 결정·첨부 기획서와 다른 곳이 남았다: " + " / ".join(f"{f.get('file')}:{f.get('line')} {f.get('problem')}"
+                for f in open_ if f.get("kind") == "spec")[:600]
+                + " — 승인한 대로 만든다. 만들 수 없는 사실(사양·계정·라이선스)이 있으면 위험 항목에 적고 넘기지 말고, 그 사실과 대안을 들어 "
+                  "사용자에게 묻는다 (wb_person_ask, blocks: 그 결정) — 사용자가 빼거나 바꾸기로 하면 그대로 인계한다")
+    mine = [f for f in open_ if re.sub(r":\d+(?::\d+)?$", "", str(f.get("file") or "")).replace("\\", "/") in created
+            and f.get("severity") == "high"]
+    if mine:
+        return ("이번에 새로 만든 파일의 high 결함이 남았다: " + " / ".join(f"{f.get('file')}:{f.get('line')} {f.get('problem')}" for f in mine[:4])
+                + " — 자기가 만든 코드라 '범위 밖'·위험 항목으로 넘길 수 없다. 고치고 테스트를 다시 돌린다. 지적이 틀렸다고 보면 그 까닭을 들어 "
+                  "사용자에게 묻는다 (wb_person_ask) — 답을 받으면 인계한다")
+    return ("독립 리뷰의 high·이름 사전·기획서와 다름·요청 밖 지적을 고치지 않았다: " + " / ".join(f"{f.get('file')}:{f.get('line')} {f.get('problem')}" for f in open_[:4])
+            + " — 고치고 테스트를 다시 돌린다 (함수 이름을 바꿔 케이스의 call 만 고치는 것은 다시 승인받지 않는다). 지적이 틀렸으면 인계의 "
+              "risks 에 그 파일 이름과 까닭을 적는다")
+
+
+@mcp.tool()
+def wb_dictionary_add(file: str, rows: list[list[str]]) -> dict:
+    """이름 사전(엑셀)에 새 단어 줄을 더한다 — 이번 작업에서 사전에 없는 단어로 이름을 지었을 때. file: [작업 규칙·정책] 줄의 이름 사전
+    (대상 폴더 기준 .xlsx), rows: 사전의 칸 순서대로 [["처리자", "user_id", …], …]. 첫 시트 끝에 더하고 다른 것은 그대로 둔다 (새 칸은 바로
+    위 줄의 서식). 이미 있는 줄은 건너뛴다. 글 사전(.md·.csv·.txt)은 이 도구가 아니라 편집 도구로 같은 형식의 줄을 더한다."""
+    from beom_workbench.common.response import ToolError
+    from beom_workbench.core import docs
+    run = _run()
+    if run is None:
+        return {"ok": False, "error": "자동 실행 밖"}
+    from beom_workbench.core import rulechoice
+    if rulechoice.choice(run, "naming") != "follow_add":
+        return {"ok": False, "error": "사용자가 사전은 고치지 않기로 했다 (계획의 '이름 사전' 결정) — 새 단어는 인계 changes 에 '사전에 더할 단어'로 적는다"}
+    g = run.get("guides") or {}
+    rel = _rel(_path_part(file))
+    if rel not in [_rel(n) for n in g.get("naming") or []]:
+        return {"ok": False, "error": f"{file} 은(는) 이 작업에서 찾은 이름 사전이 아니다 — [작업 규칙·정책] 줄의 이름 사전 경로를 그대로 쓴다",
+                "naming": g.get("naming") or []}
+    p = (Path(run["target_root"]) / rel).resolve()
+    if not p.is_relative_to(Path(run["target_root"]).resolve()):
+        return {"ok": False, "error": "대상 폴더 밖(저장소 위)의 사전은 이 작업에서 고치지 않는다 — 인계 changes 에 '사전에 더할 단어: …' 로 "
+                                      "단어와 뜻을 적어 사전 주인이 더하게 한다"}
+    if p.suffix.lower() != ".xlsx" or not p.is_file():
+        return {"ok": False, "error": "엑셀(.xlsx) 사전만 이 도구로 더한다 — 글 사전(.md·.csv·.txt)은 편집 도구로 같은 형식의 줄을 더한다"}
+    rows = [[str(c) for c in r] for r in rows or [] if isinstance(r, (list, tuple))][:50]
+    if not rows:
+        return {"ok": False, "error": "rows 가 비었다 — [[칸1, 칸2, …], …] (사전의 칸 순서대로)"}
+    try:
+        res = docs.xlsx_append(p, rows)
+    except ToolError as e:
+        return {"ok": False, "error": str(e)}
+    if res["added"]:
+        texts = (g.get("texts") or {})
+        conv = texts.get(rel)
+        if conv:  # 글로 바꿔 둔 사본도 새로 — 다음에 읽을 때 더한 단어가 보이게
+            try:
+                (Path(run["target_root"]) / conv).write_text(f"# {p.name}\n\n원본: {p}\n\n{docs.to_text(p) or ''}", encoding="utf-8")
+            except OSError:
+                pass
+        inbox.log(settings, run["id"], "note", text=f"이름 사전 {p.name} 에 새 단어 {len(res['added'])}줄을 더했습니다: "
+                  + ", ".join(" / ".join(r) for r in res["added"][:5]))
+    return {"ok": True, **res, "note": "인계 changes 에 더한 단어를 한 줄로 적는다"}
+
+
+def _plan_docs_now(run: dict) -> tuple[list[str], str]:
+    """기획 패키지의 문서와 와이어프레임 (대상 폴더 기준 경로)과 그 내용의 지문."""
+    import hashlib
+    from beom_workbench.core import brief
+    d = brief.folder(run["target_root"])
+    root = Path(run["target_root"])
+    files = [p for p in sorted(d.glob("*.md"))] + (sorted((d / "wireframes").glob("*.html")) if (d / "wireframes").is_dir() else [])
+    h = hashlib.sha1()
+    for p in files:
+        try:
+            h.update(p.read_bytes())
+        except OSError:
+            pass
+    return [p.relative_to(root).as_posix() for p in files], h.hexdigest()[:16]
+
+
+def _plan_review(run: dict) -> dict:
+    """기획 패키지 독립 리뷰 — 문서를 근거와 견준다. 같은 문서는 한 번, 한 라운드에 두 번까지 (코드 리뷰와 같다)."""
+    from beom_workbench.core import review
+    docs, sig = _plan_docs_now(run)
+    if not any(x.endswith(".md") for x in docs):
+        return {"ok": False, "error": "기획 문서가 아직 없다 — 문서를 다 쓰고 wb_brief_check 를 통과한 뒤 부른다"}
+    past = [e for e in inbox.events(settings, run["id"])[0] if e.get("kind") == "review" and not e.get("skipped")]
+    same = next((e for e in reversed(past) if e.get("sig") == sig), None)
+    if same or len([e for e in past if e.get("round") == run.get("round")]) >= 2:
+        last = same or past[-1]
+        return {"ok": True, "findings": last.get("findings") or [], "repeat": True,
+                "note": "이 문서는 이미 리뷰를 받았다 — 다시 돌리지 않는다. high 를 고쳤으면 wb_brief_check 로 확인하고 인계한다"}
+    res = review.run_plan_review(settings, run, docs)
+    if res.get("cost_usd"):
+        inbox.update_run(settings, run["id"], lambda r: r.update(cost_usd=round(float(r.get("cost_usd") or 0) + float(res["cost_usd"]), 4)))
+    inbox.log(settings, run["id"], "review", round=run.get("round"), files=docs[:40], findings=res.get("findings") or [], sig=sig,
+              plan=True, **({"error": res["error"]} if res.get("error") else {}))
+    if not res.get("ok"):
+        return {"ok": True, "findings": [], "note": f"리뷰어를 돌리지 못함 ({res.get('error')}) — 리뷰 없이 이어 간다 (인계 카드에 그렇게 보인다)"}
+    high = [f for f in res["findings"] if f["severity"] == "high"]
+    return {"ok": True, "findings": res["findings"],
+            "next": (f"high {len(high)}개는 근거를 다시 열어 문서를 고친다 — 같은 값이 다른 문서·시나리오·와이어프레임에도 있으면 함께. 지적이 틀렸으면 "
+                     "고치지 않고 인계 risks 에 그 문서와 까닭을 적는다. " if high else "")
+                    + ("medium·low 는 근거로 바로 고칠 수 있는 것을 고친다. " if len(res["findings"]) > len(high) else "")
+                    + ("지적 없음. " if not res["findings"] else "")
+                    + "고친 뒤 wb_brief_check 로 다시 점검하고 인계한다 (리뷰는 다시 부르지 않는다)."}
+
+
+def _plan_review_missing(run: dict, risks=None) -> str | None:
+    """기획 패키지 — 독립 리뷰를 받았나, high 지적을 고쳤거나 까닭을 남겼나. 리뷰어를 돌리지 못했으면 막지 않는다. 고칠 점을 받은 라운드에서
+    문서가 바뀌었으면 다시 받는다 (코드 리뷰와 같은 기준)."""
+    from datetime import datetime
+    if (run.get("agent") or "claude") not in ("claude", "codex") or run.get("review") is False \
+            or os.environ.get("BEOM_WORKBENCH_REVIEW") == "0":
+        return None
+    docs, sig = _plan_docs_now(run)
+    if not docs:
+        return None
+    evs = inbox.events(settings, run["id"])[0]
+    reviews = [e for e in evs if e.get("kind") == "review" and e.get("plan")]
+    last = reviews[-1] if reviews else None
+    later = [e for e in evs if e.get("kind") == "round_start" and last is not None and int(e.get("round") or 0) > int(last.get("round") or 0)
+             and e.get("messages", True)]
+    if last is None or (later and last.get("sig") != sig):
+        return ("기획 패키지의 독립 리뷰를 받지 않았다 — wb_brief_check 를 통과한 뒤 wb_review() 를 부른다 (대화를 모르는 리뷰어가 문서를 "
+                "근거 문서·코드·공식 페이지와 견주어 근거 없는 단정·추측·놓친 근거·문서끼리 어긋남을 찾는다)")
+    if last.get("error"):
+        return None
+    try:
+        at = datetime.fromisoformat(str(last.get("at"))).timestamp()
+    except ValueError:
+        at = 0.0
+    said = " ".join(str(x) for x in _as_list(_items(risks, 6))).lower()
+    open_ = [f for f in last.get("findings") or [] if f.get("severity") == "high" and _finding_state(run, f, at, said) == "open"]
+    if not open_:
+        return None
+    return ("기획 리뷰의 high 지적을 고치지 않았다: " + " / ".join(f"{f.get('file')}:{f.get('line')} {f.get('problem')}" for f in open_[:4])
+            + " — 근거를 열어 문서를 고치거나, 지적이 틀렸으면 인계 risks 에 그 문서 이름과 까닭을 적는다")
+
+
+def _media_outputs(run: dict) -> list[dict]:
+    """wb_media_look 으로 본 결과 파일 — 지금도 있는 것만, 파일마다 마지막으로 본 것 (사실 한 줄과 장면 그림)."""
+    from beom_workbench.core import mediafacts
+    root = Path(run["target_root"])
+    seen: dict[str, dict] = {}
+    for e in inbox.events(settings, run["id"])[0]:
+        if e.get("kind") == "media_look" and e.get("path"):
+            seen[e["path"]] = e
+    out = []
+    for rel, e in seen.items():
+        if (root / rel).is_file():
+            out.append({"path": rel, "summary": mediafacts.summary(e.get("facts") or {}),
+                        "frames": [x for x in e.get("frames") or [] if (root / x).is_file()][:4]})
+    return out[:6]
+
+
+def _agent_questions(evs: list[dict]) -> set:
+    """에이전트가 물은 질문 카드 — 툴킷의 질문(사용량)·사람 단계 카드는 결정·지적에 대한 답이 아니다."""
+    return {e.get("id") for e in evs if e.get("kind") == "ask" and e.get("ask_kind") == "question" and not e.get("origin")}
+
+
+def _answered_since(run: dict, at: float) -> bool:
+    """그때(리뷰) 뒤에 사용자가 에이전트의 질문 카드에 답했나 — 사실로만 본다."""
+    from datetime import datetime
+    evs = inbox.events(settings, run["id"])[0]
+    asked = _agent_questions(evs)
+    for e in evs:
+        if e.get("kind") == "answer" and e.get("id") in asked and not (e.get("answer") or {}).get("timeout"):
+            try:
+                if datetime.fromisoformat(str(e.get("at"))).timestamp() > at:
+                    return True
+            except ValueError:
+                continue
+    return False
+
+
+def _finding_state(run: dict, f: dict, at: float, said: str, reviewed: list | None = None) -> str:
+    """리뷰 지적 하나의 처리 — 'fixed'(그 파일이 리뷰 뒤에 바뀜) · 'explained'(인계 risks 에 그 파일 이름) · 'open'. 사실로만 본다.
+    찾지 못한 파일은 고친 것으로 보지 않는다 — 리뷰어는 '빠뜨린 기능' 지적에 아직 없는 파일을 적기도 한다 (예전엔 찾지 못하면 '고침'으로
+    봐서 승인한 결정과 다르다는 지적이 그대로 통과했다). 리뷰한 파일(reviewed)이었는데 지금 없으면 리뷰 뒤에 지우거나 이름을 바꾼 것 —
+    그 코드는 더 이상 없다. 파일이 없거나 비어 있는 지적은 리뷰 뒤 사용자의 답으로 풀린다."""
+    import re as _re
+    name = _re.sub(r":\d+(?::\d+)?$", "", str(f.get("file") or "").strip())  # 'app.js:42' 꼴
+    if not name:
+        return "explained" if run.get("id") and _answered_since(run, at) else "open"
+    root = Path(run["target_root"])
+    bases = [root] + [Path(r["repo"]) for r in ((run.get("work_branch") or {}).get("repos") or []) if r.get("repo")]
+    found = next((b / name for b in bases if (b / name).is_file()), None)
+    if found is None and "/" not in name.replace("\\", "/"):
+        hits = [p for p in root.rglob(name) if ".beom" not in p.parts and "node_modules" not in p.parts][:2]
+        found = hits[0] if len(hits) == 1 else None  # 이름만 적었고 대상 폴더에 그 이름이 하나뿐이면 그것
+    try:
+        if found is not None and found.stat().st_mtime > at + 1:
+            return "fixed"
+    except OSError:
+        pass
+    if found is None and reviewed:
+        norm = name.replace("\\", "/")
+        if any(str(x).replace("\\", "/") in (norm,) or Path(str(x)).name == Path(norm).name and "/" not in norm for x in reviewed):
+            return "fixed"  # 리뷰할 때 있던 파일인데 지금 없다 — 지웠거나 다른 이름으로 바꿨다
+    if Path(name).name.lower() in said:
+        return "explained"
+    if found is None and run.get("id") and _answered_since(run, at):
+        return "explained"  # 없는 파일에 대한 지적 — 리뷰 뒤 사용자에게 묻고 답을 받았다
+    return "open"
 
 
 def before_handoff(run: dict | None) -> list[str]:
@@ -2178,9 +3500,11 @@ def _verified(run: dict) -> list[str]:
             cmd = cmd if len(cmd) <= 160 else cmd[:157].rsplit(" ", 1)[0] + " …"  # 자르면 낱말 경계에서 (실험: 80자에서 잘려 읽지 못했다)
             out.append(f"{label} `{cmd}` 통과" if cmd else f"{label} 통과")
     chk = _last_design_check(run)
-    if chk:
-        pages = chk.get("pages") or []
-        n = len({e.get("sig") or (e.get("page"), e.get("state")) for e in pages if not str(e.get("size") or "").startswith("모바일")}) or len(pages)
+    # 실제로 잰 화면만 — 열지 못해 읽지 못한 화면을 '점검 — 고칠 것 0개'로 세면 툴킷이 확인하지 않은 것을 확인했다고 적는다 (실험: 화면을
+    # 하나도 열지 못했는데 카드의 '툴킷이 확인한 것'에 '화면 2곳 점검 — 고칠 것 0개'가 올랐다)
+    pages = [e for e in (chk or {}).get("pages") or [] if not any(UNREAD in str(f) for f in e.get("fix") or [])]
+    if chk and pages:
+        n = len({(e.get("page"), e.get("state")) for e in pages})  # 크기마다 한 번씩 재도 화면은 하나로 센다 (그림 해시는 크기마다 다르다)
         sizes = "PC·휴대폰" if any(str(e.get("size") or "").startswith("모바일") for e in pages) else "PC"
         out.append(f"마지막 수정 뒤 화면 {n}곳을 {sizes} 크기로 찍어 점검 — 고칠 것 {int(chk.get('fix_count') or 0)}개"
                    + (f", 기존 화면 {len(chk['compared'])}곳과 함께 재어 견줌" if chk.get("compared") else "")
@@ -2209,6 +3533,37 @@ def _last_change(run: dict) -> float:
         except OSError:
             continue
     return stamp
+
+
+def _cycle_since(run: dict) -> float:
+    """이번 요청 주기의 시작 — 마지막으로 인계를 수락한 때 (실행 기록의 사실). 그 앞에 시작한 작업·내려받기는 지난 주기의 것이다."""
+    from datetime import datetime as _dt
+    last = 0.0
+    for e in inbox.events(settings, run["id"])[0]:
+        if e.get("kind") == "accepted":
+            try:
+                last = max(last, _dt.fromisoformat(str(e.get("at"))).timestamp())
+            except ValueError:
+                pass
+    return last
+
+
+def _still_running(run: dict) -> list[str]:
+    """인계 전에 끝나야 할 것 — 받는 중인 모델(그 모델로 만든 결과를 봐야 한다), 도는 긴 작업(그 결과를 봐야 한다)."""
+    from beom_workbench.core import jobs as _jobs, modelfetch as _mf
+    out = []
+    for m in _mf.unfinished(settings, run["id"]):
+        if m["running"]:
+            out.append(f"모델을 받는 중이다: {m['source']} ({_mf.gb(m.get('done_bytes', 0))}/{_mf.gb(m.get('total_bytes', 0))}) — "
+                       f"wb_model_fetch(source=\"{m['source']}\", wait_seconds=540) 로 기다렸다가 그 모델로 실제 결과를 만들어 wb_media_look "
+                       "으로 보고 인계한다 (그만두려면 stop=True 와 함께 risks 에 까닭)")
+    for n, j in (run.get("jobs") or {}).items():
+        s = _jobs.status(j)
+        if s["state"] == "running":
+            out.append(f"긴 작업이 도는 중이다: {n} ({s['minutes']}분 경과) — wb_job(name=\"{n}\", wait_seconds=540) 로 기다리거나, 이 PC 에서 "
+                       "너무 오래 걸리면 잰 속도(마지막 출력의 진행률)를 근거로 사용자에게 묻거나(wb_person_ask) "
+                       f"wb_job(name=\"{n}\", stop=True) 로 멈추고 risks 에 잰 시간과 함께 남긴다")
+    return out
 
 
 def _refusal(problems: list[str], **extra) -> dict:
@@ -2375,8 +3730,11 @@ def _checks_not_run(run: dict, root: Path, product: list[str]) -> list[str]:
 def _tests_not_run(run: dict, root: Path, product: list[str]) -> str | None:
     """마지막 수정 뒤에 프로젝트 테스트가 통과했나 — 실험: 테스트 실행이 결과 없이 끝났는데 테스트를 돌리지 않은 채 인계했다."""
     from datetime import datetime
+    from beom_workbench.core.scaffold import CODE_EXTS
     stamp = 0.0
     for f in product:
+        if not f.lower().endswith(CODE_EXTS):
+            continue  # 문서·이름 사전을 맞춘 것은 테스트를 다시 돌릴 일이 아니다
         try:
             stamp = max(stamp, (root / f).stat().st_mtime)
         except OSError:
@@ -2436,9 +3794,12 @@ def _handoff_problems(run: dict, words: list[str]) -> list[str]:
     from beom_workbench.core import runner as runner_core
     style_only = bool(product) and all(f.lower().endswith(STYLE_ONLY_EXTS) for f in product) and \
         runner_core.task_profile(run).get("design") in ("restyle", "redesign")
-    if product and has_runner and not tests and not style_only:
+    from beom_workbench.core import rulechoice
+    no_tests = rulechoice.answered(run, "project_tests") == "skip" or bool(str((run.get("plan") or {}).get("layout_basis") or "").strip())
+    if product and has_runner and not tests and not style_only and not no_tests:
         out.append("이번 변경을 확인하는 프로젝트 테스트가 없다 — 요구사항마다 프로젝트의 테스트 방식으로 테스트를 남긴다 (합격 케이스는 "
-                "커밋되지 않아 나중에 다시 돌릴 수 없다). wb_task(task=\"test\") 로 통과를 확인한 뒤 인계한다")
+                "커밋되지 않아 나중에 다시 돌릴 수 없다). wb_task(task=\"test\") 로 통과를 확인한 뒤 인계한다. 사용자가 테스트를 빼라고 했으면 그 말을 "
+                "확인하려고 묻는다 (wb_person_ask 질문에 rule: \"project_tests\")")
     elif product and has_runner and not style_only:
         stale = _tests_not_run(run, root, product)
         if stale:
@@ -2449,10 +3810,17 @@ def _handoff_problems(run: dict, words: list[str]) -> list[str]:
     if open_rules:
         out.append("기존 코드와 다르게 만들거나 이미 있는 것을 다시 만든 곳이 남아 있다: " + "; ".join(open_rules[:5]) + " — 근거의 기존 것을 그 자리에서 "
                 "불러 쓰게 고치고(기존 파일을 옮기거나 다른 기능의 파일을 고치지 않는다) wb_port_verify 로 다시 확인한다. 일부러 그렇게 둔 곳이면 wb_port_verify(kept=[{at: 파일, why: 까닭}]) 로 까닭을 남기거나 인계의 risks 에 그 파일과 까닭을 적는다 (사용자가 승인 카드에서 본다)")
+    idle = _untouched_controls(run, said_all)
+    if idle:
+        out.append("화면에 있는데 어느 화면 케이스도 누르지 않은 단추: " + ", ".join(idle[:10]) + " — 단추마다 누르고 그 결과(알림·바뀐 화면·"
+                   "새로 뜬 창)를 보는 화면 케이스를 더해 wb_port_verify 로 확인한다 (저장·완료 알림 안의 '열기' 같은 단추도). 화면 시험으로는 "
+                   "끝까지 볼 수 없는 단추(운영체제의 파일 열기·폴더 고르기 창을 띄우는 것)는 그 단추가 부르는 기능을 케이스로 확인하고, 인계의 "
+                   "risks 에 단추 이름과 확인하지 못한 부분을 적는다")
     unlinked = _unlinked_changes(run, said_all)
     if unlinked:
-        out.append("요구사항에 연결되지 않은 기존 함수를 바꿨다: " + "; ".join(unlinked[:5]) + " — 요청에 필요 없는 변경이면 되돌린다. 필요했으면 "
-                   "인계의 risks 에 그 함수 이름과, 원래 하던 동작에서 무엇이 달라지는지 쓴다 (사용자는 기존 기능이 바뀐 것을 알아야 한다)")
+        out.append("요구사항에 연결되지 않은 기존 함수를 바꿨다: " + "; ".join(unlinked[:5]) + " — 요구사항을 이루려고 바꾼 곳이면(새 명령을 받는 main 등) "
+                   "wb_port_map 에 그 요구사항의 구현 위치로 더하고, 요청에 필요 없는 변경이면 되돌린다. 기존 동작이 달라졌으면 인계의 risks 에 "
+                   "그 함수 이름과 달라진 점을 쓴다 (사용자는 기존 기능이 바뀐 것을 알아야 한다)")
     plan_steps = (run.get("plan") or {}).get("steps") or []
     planned = {_rel(f) for s in plan_steps for f in s.get("files") or []}
     if planned:
@@ -2463,17 +3831,35 @@ def _handoff_problems(run: dict, words: list[str]) -> list[str]:
         untouched = [f for f in sorted(planned) if f not in files and f not in skipped and not f.endswith("/")
                      and not f.startswith(".beom/") and not (root / f).is_dir()
                      and not any(ch in f for ch in "*?") and Path(f).name.lower() not in said and Path(f).stem.lower() not in said]
-        if untouched:
-            out.append("계획한 파일을 바꾸지 않았다: " + ", ".join(untouched[:6]) + " — 계획대로 고치거나, 하지 않은 까닭을 인계의 risks 에 적는다 "
-                    "(그 단계는 wb_plan_progress 로 skipped). 툴킷 점검(디자인 비교 등)을 맞추려고 요청한 변경을 되돌리지 않는다")
+        if untouched:  # 모두 한 번에 — 실험: 6개씩만 알려 줘 같은 까닭의 인계 거절이 네 번 되풀이됐다
+            out.append("계획한 파일을 바꾸지 않았다: " + ", ".join(untouched[:40])
+                       + (f" 외 {len(untouched) - 40}개" if len(untouched) > 40 else "") + f" (모두 {len(untouched)}개) — 계획대로 고치거나, 다른 이름으로 만들었으면 인계 changes 에 "
+                    "'옛 이름 → 새 이름 · 까닭'을, 하지 않았으면 risks 에 까닭을 적는다 (하지 않은 단계는 wb_plan_progress 로 skipped). "
+                    "툴킷 점검(디자인 비교 등)을 맞추려고 요청한 변경을 되돌리지 않는다")
         plan_at = str((run.get("plan") or {}).get("at") or "")
         asked_more = any(str(m.get("at") or "") > plan_at for m in run.get("messages") or [] if isinstance(m, dict) and m.get("text"))
-        extra = [] if asked_more else [f for f in product if f not in planned and f not in tests and Path(f).name.lower() not in said
-                                         and Path(f).stem.lower() not in said]
+        from beom_workbench.core import rulechoice
+        naming = ({_rel(n) for n in (run.get("guides") or {}).get("naming") or []}  # 이름 사전에 새 단어를 더한 것 — 사용자가 더하기로 했을 때만
+                  if rulechoice.choice(run, "naming") == "follow_add" else set())
+        extra = [] if asked_more else [f for f in product if f not in planned and f not in tests and f not in naming
+                                         and Path(f).name.lower() not in said and Path(f).stem.lower() not in said]
         if extra:
-            out.append("계획에 없던 파일을 바꿨다: " + ", ".join(extra[:6]) + " — 요청에 필요한 변경이 아니면 되돌린다 (README·빌드 설정·스타일을 "
-                    "요청 없이 다시 쓰지 않는다). 필요했으면 인계의 changes 나 risks 에 무엇을 왜 바꿨는지 적는다")
+            out.append("계획에 없던 파일을 바꿨다: " + ", ".join(extra[:6]) + " — 요청과 상관없는 변경이면 되돌린다. 이번 변경에 필요했거나 "
+                    "(다른 이름으로 만든 계획 파일·도우미 파일) 이번 변경을 설명하려고 맞춘 문서면 인계 changes 에 그 파일 이름과 까닭을 적는다")
     return out
+
+
+def _untouched_controls(run: dict, said: str) -> list[str]:
+    """마지막 검증의 화면 케이스에 보였지만 아무 케이스도 누르지 않은 단추 중 인계가 말하지 않은 것 (요청사항·레퍼런스 모드)."""
+    if run.get("mode") not in ("request", "reference") or not run.get("project_id") or not run.get("port_id"):
+        return []
+    from beom_workbench.core import port, project
+    try:
+        conn, _ = project.load(settings, run["project_id"])
+        names = port.untouched_controls(conn, run["port_id"])
+    except Exception:  # noqa: BLE001 — 기록을 못 읽으면 인계를 막지 않는다
+        return []
+    return [n for n in names if n.split(" (", 1)[0] not in said]
 
 
 def _ui_changes(run: dict) -> tuple[list[str], str | None]:
@@ -2491,6 +3877,10 @@ def _ui_changes(run: dict) -> tuple[list[str], str | None]:
         return [], None
     root = Path(run["target_root"])
     ui = sorted(f for f in files if f.lower().endswith(exts) and not f.startswith(".beom/") and not _TEST_FILE.search(f))
+    scripts = [f for f in files if f.lower().endswith((".js", ".mjs", ".ts")) and not f.startswith(".beom/") and not _TEST_FILE.search(f)]
+    if scripts:  # 화면이 불러오는 스크립트도 화면 파일이다 — 단추·창을 그리는 코드만 고쳐도 화면이 바뀐다
+        loaded = conventions.page_scripts(root)
+        ui = sorted(set(ui) | {f for f in scripts if f in loaded})
     if not ui:
         return [], None
     h = hashlib.sha256()
@@ -2508,7 +3898,36 @@ DETECTOR_SAME = {"gradient-text": "gradient_text", "kicker-above-heading": "eyeb
                  "side-tab": "side_stripe", "border-accent-on-rounded": "side_stripe", "icon-tile-stack": "card_grid"}
 
 
-def _detector_tells(run: dict, root: Path, ours: list[str]) -> list[str]:
+def _wants_tells(run: dict, scope) -> bool:
+    """'AI 티'를 알릴 화면인가 — 따를 기존 디자인이 없을 때(새로 만들거나 디자인을 바꾸는 작업)만. 레퍼런스 실행은 원본이 모습을 정한다."""
+    from beom_workbench.core import runner as runner_core
+    own_look = run.get("mode") == "request" and (not runner_core.screens_at_start(run) or scope in ("restyle", "redesign"))
+    return own_look
+
+
+def _detector_scan(targets: list[str]) -> dict | None:
+    """화면 주소를 외부 검출기로 — 실패해도 디자인 점검은 이어 간다 (이미 찍은 화면을 잃지 않게)."""
+    if os.environ.get("BEOM_WORKBENCH_DESIGN_DETECTOR") == "0" or not targets:
+        return None
+    from beom_workbench.core import designlint
+    try:
+        return designlint.scan(settings, targets[:6])
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "findings": [], "error": str(e)[:200]}
+
+
+def _detector_ready() -> None:
+    """서버를 띄우기 전에 검출기를 설치해 둔다 — 서버를 띄운 채 설치를 기다리지 않게."""
+    if os.environ.get("BEOM_WORKBENCH_DESIGN_DETECTOR") == "0":
+        return
+    from beom_workbench.core import designlint
+    try:
+        designlint.ensure(settings)
+    except Exception:  # noqa: BLE001 — 설치하지 못하면 검사하지 않는다 (점검은 우리 규칙으로)
+        pass
+
+
+def _detector_tells(run: dict, root: Path, ours: list[str], pre: dict | None = None) -> list[str]:
     """외부 디자인 검출기(관리되는 오픈소스 규칙 모음, 툴킷이 설치해 돌린다)로 바뀐 화면 파일을 정적으로 검사해, 우리 점검기가 재지 못하는
     'AI 티'(팔레트·장식 줄무늬·CSS 의 한쪽 띠·상투적 문구 등)만 보탠다. 설치·실행이 안 되면 빈 목록 — 점검은 우리 규칙으로 이어 간다.
     검증 (14개 화면, 사람 판정): 우리 규칙과 잡는 것이 서로 달라 합치면 놓치는 것이 줄었다 — 단독으로 쓰기에는 어느 쪽도 모자랐다."""
@@ -2516,11 +3935,16 @@ def _detector_tells(run: dict, root: Path, ours: list[str]) -> list[str]:
         return []
     from beom_workbench.core import designlint
     ui, _ = _ui_changes(run)
-    files = [str(root / f) for f in ui if (root / f).is_file() and f.lower().endswith((".html", ".htm", ".css", ".scss", ".jsx", ".tsx",
-                                                                                         ".vue", ".svelte", ".js"))][:40]
-    if not files:
+    scanned = bool(pre and pre.get("ok"))  # 그린 주소를 검사했으면 템플릿 원본은 빼고 (주소 검사가 실패했으면 원본이라도 본다)
+    if pre and not pre.get("ok"):
+        inbox.log(settings, run["id"], "note", tone="", text=f"외부 디자인 검출기로 화면 주소를 검사하지 못했습니다 ({pre.get('error')})")
+    exts = (".css", ".scss", ".jsx", ".tsx", ".vue", ".svelte", ".js") + (() if scanned else (".html", ".htm"))
+    files = [str(root / f) for f in ui if (root / f).is_file() and f.lower().endswith(exts)][:40]
+    if not files and not scanned:
         return []
-    res = designlint.scan(settings, files)
+    res = designlint.scan(settings, files) if files else {"ok": True, "findings": []}
+    if scanned:
+        res = {"ok": res.get("ok", True), "findings": [*pre.get("findings", []), *res.get("findings", [])]}
     if not res.get("ok"):
         inbox.log(settings, run["id"], "note", tone="", text=f"외부 디자인 검출기를 쓰지 못해 툴킷 규칙으로만 점검했습니다 ({res.get('error')})")
         return []
@@ -2587,13 +4011,36 @@ def _design_unchecked(run: dict, follow_ups, peek: bool = False) -> str | None:
                 "follow_ups 에 까닭과 함께 적는다")
     sig = hashlib.sha1(json.dumps(sorted(new), ensure_ascii=False).encode()).hexdigest()[:12]
     if run.get("design_block_sig") != sig:  # 처음 보는 남은 문제 — 한 번은 돌려보내 고치게 한다
-        inbox.update_run(settings, run["id"], lambda r: r.update(design_block_sig=sig))
+        n = int(run.get("design_block_n") or 0) + 1
+        inbox.update_run(settings, run["id"], lambda r: r.update(design_block_sig=sig, design_block_n=n))
+        layout = any(LAYOUT_ANY.search(str(f)) for f in new)
         return (f"새 화면에서만 나온 디자인 문제 {len(new)}개: " + " / ".join(new[:6]) + " — 고치고 다시 점검한다. 공통 부품에서 오는 것이면 "
                 "그 부품을 쓰는 기존 화면을 compare 에 더해 다시 점검한다 (기존 화면에도 있으면 툴킷이 기존 문제로 가른다). 그래도 남겨야 하면 "
-                "follow_ups 에 무엇을 왜 남기는지 적고 다시 인계한다 — 사용자는 인계에서 '새 화면에서만 나온 문제'로 그대로 본다")
+                "follow_ups 에 무엇을 왜 남기는지 적고 다시 인계한다 — 사용자는 인계에서 '새 화면에서만 나온 문제'로 그대로 본다."
+                + (_layout_how(run) if layout else "")
+                + (" 디자인 문제로 돌려보낸 것이 벌써 여러 번이다 — 고치기를 되풀이하지 말고, 원인이 공통이면 shared_changes 로 공통 수정을 묻고, "
+                   "지켜야 할 결정과 부딪치면 부딪치는 점과 방법들을 사용자에게 묻는다 (wb_person_ask must: true)." if n >= 3 else ""))
     if not _items(follow_ups, 6):
         return "새 화면에서만 나온 디자인 문제를 남겼다 — follow_ups 에 무엇을 왜 남기는지 적는다"
+    # 처음 깨진 배치가 나온 점검 뒤에 물었나 — 답을 받은 뒤 다시 잰 점검을 기준으로 보면 이미 물은 것을 또 묻게 된다
+    first_broken = next((c.get("at") for c in _design_checks(run) if any(LAYOUT_ANY.search(str(f)) for f in c.get("new_issues") or [])),
+                        last.get("at"))
+    if any(LAYOUT_ANY.search(str(f)) for f in new) and not _asked_after(run, first_broken):
+        # 깨진 배치(넘침·꺾인 글자·겹침)는 사용자가 모르는 채로 남기지 않는다 — 고칠 길이 공통 수정이면 그 신고가 곧 질문이다
+        return ("새 화면의 깨진 배치(" + "; ".join(str(f) for f in new if LAYOUT_ANY.search(str(f)))[:200] + ")를 사용자에게 묻지 않고 남기려 한다 — "
+                "고칠 길이 공통 스타일·공통 부품 수정이면 wb_plan_set 의 shared_changes 로 신고한다(툴킷이 공통 부품 카드로 묻는다 — 허락하면 고치고, "
+                "거절하면 follow_ups 에 남긴다). 공통이 아닌데 지켜야 할 결정과 부딪혀 못 고치면 wb_person_ask(must: true)로 묻는다. "
+                "'승인받지 않았다'는 남길 까닭이 아니다 — 묻지 않은 것이다")
     return None
+
+
+def _asked_after(run: dict, at: str | None) -> bool:
+    """그 시각 뒤에 사용자가 답한 질문·공통 부품 카드가 있나 (사실로만 본다)."""
+    from beom_workbench.core import runner as runner_core
+    evs = inbox.events(settings, run["id"])[0]
+    asks = {e.get("id"): e for e in evs if e.get("kind") == "ask" and (e.get("ask_kind") == "question" or e.get("permission_kind") == "shared"
+                                                                     )}
+    return any(e.get("kind") == "answer" and e.get("id") in asks and runner_core._after(e.get("at"), at) for e in evs)
 
 
 def _design_checks(run: dict) -> list[dict]:
@@ -2657,10 +4104,12 @@ def _last_design_check(run: dict, fp: str | None = None) -> dict | None:
 def _finish_checks(run: dict) -> list[str]:
     """새 프로젝트를 넘기기 전 — 실제 파일이 그 언어의 정석 구조인지(사용자가 구조를 정했으면 빼고), Node 의존성이 있으면 버전을
     고정하는 잠금 파일이 있고 커밋에서 빠지지 않는지. 이미 있던 프로젝트는 그 프로젝트의 방식을 따르므로 보지 않는다."""
+    from beom_workbench.core import rulechoice
     from beom_workbench.core import deps, layout, runner as runner_core, scaffold
     if run.get("mode") not in ("request", "reference") or not runner_core.new_project(run):
         return []
-    root = Path(run["target_root"])
+    from beom_workbench.core import scope as _scope
+    root = _scope.product_root(run)  # 새 폴더의 새 프로그램이면 그 폴더 (작업 공간 맨 위가 아니다)
     # 넘길 때는 깨지는 것(설정 파일 없음 등)만 막는다 — 배치·테스트 위치 같은 정리 규칙은 계획 때 알렸다
     out = [] if (run.get("plan") or {}).get("layout_basis") else scaffold.check([], scaffold.files_now(root), hard_only=True)
     at = layout.root_for(root, "node")
@@ -2676,16 +4125,20 @@ def _finish_checks(run: dict) -> list[str]:
         if not locks:
             out.append("의존성 버전을 고정하는 잠금 파일(package-lock.json 등)이 없음 — wb_deps 로 설치하면 만들어진다 (설치·테스트를 "
                        "셸로 돌렸으면 wb_deps·wb_task 로 다시)")
-        elif all(_ignored(root, x) for x in locks):
-            out.append(f"{locks[0].name} 이(가) .gitignore 에 걸려 커밋되지 않음 — 버전을 고정하는 파일이라 .gitignore 에서 뺀다")
+        elif all(_ignored(root, x) for x in locks) and rulechoice.answered(run, "lockfile") != "ignore":
+            out.append(f"{locks[0].name} 이(가) .gitignore 에 걸려 커밋되지 않음 — 버전을 고정하는 파일이라 .gitignore 에서 빼거나, 일부러 뺀 것 "
+                       "같으면 사용자에게 묻는다 (wb_person_ask 질문에 rule: \"lockfile\")")
     # 실제로 생긴 의존성·빌드·툴킷 작업 폴더가 .gitignore 에 빠져 있으면 — 처음 git add . 에 수십 MB(node_modules·.beom/venv)가
     # 함께 들어간다 (실험: 새 프로젝트의 .gitignore 가 .beom/ 을 빼지 않았다)
     # 툴킷이 직접 더한다 — 툴킷 작업 폴더와 설치·빌드가 만든 폴더는 뜻을 따질 것 없이 빼는 것이라 돌려보낼 까닭이 없다
     loose = [d for d in (".beom", "node_modules", ".venv", "venv", "__pycache__") if (root / d).is_dir() and not _ignored(root, root / d / "_")]
-    maybe = [d for d in ("target", "build", "dist", "bin", "obj") if (root / d).is_dir() and not _ignored(root, root / d / "_")]
-    if maybe:  # 빌드 결과일 수도, 소스일 수도 있다 (Node CLI 의 bin/cli.js) — 툴킷이 정하지 않는다
-        out.append(".gitignore 가 " + ", ".join(f"{d}/" for d in maybe) + " 를 빼지 않음 — 빌드 결과면 .gitignore 에 더하고, 소스면 그대로 둔다 "
-                   "(소스면 인계의 risks 에 한 줄로 밝힌다)")
+    before = _files_at_start(run) or set()
+    maybe = [d for d in ("target", "build", "dist", "bin", "obj") if (root / d).is_dir() and not _ignored(root, root / d / "_")
+             and not any(f.startswith(d + "/") for f in before)]  # 작업 전부터 있던 폴더는 이번 작업이 정할 일이 아니다
+    if maybe and not run.get("build_dirs_noted"):  # 빌드 결과일 수도, 소스일 수도 있다 (Node CLI 의 bin/cli.js) — 막지 않고 알린다
+        inbox.update_run(settings, run["id"], lambda r: r.update(build_dirs_noted=True))
+        inbox.log(settings, run["id"], "note", tone="warn", text=".gitignore 가 " + ", ".join(f"{d}/" for d in maybe)
+                  + " 를 빼지 않습니다 — 빌드 결과면 .gitignore 에 더하는 편이 좋습니다 (소스 폴더면 그대로 두셔도 됩니다)")
     from beom_workbench.core import workbranch
     if loose and ((root / ".gitignore").is_file() or workbranch.repo_top(str(root))):  # git 저장소가 아닌 폴더에는 만들지 않는다
         gi = root / ".gitignore"
@@ -2773,8 +4226,8 @@ def wb_brief_check(changes: list[dict] | None = None) -> dict:
         clean = [{"old": str(c.get("old") or ""), "new": str(c.get("new") or ""), "keep": [str(k) for k in c.get("keep") or []]}
                  for c in changes if isinstance(c, dict)]
         inbox.update_run(settings, run["id"], lambda r: r.update(brief_changes=clean, brief_changes_round=r.get("round")))
-        return brief.check(run["target_root"], _policy_docs(run), clean, _user_words(run))
-    return brief.check(run["target_root"], _policy_docs(run), run.get("brief_changes") if _revision_pass(run) else None, _user_words(run))
+        return _brief_check(run, clean)
+    return _brief_check(run, run.get("brief_changes") if _revision_pass(run) else None)
 
 
 
@@ -2924,13 +4377,13 @@ def _design_findings(audit: dict | None) -> tuple[list[str], list[str]]:
         fix.append(f"누르기 너무 작음 {t['w']}×{t['h']}px (24px 이상) — {t['el']} '{t['text']}'{hint}")
     if iss.get("overflow"):
         o = iss["overflow"]
-        fix.append(f"가로로 넘침 — 페이지 {o['page']}px > 화면 {o['viewport']}px ({', '.join(o.get('wide') or [])})")
+        fix.append(f"{LAYOUT_MSG['overflow']} — 페이지 {o['page']}px > 화면 {o['viewport']}px ({', '.join(o.get('wide') or [])})")
     for c in iss.get("clipped") or []:
-        fix.append(f"글자가 잘림 — {c['el']} '{c['text']}'")
+        fix.append(f"{LAYOUT_MSG['clipped']} — {c['el']} '{c['text']}'")
     for c in iss.get("broken_wrap") or []:
-        fix.append(f"글자가 한두 글자씩 줄바뀜 ({c['lines']}줄) — 칸을 넓히거나 word-break: keep-all — {c['el']} '{c['text']}'")
+        fix.append(f"{LAYOUT_MSG['wrap']} ({c['lines']}줄) — 칸을 넓히거나 word-break: keep-all — {c['el']} '{c['text']}'")
     for o in iss.get("overlap") or []:
-        fix.append(f"누르는 곳끼리 겹침 — {o['a']} · {o['b']}")
+        fix.append(f"{LAYOUT_MSG['overlap']} — {o['a']} · {o['b']}")
     for t in iss.get("small_text") or []:
         fix.append(f"글자가 너무 작음 {t['size']}px (12px 이상) — {t['el']} '{t['text']}'")
     for c in iss.get("control_border") or []:
@@ -2974,7 +4427,7 @@ def _design_findings(audit: dict | None) -> tuple[list[str], list[str]]:
 
 
 @mcp.tool()
-def wb_ui_conventions(near: list[str] | None = None, like: str = "") -> dict:
+def wb_ui_conventions(near: list[str] | None = None, like: str = "", root: str = "") -> dict:
     """기존 화면의 규칙 — 이 프로젝트의 다른 화면들이 실제로 어떻게 만들어졌는지 코드에서 뽑는다 (규칙은 툴킷이 정하지 않는다).
     shared: 여러 화면이 함께 쓰는 부품(공통 컴포넌트·공통 함수·그리드 같은 위젯)과 쓰는 방식 — 화면/팝업 안을 나눠 이벤트(예:
     onRowDoubleClick 4/4 → 목록에서 상세는 행 더블클릭)와 옵션(예: 팝업 안 그리드 height=320 3/3)이 몇 곳에서 쓰였는지, 근거(파일:줄).
@@ -2987,17 +4440,117 @@ def wb_ui_conventions(near: list[str] | None = None, like: str = "") -> dict:
     코드가 쓰는데 스타일 규칙이 없는 클래스. styles[].rules: 공통 스타일 규칙의 내용. style_repeats: 여러 화면에 따로 있는 같은
     클래스(공통 후보). catalog.groups: 공통 키와 한 대상 전용 키. messages·filters: 문구 목록이 없을 때의 문구와 템플릿 필터.
     새 키·클래스·상수·함수·쿼리를 만들기 전에 여기서 같은 것을 찾는다 (있는 것만 나온다).
+    field_actions: 필드마다 누르면 일어나는 일 (예: itemNo 더블클릭 → ITEM_POPUP.ITEM_DETAIL 12곳) — 같은 필드를 보이는
+    목록이면 같은 동작을 넣는다 (기획이면 화면설계에, 구현이면 그 열에).
+    root: 훑을 폴더 — 비우면 대상 폴더, 대상에 코드가 없으면(기획) 기획 기준 저장소. 기준 저장소 안의 프로젝트 하나만 보려면
+    그 폴더 이름(예: "admin-web")이나 경로.
     비슷한 화면을 열어 읽고, 같은 부품을 같은 방식으로 쓴다. 계획(wb_plan_set)의 follows 에 따를 규칙과 근거를 남긴다."""
     from beom_workbench.core import conventions
 
     run = _run()
     if run is None:
         return {"ok": False, "error": "자동 실행 밖"}
-    res = conventions.scan(Path(run["target_root"]), near=near, like=like)
-    inbox.log(settings, run["id"], "ui_conventions", near=[str(x) for x in near or []][:10])
+    where = _conventions_root(run, root, near)
+    if isinstance(where, dict):
+        return where
+    res = conventions.scan(where, near=_near_in(run, where, near), like=like)
+    inbox.log(settings, run["id"], "ui_conventions", near=[str(x) for x in near or []][:10], root=str(where))
     if not res["shared"] and not res["events"]:
         return {"ok": True, **res, "note": "기존 화면 코드가 없음 — 새로 만드는 화면이면 '화면 디자인' 절대로"}
-    return {"ok": True, **res, "next": "similar 의 화면들을 열어 읽고 follows=[{rule, evidence:[파일:줄…]}] 로 계획에 남긴다"}
+    return {"ok": True, **res, "next": "similar 의 화면들을 열어 읽고 follows=[{rule, evidence:[파일:줄…]}] 로 계획에 남긴다"
+            + (" — field_actions 의 동작(같은 필드를 누르면 열리는 것)은 같은 필드를 보이는 새 목록에도 그대로 넣는다" if res.get("field_actions") else "")}
+
+
+def _near_in(run: dict, where: Path, near: list | None) -> list[str]:
+    """near 를 훑는 폴더 기준으로 — 대상 폴더 기준으로 준 경로(admin-web/src/…)도, 그 폴더 기준으로 준 경로도 받는다."""
+    tgt = Path(run["target_root"]).resolve()
+    out = []
+    for n in near or []:
+        n = str(n)
+        p = Path(n)
+        if not p.is_absolute() and (where / n).exists():
+            out.append(n)
+            continue
+        cand = p if p.is_absolute() else tgt / n
+        try:
+            out.append(cand.resolve().relative_to(where).as_posix())
+        except ValueError:
+            out.append(n)
+    return out
+
+
+def _conventions_root(run: dict, root: str, near: list | None = None) -> Path | dict:
+    """기존 화면 규칙을 훑을 폴더 — 대상 폴더, 또는 기획 기준 저장소(·넣을 저장소). 그 밖은 받지 않는다. 대상 폴더가 화면 프로젝트
+    여럿을 담은 저장소면(관리자·고객 화면·외부에서 들여온 도구) 만들·고칠 파일이 든 프로젝트만 — 다른 시스템의 규칙과 섞지 않는다."""
+    from beom_workbench.core import conventions
+    target = Path(run["target_root"]).resolve()
+    bases = [Path(b).resolve() for b in _bases(run)]
+    if run.get("context_project"):
+        try:
+            from beom_workbench.core import project
+            rd = project.load(settings, run["context_project"])[1].get("repo_dir")
+            if rd:
+                bases.append(Path(rd).resolve())
+        except Exception:  # noqa: BLE001
+            pass
+    if root:
+        for b in [target, *bases]:
+            cand = (b / root).resolve() if not Path(root).is_absolute() else Path(root).resolve()
+            if cand.is_dir() and (cand == b or cand.is_relative_to(b)):
+                return cand
+        return {"ok": False, "error": f"{root} 은(는) 대상 폴더나 기획 기준 저장소 안의 폴더가 아니다",
+                "roots": [str(target), *map(str, bases)]}
+    if bases and not conventions.ui_files(target, limit=20)[1]:
+        # 기획 — 대상 폴더(기획 폴더)에는 코드가 없다. 기준 저장소의 화면을 본다. 기준 폴더가 저장소 여럿을 담은 폴더면(작업 공간 폴더처럼)
+        # 통째로 훑지 않고 화면 프로젝트를 고른다 — 하나면 그것, 여럿이면 후보를 주고 root 로 고르게 한다
+        ui = _ui_projects(bases[0])
+        from beom_workbench.core import rulechoice
+        from beom_workbench.core import scope as _scope
+        picked = [x for x in _scope.projects(_scope.get(run)) if (bases[0] / x).is_dir()]
+        if len(picked) == 1:
+            return (bases[0] / picked[0]).resolve()  # 사용자가 고른 화면 프로젝트
+        if picked:
+            return {"ok": False, "error": "사용자가 화면 프로젝트를 여럿 골랐다 — 이 화면이 들어갈 것을 root 로 골라 다시 부른다",
+                    "projects": picked}
+        if len(ui) == 1 or (ui and ui[0] == bases[0]):
+            return ui[0]
+        if len(ui) > 1:
+            return {"ok": False, "error": "기획 기준 폴더에 화면 프로젝트가 여럿이다 — 이번 기능이 들어갈 것을 root 로 골라 다시 부른다",
+                    "projects": [x.name for x in ui]}
+        return bases[0]
+    from beom_workbench.core import scope as _scope
+    sc = _scope.get(run)
+    chosen = [(target / x).resolve() for x in _scope.projects(sc) if (target / x).is_dir()]
+    if run.get("mode") in ("request", "reference") and chosen and not _scope.is_new(sc):
+        if len(chosen) == 1:
+            return chosen[0]  # 알린 범위의 프로젝트
+        for nf in near or []:  # 여럿 — 만들·고칠 파일이 든 것
+            pf = (Path(str(nf)) if Path(str(nf)).is_absolute() else target / str(nf)).resolve()
+            hit = next((c for c in chosen if pf == c or pf.is_relative_to(c)), None)
+            if hit:
+                return hit
+        return {"ok": False, "error": "작업 범위에 프로젝트가 여럿이다 — 이 화면이 들어갈 프로젝트를 root 로 골라 다시 부른다",
+                "projects": [c.relative_to(target).as_posix() for c in chosen]}
+    if run.get("mode") in ("request", "reference") and _scope.is_new(sc):
+        return {"ok": False, "error": "새 프로그램을 따로 만드는 범위다 — 기존 화면 규칙을 뽑아 맞추지 않는다 "
+                "(이번에 만든 화면끼리 같게 하려면 root 로 새 프로그램 폴더를 준다)"}
+    ui = _ui_projects(target)
+    if len(ui) > 1:
+        for n in near or []:
+            p = Path(str(n)) if Path(str(n)).is_absolute() else target / str(n)
+            p = p.resolve()
+            hit = next((u.resolve() for u in ui if p == u.resolve() or p.is_relative_to(u.resolve())), None)
+            if hit:
+                return hit
+        return {"ok": False, "error": "대상 폴더에 화면 프로젝트가 여럿이다 — 만들·고칠 파일을 near 로 주거나(그 파일이 든 프로젝트만 본다) "
+                "그 프로젝트를 root 로 골라 다시 부른다. 다른 프로젝트(다른 시스템)의 화면 규칙과 섞지 않는다",
+                "projects": [u.name for u in ui]}
+    return target
+
+
+def _ui_projects(base: Path) -> list[Path]:
+    from beom_workbench.core import conventions
+    return conventions.ui_projects(base)
 
 
 @mcp.tool()
@@ -3054,6 +4607,9 @@ def wb_design_check(files: list | None = None, url: str | None = None, paths: li
     before = None
     from beom_workbench.core import port
     srv = None
+    detector_pre = None  # 서버로 그린 화면을 외부 검출기로 잰 결과 (서버가 떠 있는 동안)
+    if url and _wants_tells(run, design_scope(run)):
+        _detector_ready()
     try:
         cmd0, url0 = cmd, url
         if url:
@@ -3104,6 +4660,11 @@ def wb_design_check(files: list | None = None, url: str | None = None, paths: li
                                                                        base, root, str(out_dir / f"{name}.png"),
                                                                        file_base=srv.base if srv else None)))
         got = screens.capture([pg for *_, pg in pages])
+        if url and _wants_tells(run, design_scope(run)):
+            # 서버가 그리는 화면(템플릿)은 원본 파일만 읽으면 템플릿 식으로 이은 스타일을 못 봐 '글자 크기가 모두 같다' 같은 거짓 지적이 나왔다
+            # (실험: Flask 템플릿의 url_for 로 이은 CSS) — 서버가 떠 있는 동안 그 주소를 검사한다
+            detector_urls = [url.rstrip("/") + spec.get("path", "/") for _label, spec, _acts in targets if spec.get("path")]
+            detector_pre = _detector_scan(detector_urls)
     finally:
         if server:
             server.close()
@@ -3153,13 +4714,22 @@ def wb_design_check(files: list | None = None, url: str | None = None, paths: li
                 "토큰을 고치고, 원래 있던 것이면 그대로 둔다 (인계에 '확인 못 한 배치 문제'로 사용자에게 보인다).")
     # 'AI 티' — 따를 기존 디자인이 없을 때(새로 만들거나 디자인을 바꾸는 작업)만 알린다. 기존 화면을 따르는 작업이면 그것이 기존 제품의 모습이다
     # 레퍼런스 실행은 원본이 화면의 모습을 정한다 — 원본과 다르게 바꾸라고 하지 않는다 (시안 단계가 없는 것과 같은 까닭)
-    own_look = run.get("mode") == "request" and (not existing or scope in ("restyle", "redesign"))
+    own_look = _wants_tells(run, scope)
     tells = list(dict.fromkeys(a for x in report for a in x["advice"] if a.startswith("AI 티"))) if own_look else []
     if own_look:
-        tells += _detector_tells(run, root, tells)
+        tells += _detector_tells(run, root, tells, detector_pre)
     if tells:
         nxt += (f" AI 티로 읽히는 것 {len(tells)}개(ai_tells) — 모델이 기본값으로 만드는 모습이라 사람이 디자인한 화면으로 보이지 않는다. 적힌 대로 바꾸고 "
                 "다시 점검한다 (분야에 꼭 맞아 일부러 쓴 것이면 남겨도 된다 — 사용자가 인계에서 본다).")
+    mobile_layout = ([f for f in new_issues if "모바일" in f and LAYOUT_ANY.search(f)] if cmp_report else  # 기존 화면에도 있는 것은 고치지 않는다
+                     [f for x in report if str(x["size"]).startswith("모바일") for f in x["fix"] if LAYOUT_FIX.search(f)])
+    if mobile_layout and scope != "restyle":
+        nxt += _layout_how(run)
+    again = _layout_repeats(run, [f for x in report for f in x["fix"] if LAYOUT_FIX.search(f)])
+    if again:
+        nxt += (f" 같은 배치 문제가 세 번째 점검에도 남았다 ({again[0][:80]}) — 같은 방식으로 다시 고치지 않는다. 원인이 공통 부품·공통 스타일이면 "
+                "shared_changes 로 공통 수정을 묻고, 지켜야 할 결정(기존 디자인 그대로 등)과 부딪치면 무엇과 무엇이 부딪치는지와 방법들을 골라 "
+                "사용자에게 묻는다 (wb_person_ask must: true).")
     out = {"ok": True, "fix_count": total, "pages": report, "next": nxt + same +
            " 목록·표가 비어 있으면 actions 로 기간·검색을 채워 데이터가 보이는 상태도 점검한다. 그림(shot)을 열어 직접 본다."}
     if tells:
@@ -3185,7 +4755,40 @@ def wb_design_check(files: list | None = None, url: str | None = None, paths: li
     return out
 
 
-LAYOUT_FIX = re.compile(r"^(?:가로로 넘침|글자가 한두 글자씩 줄바뀜|누르는 곳끼리 겹침)")
+_LAYOUT_KEYS = ("overflow", "wrap", "overlap")  # 화면이 깨진 것 (잘림은 따로 본다)
+LAYOUT_FIX = re.compile("^(?:" + "|".join(re.escape(LAYOUT_MSG[k]) for k in _LAYOUT_KEYS) + ")")
+LAYOUT_ANY = re.compile("(?:" + "|".join(re.escape(LAYOUT_MSG[k]) for k in _LAYOUT_KEYS) + ")")
+# 좁은 화면의 배치 문제를 고치는 순서 — 실험 188: 표에 취소 단추 칸을 더하자 모바일에서 단추 글자가 꺾였고, 줄바꿈을 막자 표가 넘쳐 되돌리기를
+# 다섯 번 되풀이했다. 이 화면에만 덮어쓰는 규칙은 다른 화면과 어긋나는 임시방편이다 — 원인이 공통이면 공통에서, 사용자에게 묻고 고친다
+LAYOUT_HOW = (" 깨진 배치(꺾인 글자·넘침·겹침)는 남기지 않는 것이 기본이다 — '기존 디자인 그대로'는 색·글꼴·간격 같은 모양을 바꾸지 않는다는 "
+              "뜻이지 깨진 배치를 두라는 뜻이 아니다. 좁은 화면(모바일 390px)의 배치 문제는 이 순서로 고친다: ① 글자로 푼다 — 문구를 짧게(같은 뜻의 짧은 말), 글자 크기는 이 제품의 "
+              "글자 크기 단계 안에서(12px 이상), 자리가 남으면 칸·단추를 키운다. ② 원인이 다른 화면도 쓰는 공통 부품·공통 스타일(표·배지·단추의 "
+              "클래스·토큰)이면 이 화면에만 덮어쓰는 규칙을 만들지 않는다 — 다른 화면에서도 같은 문제가 나므로 공통에서 고칠 것을 wb_plan_set 의 "
+              "shared_changes 에 [{file, why}] 로 신고한다 — 이 신고가 곧 질문이다: 툴킷이 사용자에게 공통을 고쳐도 되는지 묻는다(계획 카드 또는 바로 뜨는 "
+              "공통 부품 카드 — 같은 것을 wb_person_ask 로 따로 또 묻지 않는다). why 에는 무엇이 고쳐지고 다른 화면은 어떻게 달라지는지를 적는다. "
+              "허락하지 않으면 고치지 않고 인계 follow_ups 에 남긴다. ③ 이번에 새로 만든 요소에만 있는 문제면 그 요소에서 고친다 (새 표라면 감싸는 "
+              "상자의 가로 스크롤이나 좁은 화면에서 줄을 카드로 쌓기, 줄마다 붙는 단추는 아이콘+aria-label·더보기 메뉴 — 누르는 곳은 44px 안팎).")
+LAYOUT_HOW_AGAIN = " 좁은 화면 배치 문제는 앞서 알린 순서대로 고친다 (글자·크기 → 원인이 공통이면 shared_changes 로 묻기 → 새 요소면 그 요소에서)."
+
+
+def _layout_how(run: dict) -> str:
+    """긴 안내는 실행마다 한 번 — 점검·인계마다 같은 글을 다시 싣지 않는다 (토큰)."""
+    if run.get("layout_how_told"):
+        return LAYOUT_HOW_AGAIN
+    inbox.update_run(settings, run["id"], lambda r: r.update(layout_how_told=True))
+    run["layout_how_told"] = True
+    return LAYOUT_HOW
+
+
+def _layout_repeats(run: dict, now: list[str]) -> list[str]:
+    """지난 두 번의 디자인 점검에도 있던 배치 문제 — 숫자(줄 수·픽셀)만 다른 같은 요소의 같은 문제를 같은 것으로 본다."""
+    def key(f: str) -> str:
+        return re.sub(r"\d+", "#", f)
+    checks = [c for c in _design_checks(run) if c.get("pages")][-2:]
+    if len(checks) < 2:
+        return []
+    seen = [{key(f) for p in c.get("pages") or [] for f in p.get("fix") or [] if LAYOUT_ANY.search(f)} for c in checks]
+    return [f for f in now if all(key(f) in s for s in seen)]
 
 
 def _acts_label(acts: list | None) -> str:
@@ -3258,7 +4861,19 @@ def _auto_design_targets(run: dict, root: Path) -> dict | None:
         return None
     files = files[:6]
     shown = {x["file"].split("?")[0] for x in files}
+    # 작업 공간에서 여러 프로젝트를 골랐으면 견줄 기존 화면은 잰 화면과 같은 프로젝트의 것 — 고객 화면을 관리자 화면에 견주지 않는다
+    tops = [runner_core.basis_name(run, c) for c in runner_core.basis_candidates(run)] if run.get("mode") != "plan" else []
+
+    def top_of(path: str) -> str | None:  # 모노레포의 앱은 'apps/admin' 처럼 여러 칸이다
+        return next((t for t in tops if path == t or path.startswith(t + "/")), None)
+    mine = {top_of(f) for f in shown} - {None}
+    if mine:
+        existing = [s for s in existing if top_of(s) in mine] or existing
     compare = [s for s in existing if s not in shown and s not in changed][:2] if had and scope not in ("restyle", "redesign") else None
+    if had and scope not in ("restyle", "redesign") and not compare:
+        # 기존 화면이 고친 그 화면뿐이다 — 그 화면의 시작 전 모습과 견준다 (_compare_targets 가 시작 전 파일을 꺼낸다). 비교 없이 재면
+        # 기존 문제까지 '고칠 것'으로 나와 다시 재고 인계를 두 번 돌려받았다 (실험 191)
+        compare = [s for s in existing if s in shown][:2]
     return {"files": files, "url": None, "paths": None, "cmd": None, "compare": compare or None}
 
 
@@ -3401,6 +5016,141 @@ def _route_existed(run: dict, path: str) -> bool:
     return r.returncode == 0
 
 
+DB_FILE_EXTS = (".db", ".sqlite", ".sqlite3", ".mdb", ".accdb")
+
+
+def _db_files_changed(run: dict) -> str | None:
+    """이번 실행에서 바뀐 DB 파일 — 사실로만 본다 (확장자). DB 는 읽기만 한다: 바꿀 것은 SQL 파일로 내고 적용 방법을 인계에 적는다."""
+    hit = [f for f in _changed_files(run) if str(f).lower().endswith(DB_FILE_EXTS)]
+    if not hit:
+        return None
+    return ("DB 파일을 바꿨다: " + ", ".join(hit[:4]) + " — DB 는 읽기만 한다. 되돌리고(이 실행 전 내용으로), 넣을 데이터·바꿀 구조는 마이그레이션·"
+            "시드 SQL 파일로 만들어 인계 how_to_run 에 적용 방법을 적는다 (개발 DB 는 다른 사람도 쓴다 — 적용은 사람이 정한다)")
+
+
+IMPORT_RX = re.compile(r"""(?:\bfrom\s+|\bimport\s*\(?\s*|\brequire\s*\(\s*|@import\s+(?:url\()?\s*|\b(?:src|href)\s*=\s*)["']([^"'\s]+)["']""")
+IMPORT_EXTS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte", ".css", ".scss", ".less", ".html", ".htm")
+
+
+def _sibling_imports(run: dict) -> str | None:
+    """새 프로그램으로 따로 만들기로 했는데 작업 공간의 기존 프로젝트 파일을 가져다 쓴다 — 계획(structure 의 existing·단계 files)에 적어
+    사용자가 본 것만 된다. 사실로만 본다 (바뀐 파일의 상대 경로 import 가 기존 프로젝트 폴더를 가리키나). 기존 부품을 무엇을 쓰는지 사용자가
+    모른 채 새 프로그램이 다른 시스템에 묶이지 않게 — 알리고(계획) 정하게(승인) 한다."""
+    from beom_workbench.core import runner as runner_core, scope as _scope
+    sc = _scope.get(run)
+    if run.get("mode") not in ("request", "reference") or not sc:
+        return None
+    root = Path(run["target_root"]).resolve()
+    chosen = {(root / x).resolve() for x in _scope.projects(sc)}
+    # 새로면 모든 기존 프로젝트, 프로젝트를 골랐으면 고르지 않은 프로젝트 — 사용자가 정한 범위 밖의 것을 알리지 않고 쓰면 안 된다
+    projects = [c.resolve() for c in _scope.candidates(run) if c.resolve() not in chosen]
+    if not projects:
+        return None
+    plan = run.get("plan") or {}
+    declared = [x["path"].strip("/") for x in _structure_items(plan.get("structure"))]
+    declared += [str(f).replace("\\", "/").strip("/") for st in plan.get("steps") or [] for f in st.get("files") or []]
+    hits = []
+    for rel in _changed_files(run):
+        f = (root / rel).resolve()
+        if f.suffix.lower() not in IMPORT_EXTS or not f.is_file() or any(f.is_relative_to(pj) for pj in projects):
+            continue  # 기존 프로젝트 안의 파일은 그 프로젝트 것을 쓰는 것이 당연하다 (고친 것은 단계 files 로 이미 보인다)
+        try:
+            text = f.read_text(encoding="utf-8", errors="replace")[:400_000]
+        except OSError:
+            continue
+        for m in IMPORT_RX.finditer(text):
+            spec = m.group(1).split("?")[0].split("#")[0]
+            if not spec.startswith("."):
+                continue  # 패키지·별칭·주소 — 상대 경로만 본다
+            tgt = (f.parent / spec).resolve()
+            pj = next((x for x in projects if tgt == x or tgt.is_relative_to(x)), None)
+            if not pj:
+                continue
+            relt = tgt.relative_to(root).as_posix()
+            if any(d and (relt == d or relt.startswith(d + "/") or d.startswith(relt + ".") or d.startswith(relt + "/")) for d in declared):
+                continue
+            hits.append(f"{rel} → {relt}")
+    if not hits:
+        return None
+    what = ("새 프로그램으로 따로 만드는 범위인데 범위 밖 기존 프로젝트의 파일을 가져다 쓴다" if _scope.is_new(sc) else
+            "작업 범위(" + ", ".join(_scope.projects(sc)) + ") 밖의 다른 프로젝트 파일을 가져다 쓴다")
+    return (what + " (계획에 알리지 않음): " + "; ".join(sorted(set(hits))[:6])
+            + " — 쓰지 않아도 되면 만드는 쪽 안에 두고, 꼭 써야 하면 무엇을 왜 쓰는지 사용자에게 묻는다(wb_person_ask, blocks: 막힌 단계) — "
+            "답에 따라 계획의 structure 에 existing: true 로 적어 다시 낸다")
+
+
+CODE_LIT_RX = re.compile(r"""(["'`])([A-Z][A-Z0-9_]{2,31})\1""")
+PATH_LIT_RX = re.compile(r"""(["'`])(/[A-Za-z][\w\-.]*(?:/[A-Za-z][\w\-.]*)+)/?(?=["'`$])""")
+COMMON_LITS = {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "JSON", "HTML", "UTF", "ASC", "DESC", "API", "URL", "KRW",
+               "USD", "TRUE", "FALSE", "NULL", "NONE", "ENTER", "ESCAPE", "TAB", "INPUT", "BUTTON", "DIV", "SPAN", "FORM"}
+
+
+def _code_literals(text: str) -> set[str]:
+    """업무 값처럼 보이는 글자 — 대문자 코드 값('PAID')과 두 칸 이상의 경로('/api/orders'). 원본 시스템의 값이 대상에 그대로 옮겨졌는지 본다."""
+    out = {m.group(2) for m in CODE_LIT_RX.finditer(text) if m.group(2) not in COMMON_LITS}
+    out |= {m.group(2) for m in PATH_LIT_RX.finditer(text)}
+    return out
+
+
+def _port_source_text(run: dict) -> str:
+    """원본에서 옮길 범위(포팅 슬라이스)의 파일 글 — 없으면 빈 글."""
+    from beom_workbench.core import project
+    try:
+        conn, proj = project.load(settings, run.get("source_project_id") or run["project_id"])
+        row = conn.execute("SELECT slice FROM port WHERE id = ?", (run["port_id"],)).fetchone()
+        sl = json.loads(row[0]) if row else {}
+    except Exception:  # noqa: BLE001 — 원장을 못 읽으면 보지 않는다
+        return ""
+    repo = Path(proj.get("repo_dir") or proj.get("source") or "")
+    out = []
+    for rel in (sl.get("files") or [])[:60]:
+        f = repo / str(rel)
+        try:
+            out.append(f.read_text(encoding="utf-8", errors="replace")[:200_000])
+        except OSError:
+            continue
+    return "\n".join(out)
+
+
+def _carried_source_values(run: dict, words: list[str]) -> str | None:
+    """레퍼런스 — 원본의 업무 값(상태 코드·API 주소)이 대상 코드에 그대로 들어갔는데 대상에는 원래 없던 값이다. 사실로만 본다 (원본 슬라이스의
+    글자 ∩ 이번에 바뀐 대상 파일의 글자 − 시작 전 대상에 있던 글자 − 사용자가 말한 글자). 실험: 원본의 주문 상태 'PAID'·'READY'·'CANCELED'와
+    '/api/orders/…/cancel' 이 대상 BO 에 그대로 옮겨졌다 — 대상 DB 에는 그런 상태 코드가 없고 대상 API 에는 주문 API 가 없었다.
+    대상의 같은 뜻의 값으로 바꾸거나, 없으면 인계 risks 에 그 값을 적어 사용자가 정하게 한다 (적은 값은 지나간다)."""
+    if run.get("mode") != "reference" or not run.get("port_id"):
+        return None
+    src = _code_literals(_port_source_text(run))
+    if not src:
+        return None
+    root = Path(run["target_root"])
+    new_lits: dict[str, str] = {}
+    for rel in _changed_files(run):
+        if rel.startswith(".beom/") or Path(rel).suffix.lower() in (".md", ".txt", ".sql"):
+            continue  # 문서·시드 SQL 은 값을 알리는 곳이다
+        try:
+            text = (root / rel).read_text(encoding="utf-8", errors="replace")[:400_000]
+        except OSError:
+            continue
+        for lit in _code_literals(text) & src:
+            new_lits.setdefault(lit, rel)
+    if not new_lits:
+        return None
+    from beom_workbench.core import tasks
+    from beom_workbench.core.checkpoints import Checkpoints
+    base = tasks._start_checkpoint(settings, run)
+    try:
+        had = Checkpoints(inbox.run_dir(settings, run["id"]), run["target_root"]).found_at(base, list(new_lits)) if base else set()
+    except Exception:  # noqa: BLE001
+        had = set()
+    said = _user_words(run) + "\n" + "\n".join(str(w) for w in words or [])
+    left = [lit for lit in new_lits if lit not in had and lit not in said]
+    if not left:
+        return None
+    return ("원본의 값이 대상 코드에 그대로 들어갔다 (대상에는 원래 없던 값): " + ", ".join(f"'{x}'({new_lits[x]})" for x in sorted(left)[:8])
+            + " — 원본 시스템의 코드 값·API 주소다. 대상의 같은 뜻의 값(공통 코드·DB·API·매퍼·상수)을 찾아 바꾼다 (wb_db_query·대상 코드 검색). "
+            "대상에 없으면 지어내지 말고 인계 risks 에 그 값과 찾아본 곳을 적어 사용자가 정하게 한다 (API 가 대상에 없으면 누가 언제 만들지도)")
+
+
 def _changed_files(run: dict) -> list[str]:
     """시작 전 대비 바뀐 파일 — 비교를 못 하면 빈 목록."""
     from beom_workbench.core import tasks
@@ -3412,6 +5162,20 @@ def _changed_files(run: dict) -> list[str]:
         return [f["path"] for f in Checkpoints(inbox.run_dir(settings, run["id"]), run["target_root"]).changes(base).get("files") or []]
     except Exception:  # noqa: BLE001
         return []
+
+
+def _new_files(run: dict) -> set[str]:
+    """이번 실행이 새로 만든 파일 (시작 전에 없던 것) — 비교를 못 하면 빈 집합."""
+    from beom_workbench.core import tasks
+    from beom_workbench.core.checkpoints import Checkpoints
+    base = tasks._start_checkpoint(settings, run)
+    if not base:
+        return set()
+    try:
+        return {f["path"] for f in Checkpoints(inbox.run_dir(settings, run["id"]), run["target_root"]).changes(base).get("files") or []
+                if f.get("status") == "A"}
+    except Exception:  # noqa: BLE001
+        return set()
 
 
 def _fix_sig(text: str) -> str:
@@ -3430,7 +5194,7 @@ def _same_cause(a: str, b: str) -> bool:
     ma, mb = _COLOR_CAUSE.match(a), _COLOR_CAUSE.match(b)
     if ma and mb:
         return ma.group(1) == mb.group(1) and ma.group(2).lower() == mb.group(2).lower()
-    if a.startswith("가로로 넘침") and b.startswith("가로로 넘침"):
+    if a.startswith(LAYOUT_MSG["overflow"]) and b.startswith(LAYOUT_MSG["overflow"]):
         return bool(_overflow_classes(a) & _overflow_classes(b))
     return False
 
@@ -3463,6 +5227,96 @@ from beom_workbench.core.designscope import design_scope  # noqa: E402
 
 
 _PRIVATE_HOST = re.compile(r"^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.0\.0\.0|\[?::1\]?)", re.I)
+
+
+_DB_CACHE: dict[str, tuple] = {}
+DB_CACHE_SEC = 120
+
+
+def _db_roots(run: dict) -> list[Path]:
+    """DB 접속 설정을 찾을 곳 — 대상 폴더, 기획 기준 폴더, 분석 맥락 저장소 (원본 저장소의 DB 는 이 작업의 DB 가 아니다)."""
+    roots = [Path(run["target_root"])] + [Path(b) for b in _bases(run)]
+    if run.get("context_project"):
+        try:
+            from beom_workbench.core import project
+            rd = project.load(settings, run["context_project"])[1].get("repo_dir")
+            if rd:
+                roots.append(Path(rd))
+        except Exception:  # noqa: BLE001
+            pass
+    return [r for r in roots if r.is_dir()]
+
+
+def _db_connections(run: dict) -> list[dict]:
+    from beom_workbench.core import dbread
+    roots = _db_roots(run)
+    key = run["id"] + "|" + "|".join(map(str, roots))
+    hit = _DB_CACHE.get(key)
+    if hit and time.time() - hit[0] < DB_CACHE_SEC:
+        return hit[1]
+    got = dbread.discover(roots)
+    _DB_CACHE.clear()
+    _DB_CACHE[key] = (time.time(), got)
+    return got
+
+
+@mcp.tool()
+@_record_refusal
+def wb_db_query(sql: str = "", conn: str = "", limit: int = 100) -> dict:
+    """개발 DB 를 읽기 전용으로 조회한다 — 코드 값(공통 코드 표)·메뉴·설정 값·데이터의 실제 모양처럼 DB 에 있는 사실은 짐작하지 않고 읽어
+    확인한다. sql 없이 부르면 프로젝트 설정(Spring datasource·DATABASE_URL)에서 찾은 접속 목록을 준다 (비밀번호는 보이지 않는다).
+    conn: 목록의 id (하나뿐이면 비워도 된다). sql: SELECT·WITH·SHOW·EXPLAIN 하나 — 툴킷이 읽기 전용 트랜잭션·시간 제한·행 수 상한
+    (limit, 최대 200)으로 돌리고, 사람 이름·연락처·주소·생일·계좌 같은 칸과 메일·전화번호 모양의 값은 가려서 준다. 운영으로 보이는
+    접속(프로필·호스트·DB 이름에 prod·real·live 등)은 열지 않는다. 처음 쓰는 접속은 사용자가 앱에서 허락한다.
+    필요한 것만 좁혀 읽는다 — 칸을 고르고 WHERE·LIMIT 으로 (SELECT * 로 큰 표를 훑지 않는다). 표·칸 이름은 매퍼·엔티티 코드에서 먼저 찾는다."""
+    from beom_workbench.core import dbread
+    run = _run()
+    if run is None:
+        return {"ok": False, "error": "자동 실행 밖"}
+    conns = _db_connections(run)
+    usable = [c for c in conns if not c.get("prod") and not c.get("unsupported")]
+    if not sql.strip():
+        return {"ok": True, "connections": [{**dbread.public(c), "label": dbread.label(c)} for c in usable],
+                **({"refused": [{"id": c["id"], "label": dbread.label(c), "why": "운영으로 보이는 접속 — 열지 않는다" if c.get("prod")
+                                 else f"{c.get('kind')} 는 아직 읽지 못한다"} for c in conns if c not in usable][:20]} if len(usable) < len(conns) else {}),
+                "next": ("conn 에 id 를, sql 에 조회문 하나를 주어 다시 부른다" if usable else
+                         "읽을 수 있는 개발 DB 접속이 프로젝트 설정에 없다 — DB 에 있는 사실은 '확인 못 함 — DB 접속 없음'으로 남기고 질문·가정으로 둔다")}
+    pick = [c for c in usable if c["id"] == conn.strip()] if conn.strip() else (usable if len(usable) == 1 else [])
+    if not pick:
+        if conn.strip() and any(c["id"] == conn.strip() for c in conns):
+            return {"ok": False, "error": "그 접속은 열지 않는다 (운영으로 보이거나 아직 읽지 못하는 종류)"}
+        return {"ok": False, "error": ("conn 을 고른다" if usable else "읽을 수 있는 개발 DB 접속이 없다"),
+                "connections": [{"id": c["id"], "label": dbread.label(c)} for c in usable]}
+    c = pick[0]
+    bad = dbread.check_sql(sql)
+    if bad:
+        return {"ok": False, "error": bad}
+    if not c.get("has_password") and c.get("kind") != "sqlite":
+        return {"ok": False, "error": f"{dbread.label(c)} — 설정에 비밀번호가 없다(환경 변수 자리를 풀지 못함). 이 접속은 읽지 못한다 — "
+                "사용자에게 접속할 수 있는 환경(환경 변수)을 물을지, '확인 못 함'으로 남길지 정한다"}
+    if c["id"] not in (run.get("db_ok") or []):
+        decision = inbox.decide(run, "db")
+        if decision == "ask":
+            ans = inbox.ask(settings, run["id"], "permission", {
+                "summary": f"{inbox.KINDS['db']}: {dbread.label(c)} — 처음 조회: {sql.strip()[:300]}",
+                "tool": "mcp:wb_db_query", "input": {"conn": dbread.label(c), "sql": sql.strip()[:500]}, "permission_kind": "db"})
+            if ans.get("always") and ans.get("allow"):
+                inbox.allow_always(settings, run["id"], "db")
+            decision = "allow" if ans.get("allow") else "refuse"
+        inbox.log(settings, run["id"], "permission", tool="mcp:wb_db_query", permission_kind="db", decision=decision, what=dbread.label(c))
+        if decision != "allow":
+            return {"ok": False, "error": "사용자가 이 DB 조회를 허락하지 않았다 — DB 에 있는 사실은 '확인 못 함 — DB 조회 거절'로 남기고 질문·가정으로 둔다"}
+        inbox.update_run(settings, run["id"], lambda r: r.update(db_ok=sorted(set(r.get("db_ok") or []) | {c["id"]})))
+    try:
+        out = dbread.query(c, sql, limit=limit)
+    except Exception as e:  # noqa: BLE001 — 접속·문법 오류는 그대로 돌려준다 (비밀은 가린다)
+        msg = mask_command(f"{type(e).__name__}: {e}")[:600]
+        inbox.log(settings, run["id"], "db_query", conn=c["id"], sql=sql.strip()[:300], ok=False)
+        return {"ok": False, "error": msg, "conn": dbread.label(c),
+                "next": "조회문을 고쳐 다시 하거나, 접속이 안 되면 '확인 못 함 — DB 접속 실패(까닭)'로 남긴다"}
+    inbox.log(settings, run["id"], "db_query", conn=c["id"], sql=sql.strip()[:300], ok=True, rows=out["row_count"])
+    return {"ok": True, "conn": dbread.label(c), **out,
+            "cite": f"DB {c.get('database') or ''} 조회 — 문서에 근거로 쓸 때 조회문과 함께 적는다 ('DB 조회: SELECT …')"}
 
 
 @mcp.tool()
@@ -3593,8 +5447,9 @@ def _find_in(text: str, words: list[str] | None, width: int = 260, per: int = 3)
 
 @mcp.tool()
 def wb_design_refs(urls: list[str], mobile: bool = False) -> dict:
-    """참고 화면 찍기 — 같은 분야에서 디자인으로 좋은 평을 받는 서비스의 실제 화면을 찍어 .beom/refs/ 에 남긴다 (최대 4개).
-    결과의 shot 을 직접 열어 보고 색 분위기·글꼴·사진/그림 쓰는 법·배치·기억에 남는 요소를 뽑는다 — 베끼지 않고 원리만.
+    """참고 화면 찍기 — 같은 분야에서 좋은 평을 받는 서비스의 화면, 또는 만들 결과물(영상·이미지·소리 콘텐츠)이 겨룰 잘 되는 실제 예
+    (검색 결과·대표 작품 페이지)를 찍어 .beom/refs/ 에 남긴다 (최대 4개). 결과의 shot 을 직접 열어 본다 — 화면이면 색 분위기·글꼴·사진/
+    그림 쓰는 법·배치를, 결과물이면 그 품질(화질·장면의 정교함·분량·목록에서 보이는 첫인상)을 뽑아 우리 결과(wb_media_look)와 견준다. 베끼지 않고 원리만.
     바깥 사이트에 접속하는 일이라 웹 권한 규칙을 따른다 (묻기면 사용자에게 한 번 묻는다). 화면은 쿠키·저장소 없이 새로 연다."""
     from beom_workbench.common.response import ToolError
     from beom_workbench.core import screens

@@ -17,9 +17,8 @@ import sys
 from pathlib import Path
 
 def _arch() -> str:
-    import platform
-    m = platform.machine().lower()
-    return "aarch64" if m in ("arm64", "aarch64") else "x64"
+    from beom_workbench.common.arch import is_arm64
+    return "aarch64" if is_arm64() else "x64"
 
 
 def _os() -> str:
@@ -367,6 +366,13 @@ def installed(tool: str) -> str | None:
     argv = cmds.get(tool)
     if not argv or not shutil.which(argv[0]) and not Path(argv[0]).is_file():
         return None
+    if tool == "java" and sys.platform == "darwin" and str(argv[0]) in ("javac", "/usr/bin/javac"):
+        # macOS 의 /usr/bin/javac 는 JDK 가 없어도 있는 껍데기 — 실행하면 설치 창을 띄운다 (prereqs._has 와 같게 먼저 본다)
+        try:
+            if subprocess.run(["/usr/libexec/java_home"], capture_output=True, timeout=10).returncode != 0:
+                return None
+        except (OSError, subprocess.SubprocessError):
+            return None
     try:
         r = subprocess.run(argv, capture_output=True, timeout=60, shell=os.name == "nt" and tool in ("mvn", "gradle"))
     except (OSError, subprocess.SubprocessError):
@@ -488,6 +494,12 @@ def _managed(tool: str) -> list[tuple[str, Path]]:
     except OSError:
         pass
     return sorted(out, key=lambda x: _ver(x[0]), reverse=True)
+
+
+def managed_bins_for(tool: str) -> list[str]:
+    """툴킷 폴더에 받아 둔 그 도구의 실행 폴더 (가장 높은 버전) — 설치 단계에서 PATH 앞에 둔다."""
+    got = _managed(tool)
+    return [str(_bin(tool, got[0][1]))] if got else []
 
 
 def pick(tool: str, spec: str) -> tuple[str, Path] | None:

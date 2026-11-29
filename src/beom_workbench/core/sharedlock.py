@@ -18,6 +18,7 @@ def shared_approved(run: dict) -> set[str]:
     적 없는 공통 부품이 바뀌었다. 결정 변경으로 승인이 이어진 계획에 새로 더한 신고도 마찬가지."""
     plan = run.get("plan") or {}
     ok = set(run.get("shared_approved") or [])
-    if plan.get("approved") and plan.get("approved_via") != "decision-change":
+    if plan.get("approved") and plan.get("approved_via") not in ("decision-change", "shared-added"):
+        # 'shared-added': 승인된 계획에 신고만 더했다 — 더한 파일은 공통 부품 카드의 허락(shared_approved)으로만 풀린다
         ok |= {c["file"] for c in plan.get("shared_changes") or []}
     return ok

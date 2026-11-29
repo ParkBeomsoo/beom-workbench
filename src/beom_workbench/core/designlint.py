@@ -17,7 +17,7 @@ from pathlib import Path
 
 PACKAGE = "impeccable@4.10.0"   # the detector, pinned
 _TARGET = ({"win32": "windows", "darwin": "darwin"}.get(sys.platform, "linux") + "-"
-           + ("arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"))
+           + ("arm64" if __import__("beom_workbench.common.arch", fromlist=["is_arm64"]).is_arm64() else "x64"))
 _EXE = "impeccable.exe" if sys.platform == "win32" else "impeccable"
 RETRY_AFTER = 24 * 3600         # a failed install is tried again a day later, not on every check
 # Rules about the generated look (the rest are craft problems)

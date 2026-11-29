@@ -264,7 +264,8 @@ def claude_settings(run: dict) -> dict:
     return {"sandbox": {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": False,
                         "allowUnsandboxedCommands": True,
                         "filesystem": {"allowWrite": [c.as_posix() for c in caches],
-                                       "denyWrite": [(home / ".beom-workbench").as_posix()]},
+                                       # 툴킷 데이터 폴더 — BEOM_WORKBENCH_HOME 으로 옮겨도 막는다 (맥 점검)
+                                       "denyWrite": [Path(os.environ.get("BEOM_WORKBENCH_HOME") or home / ".beom-workbench").expanduser().as_posix()]},
                         # allowLocalBinding: 테스트·미리보기가 127.0.0.1 에 서버를 띄울 수 있게 (기본은 막혀 있다)
                         "network": {"allowedDomains": [] if web_refused else _REGISTRIES, "allowLocalBinding": True}}}
 

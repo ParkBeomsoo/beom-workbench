@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+from beom_workbench.common.relpath import clean as _relclean
 import configparser
 import fnmatch
 import json
@@ -320,9 +321,9 @@ def _node_rules(root: Path) -> list[re.Pattern]:
             if any(ch in x for ch in "*?{"):
                 rules.append(_glob_rx(x))
             elif (Path(root) / x).is_dir():
-                rules.append(re.compile("^" + re.escape(x.lstrip("./")) + r"/.+\.[cm]?[jt]sx?$"))
+                rules.append(re.compile("^" + re.escape(_relclean(x)) + r"/.+\.[cm]?[jt]sx?$"))
             else:
-                rules.append(re.compile("^" + re.escape(x.lstrip("./")) + "$"))
+                rules.append(re.compile("^" + re.escape(_relclean(x)) + "$"))
         return rules
     return [NODE_DEFAULT]
 
@@ -355,10 +356,12 @@ _IMPORT = re.compile(r"""(?:\bimport\s+(?:[^'";]*?\bfrom\s*)?|\bexport\s+[^'";]*
 
 
 def _resolve_js(base: Path, spec: str, top: Path | None = None) -> Path | None:
-    if spec.startswith("@/"):  # 개발 서버 설정의 흔한 별칭 — '@' 는 src 폴더
+    if spec.startswith("@/"):  # 개발 서버 설정의 흔한 별칭 — '@' 는 그 프로젝트의 src 폴더
         if top is None:
             return None
-        p = (top / "src" / spec[2:]).resolve()
+        proj = next((d for d in (base, *base.parents) if (d / "package.json").is_file() and d.is_relative_to(top)), top)
+        # 작업 공간을 통째로 볼 때 — 하위 프로젝트 파일의 '@/' 는 그 프로젝트의 src (맨 위 폴더의 src 가 아니다)
+        p = (proj / "src" / spec[2:]).resolve()
     else:
         p = (base / spec).resolve()
     for cand in (p, *(p.with_name(p.name + e) for e in (".js", ".mjs", ".ts", ".jsx", ".tsx", ".vue", ".svelte")),
@@ -390,6 +393,66 @@ def inline_script_pages(target: Path, limit: int = 3000) -> list[Path]:
         if seen > limit:
             break
     return sorted(out)
+
+
+_VIEW_EXTS = (".jsx", ".tsx", ".vue", ".svelte")
+_USE_CLIENT = re.compile(r"""^\s*(?:/\*.*?\*/\s*|//[^\n]*\n\s*)*["']use client["']""", re.S)
+
+
+def _server_rendered(f: Path, t: Path) -> bool:
+    """서버에서 그리는 화면 파일인가 — 가까운 package.json 이 next 를 쓰고 파일에 'use client' 가 없다 (Next 의 서버 컴포넌트)."""
+    import json as _json
+    d = f.parent
+    while d.is_relative_to(t):
+        pj = d / "package.json"
+        if pj.is_file():
+            try:
+                j = _json.loads(pj.read_text(encoding="utf-8", errors="replace"))
+            except (OSError, ValueError):
+                return False
+            deps = {**(j.get("dependencies") or {}), **(j.get("devDependencies") or {})}
+            if "next" not in deps:
+                return False
+            try:
+                return not _USE_CLIENT.match(f.read_text(encoding="utf-8", errors="replace")[:2000])
+            except OSError:
+                return False
+        if d == t:
+            break
+        d = d.parent
+    return False
+
+
+def bundled_files(target: Path, limit: int = 3000) -> set[str]:
+    """브라우저용 화면 코드(.jsx·.tsx·.vue·.svelte — Next 의 서버 컴포넌트는 빼고)와 그것이 import 하는 모듈 — 빌드 도구가 묶어 브라우저에
+    보내는 코드다. 실험: 화면이 부르는 order-api.ts 가 node 에서 도는 파일로 보여, 화면 케이스가 거쳤는데도 '케이스가 실행하지 않음'으로
+    완료 조건이 남아 실행이 멈췄다 (개발 서버가 소스맵을 주지 않으면 툴킷은 이 코드를 재지 못한다)."""
+    t = Path(target).resolve()
+    found: set[Path] = set()
+    todo: list[Path] = []
+    seen = 0
+    for dirpath, dirs, files in os.walk(t):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
+        for n in files:
+            seen += 1
+            f = Path(dirpath) / n
+            if f.suffix.lower() in _VIEW_EXTS and not _server_rendered(f, t):
+                found.add(f)
+                todo.append(f)
+        if seen > limit:
+            break
+    while todo:
+        f = todo.pop()
+        try:
+            text = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for spec in _IMPORT.findall(text):
+            c = _resolve_js(f.parent, spec, t)
+            if c and c not in found and c.is_relative_to(t):
+                found.add(c)
+                todo.append(c)
+    return {f.relative_to(t).as_posix() for f in found}
 
 
 def browser_files(target: Path, limit: int = 3000) -> set[str]:
