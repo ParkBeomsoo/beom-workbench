@@ -262,6 +262,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--agent", choices=["claude", "codex", "gemini"], default=None, help="기본 claude")
     p.add_argument("--permission", choices=["ask", "edits", "auto"], default=None,
                    help="ask: 모두 물어보기 / edits: 편집·빌드만 자동 / auto: 명령·웹 조사까지 자동 (폴더 밖·배포·시스템만 확인)")
+    p.add_argument("--sandbox", action=argparse.BooleanOptionalAction, default=None,
+                   help="이 작업의 격리 실행을 켜거나 끔 (새 Codex 작업의 기본값은 꺼짐)")
     p.add_argument("--effort", help="에이전트 생각 깊이 (low·medium·high·xhigh — 에이전트마다 다름)")
     p.add_argument("--create-only", action="store_true", help="실행 준비만 (앱에서 시작)")
     p.add_argument("--resume", metavar="RUN_ID", help="멈춘 실행 이어서")
@@ -425,6 +427,13 @@ def _run(args: argparse.Namespace) -> Any:
 
         if args.resume:
             run_id = args.resume
+            if args.sandbox is not None:
+                from beom_workbench.core import inbox, sandbox
+
+                def set_sandbox(run):
+                    run[sandbox.option_key(run.get("agent"))] = args.sandbox
+
+                inbox.update_run(settings, run_id, set_sandbox)
         elif not (args.mode and args.target_root):
             raise ToolError("invalid_request", "새 실행에는 --mode 와 --target-root 가 필요함 (이어서 할 때는 --resume RUN_ID)")
         else:
@@ -432,7 +441,7 @@ def _run(args: argparse.Namespace) -> Any:
             run_id = runner.create(settings, mode=args.mode, target_root=args.target_root, request=args.request,
                                    name=args.name, source=args.source, feature=args.feature, max_rounds=args.max_rounds,
                                    model=args.model, auth=args.auth or "subscription", agent=args.agent or "claude",
-                                   confirm_at=args.confirm_at or "start", effort=args.effort, manual=bool(args.manual),
+                                   confirm_at=args.confirm_at or "start", effort=args.effort, manual=bool(args.manual), sandbox=args.sandbox,
                                    policy=dict(runner.inbox.PERMISSION_MODES[perm]["policy"]))["id"]
             # 앱의 새 작업 창 기본값은 명령줄에서 직접 고른 것만 바꾼다 — 안 준 옵션(기본값)으로 앱 설정을 덮지 않게
             given = {k: v for k, v in {"agent": args.agent, "model": args.model, "effort": args.effort,

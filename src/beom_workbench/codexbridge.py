@@ -278,7 +278,7 @@ def main(argv: list[str]) -> int:
         srv.request("initialize", {"clientInfo": {"name": "beom-workbench", "title": "beom-workbench", "version": "1"},
                                    "capabilities": {"experimentalApi": False}}, timeout=120)
         srv.notify("initialized")
-        common = {"cwd": spec["cwd"], "approvalPolicy": "on-request", "sandbox": "workspace-write",
+        common = {"cwd": spec["cwd"], "approvalPolicy": "on-request", "sandbox": spec.get("sandbox", "workspace-write"),
                   **({"model": spec["model"]} if spec.get("model") else {})}
         if spec.get("session_id"):
             try:  # 예전 판이 보관해 둔 스레드면 꺼낸다 (지금은 라운드마다 툴킷 폴더로 옮겼다가 되돌린다 — agentrecords)

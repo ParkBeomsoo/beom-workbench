@@ -18,8 +18,10 @@ const $ = (s) => document.querySelector(s);
 // 표의 {0}·{1} 은 바뀌는 부분(숫자·이름) — 그런 항목은 패턴으로 맞춘다.
 const I18N = { lang: "ko", map: new Map(), pats: [], cache: new Map() };
 const HANGUL = /[가-힣]/;
-// 격리 실행을 켰는가 — 정하지 않았으면 이 PC 의 기본값 (macOS·Linux 는 켬, Windows 는 끔: 권한 규칙으로 지키고 필요하면 켠다)
-function sandboxOn(d) { return d.sandbox == null ? (S.sandbox || {}).default_on !== false : d.sandbox !== false; }
+function sandboxOn(d) {
+  if (d.agent === "codex") return d.codex_sandbox ?? ((S.sandbox || {}).codex_default_on === true);
+  return d.sandbox ?? ((S.sandbox || {}).default_on !== false);
+}
 
 function setI18n(info) {
   I18N.lang = (info && info.lang) || "ko"; I18N.map = new Map(); I18N.pats = []; I18N.cache = new Map(); I18N.info = info || {};
@@ -577,15 +579,17 @@ function renderHome() {
   document.getElementById("app").classList.add("home");
   const m = $("#main"); m.replaceChildren();
   const d = S.draft, req = S.mode === "request";
+  const canStart = () => !S.preparing && (S.mode === "reference" ? !!d.source.trim() : !!(d.request.trim() || (d.attachments || []).length));
+  const syncStart = () => { const b = m.querySelector(".homebox .send"); if (b) b.disabled = !canStart(); };
   const PH = { request: "만들 기능을 적어 주세요 — 무엇을 받아 무엇을 돌려주는지, 예외는 어떻게 할지까지 적을수록 정확해집니다. 기획서를 첨부해도 됩니다.",
     reference: "가져올 기능과 바꿀 점을 적어 주세요 — 예) 이 기능을 참고해 우리 서비스 구조에 맞게, 우리 검색 엔진 기준으로",
     plan: "기획할 기능·서비스를 적어 주세요 — 누가 쓰는지, 왜 필요한지, 꼭 지킬 규칙. 기존 기획서·정책 문서·참고 링크를 붙이면 그 위에서 이어 갑니다.",
     free: "에이전트에게 바로 시킬 일을 적어 주세요 — 우리 절차 없이 그대로 전달합니다." };
   // Enter 로 시작, Shift+Enter 로 줄바꿈 — 대화 입력창과 같게 (한글 조합 중 Enter 는 위 캡처 단계에서 걸러진다)
   const ta = h("textarea", { id: "homeText", placeholder: PH[S.mode] || PH.request, oninput: (e) => { d.request = e.target.value; },
-    onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey && !modKey(e) && !e.altKey) { e.preventDefault(); if (!S.preparing) create(); } } });
+    onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey && !modKey(e) && !e.altKey) { e.preventDefault(); if (canStart()) create(); } } });
   ta.value = d.request;
-  ta.addEventListener("input", () => { const b = document.querySelector(".homebox .send"); if (b && req) b.disabled = S.preparing || (!d.request.trim() && !(d.attachments || []).length); });
+  ta.addEventListener("input", syncStart);
   // 폴더 칸: 이름표는 줄바꿈 없이, 경로는 끝의 두 단계만 (전체 경로는 마우스를 올리면)
   const folder = (key, label, hint) => h("span", { class: "field" + (d[key] ? "" : " unset"), title: d[key] || hint,
       onclick: async () => { const r = await call("pickFolder"); if (r.ok && r.data) { d[key] = r.data; if (key === "target_root") { d.git = await gitOf(r.data); d.needs = await needsOf(r.data); } renderHome(); } } },
@@ -596,7 +600,7 @@ function renderHome() {
     h("span", { class: "mi" }, ico(icon)), h("b", { text: title }), h("span", { class: "md2", text: body }), h("span", { class: "flow", text: flow }));
   const srcFields = S.mode !== "reference" ? null : h("div", { class: "srcrow" },
     h("label", { class: "sf" }, h("span", { text: "원본" }), h("input", { placeholder: "참고할 저장소 주소나 폴더", title: "github.com/조직/저장소 같은 주소, 또는 이 PC 의 폴더 (오픈소스·사내)", value: d.source,
-      oninput: (e) => { d.source = e.target.value; } })),
+      oninput: (e) => { d.source = e.target.value; syncStart(); } })),
     h("label", { class: "sf" }, h("span", { text: "기능" }), h("input", { placeholder: "가져올 기능 (선택)", title: "비워 두면 기능 목록을 보여 주고 고르게 합니다", value: d.feature,
       oninput: (e) => { d.feature = e.target.value; } })));
   const brainBtn = pill("agent", "에이전트 · 모델 · 노력", brainLabel(d.agent, d.model, d.effort), (b) => brainPop(b, () => d,
@@ -616,7 +620,7 @@ function renderHome() {
       DEPTH_MODES.includes(S.mode) ? pill("gauge", "작업 깊이", "깊이 " + DEPTH_NAME[d.depth || "standard"], (b) => depthMenu(b, S.mode, d.depth, (v) => { d.depth = v; renderHome(); })) : null,
       h("button", { class: "iconbtn", title: "실행 옵션 (라운드·계획 승인·인증·세부 권한)", onclick: (e) => { e.stopPropagation(); optionsPop(e.currentTarget, false); } }, ico("sliders"))),
     h("div", { class: "tr" }, brainBtn,
-      h("button", { class: "send", disabled: S.preparing || !d.request.trim() && S.mode !== "reference" && !(d.attachments || []).length, title: "시작 (Enter) — 줄바꿈은 Shift+Enter", onclick: create },
+      h("button", { class: "send", disabled: !canStart(), title: "시작 (Enter) — 줄바꿈은 Shift+Enter", onclick: create },
         S.preparing ? h("span", { class: "spin" }) : ico("up"))));
   const wrap = h("div", { class: "homewrap" }, h("div", { class: "homein" },
     shortcutBanner(),
@@ -771,10 +775,9 @@ const DEPTH_HINT = {
   deep: "비슷한 서비스·업계 규칙을 출처와 함께 조사해 계획에 보여 주고, 빠진 기능은 제안으로 고르게 합니다 (시간·사용량이 더 듭니다)",
 };
 function optionsPop(anchor, focusPerm, run) {
-  const d = run ? { max_rounds: run.max_rounds, plan_approval: run.plan_approval ?? S.detail.plan_approval, confirm_at: run.confirm_at ?? S.detail.confirm_at,
+  const d = run ? { agent: run.agent, max_rounds: run.max_rounds, plan_approval: run.plan_approval ?? S.detail.plan_approval, confirm_at: run.confirm_at ?? S.detail.confirm_at,
     manual: run.manual ?? (S.detail.run && S.detail.run.manual),
     depth: run.depth ?? (S.detail.run && S.detail.run.depth),
-    sandbox: run.sandbox ?? (S.detail.run && S.detail.run.sandbox),
     policy: { ...(run.policy || S.detail.policy) }, auth: run.auth } : S.draft;
   const save = (patch) => {
     if (run) call("setRunOptions", run.id, JSON.stringify(patch)).then(async (r) => {
@@ -785,7 +788,10 @@ function optionsPop(anchor, focusPerm, run) {
     });
     else { Object.assign(S.draft, patch); renderHome(); optionsPop(document.querySelector(".iconbtn") || anchor, focusPerm); }
   };
-  const agent = S.agents.find((a) => a.id === (run ? run.agent : d.agent));
+  const agent = S.agents.find((a) => a.id === d.agent);
+  const codex = d.agent === "codex";
+  const sandboxReady = codex || (S.sandbox || {}).ready;
+  const sandboxEnabled = run ? run.sandbox : sandboxOn(d);
   const pop = popover(anchor, { width: 380, content: h("div", { class: "optpop" },
     h("div", { class: "pt", text: "실행 옵션" }),
     h("div", { class: "orow" }, h("div", {}, h("b", { text: "반복 횟수" }), h("span", { text: +d.max_rounds
@@ -807,9 +813,9 @@ function optionsPop(anchor, focusPerm, run) {
         : "만들지 않습니다 — 켜면 인계할 때 툴킷 기록으로 설명서를 작업 폴더에 만듭니다" })),
       segmented([["off", "만들지 않음"], ["on", "만들기"]], d.manual ? "on" : "off", (v) => save({ manual: v === "on" }))) : null,
     h("div", { class: "orow" }, h("div", {}, h("b", { text: "격리 실행" }),
-      h("span", { text: (S.sandbox || {}).ready ? "에이전트가 실행하는 명령을 운영체제 샌드박스 안에서 — 대상 폴더·임시 폴더·도구 캐시 밖에는 쓰지 못합니다"
+      h("span", { text: codex ? "끄면 이 작업에서 Codex 자체의 파일·인터넷 접근 제한을 해제합니다" : sandboxReady ? "에이전트가 실행하는 명령을 운영체제 샌드박스 안에서 — 대상 폴더·임시 폴더·도구 캐시 밖에는 쓰지 못합니다"
         : "이 PC 에 아직 구성되지 않았습니다 — '구성'을 누르면 설치합니다" })),
-      (S.sandbox || {}).ready ? toggle(sandboxOn(d), (v) => save({ sandbox: v }))
+      sandboxReady ? toggle(sandboxEnabled, (v) => save(codex && !run ? { codex_sandbox: v } : { sandbox: v }))
         : h("button", { class: "btn sm", onclick: () => call("installSandbox").then((r) => r.ok && toast("터미널에서 설치가 끝나면 창으로 돌아오세요", 6000)) }, "구성")),
     roundRows(() => optionsPop(anchor, focusPerm, run)),
     run ? null : h("div", { class: "orow" }, h("div", {}, h("b", { text: "요금" }), h("span", { text: (d.auth || "subscription") === "subscription"
@@ -870,7 +876,7 @@ async function create() {
   const payload = { mode: S.mode, request: d.request, target_root: d.target_root, context_dir: d.context_dir, source: d.source,
     feature: d.feature, agent: d.agent, model: d.model, effort: d.effort, confirm_at: d.confirm_at, manual: !!d.manual && MANUAL_MODES.includes(S.mode), depth: d.depth || "standard", attachments: d.attachments || [], max_rounds: d.max_rounds, auth: d.auth,
     plan_approval: d.plan_approval === true || d.plan_approval === "true", policy: d.policy || S.policy, new_branch: d.new_branch !== false,
-    sandbox: d.sandbox == null ? null : d.sandbox !== false,  // 정하지 않았으면 이 PC 의 기본값 (Windows 는 끔)
+    sandbox: (d.agent === "codex" ? d.codex_sandbox : d.sandbox) ?? null,
     name: d.name || autoName(d.request || d.feature), auto_name: !d.name };  // 같은 요청으로 새 작업이면 원래 이름
   S.preparing = true; renderHome();
   const r = await call("createRun", JSON.stringify(payload));
@@ -1538,7 +1544,7 @@ function hostOf(u) {  // 출처 주소의 사이트 이름만 (www. 뺌)
 function startCard(R, plan, asking) {
   const sec = (title, note, ...kids) => h("div", { class: "ssec" }, h("div", { class: "sh" }, h("b", { text: title }), note ? h("span", { text: note }) : null), ...kids);
   // '추천대로 진행' — 이미 다 만든 뒤라 '시작 전'이 아니다
-  const atEnd = S.detail && S.detail.run && S.detail.run.confirm_at === "end";
+  const atEnd = S.detail && S.detail.confirm_at === "end";
   return h("div", { class: "card start" },
     h("div", { class: "ch" }, ico("list", "chi"), h("h3", { text: atEnd ? "완성 후 확인" : "시작 전 확인" }), h("span", { class: "tag", text: "확인 필요" })),
     plan.summary ? h("p", { class: "slead" }, ...inlineMd(plan.summary)) : null,
@@ -1575,13 +1581,13 @@ function startFooter(atEnd) {
     placeholder: "고칠 점이 있으면 적으세요 (Enter 반영, Shift+Enter 줄바꿈) — 예) 맥에서도 되게, PPT 는 목록에서 빼기" });
   const go = h("button", { class: "btn primary" }, atEnd ? "승인" : "승인하고 시작", h("span", { class: "k", text: MOD + " Enter" }));
   const again = h("button", { class: "btn quiet", hidden: true }, "반영해서 다시 보기");
-  const sync = () => { const t = box.value.trim(); go.firstChild.textContent = t ? "반영해서 바로 시작" : (atEnd ? "승인" : "승인하고 시작"); again.hidden = !t; };
+  const sync = () => { const t = box.value.trim(); go.firstChild.textContent = t ? (atEnd ? "반영해서 다시 검증" : "반영해서 바로 시작") : (atEnd ? "승인" : "승인하고 시작"); again.hidden = !t; };
   box.addEventListener("input", sync);
   box.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !modKey(e)) { e.preventDefault(); go.click(); } });  // Enter = 기본 단추, Shift+Enter 줄바꿈
   go.onclick = () => box.value.trim() ? sendAndApprove(box.value.trim()) : approveShown("both");
   again.onclick = () => { const t = box.value.trim(); if (!t) return; call("sendMessage", S.current, t, "[]").then(() => { box.value = ""; toast("고칠 점을 보냈습니다 — 바뀐 곳만 고쳐 다시 보여 줍니다"); refresh(); }); };
   return h("div", { class: "startfix" }, box, h("div", { class: "cf" },
-    h("span", { class: "hint", text: "바로 시작 — 지금 내용을 승인하고 고칠 점은 만들며 반영 (다시 묻지 않음)" }), again, go));
+    h("span", { class: "hint", text: atEnd ? "검증한 결과를 승인하거나 고칠 점을 보내세요" : "바로 시작 — 지금 내용을 승인하고 고칠 점은 만들며 반영 (다시 묻지 않음)" }), again, go));
 }
 async function sendAndApprove(text) {
   const D = S.detail, picks = S.picks && S.picks.sig === D.plan_sig ? S.picks.v : {};
@@ -1972,20 +1978,39 @@ function handoffCard(o) {
 // ---------------------------------------------------------------- 기획서 보기 (마크다운을 안전하게 — HTML 은 글자로)
 function inlineMd(text) {
   // **굵게** · `코드` · [글자](주소) — 기획 문서끼리의 링크(.md)는 그 문서 탭으로, 웹 주소는 기본 브라우저로 (HTML 은 글자로만)
-  const out = []; const re = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)\s]+\))/g; let last = 0, m;
+  const out = []; const re = /(\*\*[^*]+\*\*|`[^`]+`|\[([^\]\n]+)\]\((?:<([^<>\n]+)>|([^)\s]+))\))/g; let last = 0, m;
   while ((m = re.exec(text))) {
     if (m.index > last) out.push(document.createTextNode(text.slice(last, m.index)));
     const t = m[0];
     if (t.startsWith("**")) out.push(h("b", { text: t.slice(2, -2) }));
     else if (t.startsWith("`")) out.push(h("code", { text: t.slice(1, -1) }));
     else {
-      const [, label, href] = t.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/);
-      const doc = decodeURIComponent(href.split("#")[0]).split(/[\\/]/).pop();
+      const label = m[2], href = m[3] ?? m[4];
+      const rawPath = href.split("#")[0];
+      let path = rawPath;
+      try { path = decodeURIComponent(rawPath); } catch { /* % 가 파일 이름의 일부일 수 있다 */ }
+      path = path.replace(/^file:\/\/\/(?=[a-z]:)/i, "").replace(/^file:\/\/(?=\/)/i, "").replace(/\\/g, "/");
+      const doc = path.split("/").pop();
+      const root = (S.detail?.run?.target_root || "").replace(/\\/g, "/").replace(/\/$/, "");
+      const windows = /^[a-z]:/i.test(root);
+      const prefix = (value) => windows ? value.toLowerCase() : value;
+      const inside = root && prefix(path).startsWith(prefix(root + "/"));
       if (/^https?:\/\//.test(href)) out.push(h("a", { href, text: label }));
-      else if (/\.md$/i.test(doc)) out.push(h("a", { href: "#", class: "doclink", "data-doc": doc, text: label, onclick: (e) => { e.preventDefault(); e.stopPropagation();
+      else if (/\.md$/i.test(doc) && S.detail?.run?.mode === "plan") out.push(h("a", { href: "#", class: "doclink", "data-doc": doc, text: label, onclick: (e) => { e.preventDefault(); e.stopPropagation();
         const rb = document.querySelector(".reader .doctabs"); const tabs = [...document.querySelectorAll(rb ? ".reader .doctabs button" : ".doctabs button")];
         const b = tabs.find((x) => x.dataset.name === doc); if (b) b.click(); } }));
-      else out.push(h("span", { class: "doclink", text: label }));
+      else if (inside || (S.current && !/^(?:[a-z][\w+.-]*:|\/)/i.test(path) && !path.split("/").includes(".."))) {
+        const rel = inside ? path.slice(root.length + 1) : path.replace(/^\.\//, "");
+        const id = S.current;
+        out.push(h("a", { href: "#", class: "doclink", text: label, onclick: async (e) => {
+          e.preventDefault(); e.stopPropagation();
+          const r = await call("changes", id);
+          if (S.current !== id) return;
+          const file = r.ok && r.data.files.find((f) => prefix(f.path) === prefix(rel));
+          if (!file) { toast("변경 목록에 없는 파일입니다"); return; }
+          S.changes = r.data; S.file = file.path; S.tab = "changes"; renderRight();
+        } }));
+      } else out.push(h("span", { class: "doclink", text: label }));
     }
     last = m.index + t.length;
   }
@@ -2053,7 +2078,7 @@ async function briefPane(p) {
   if (!done) {  // 다 만들기 전에는 내용 대신 문서별 진행만 — 쓰는 중인 문서가 보였다 바뀌면 헷갈린다
     // 체크 표시는 점검을 마친 뒤에만 — 쓰는 중인 초안, 같은 폴더의 앞 작업이 남긴 문서는 '끝남'이 아니다
     // 문서마다 상태는 툴킷이 하나로 정한다(plan_docs) — 단계 표시줄과 같은 판단
-    const say = { none: "아직", writing: "쓰는 중", written: "초안 작성함 — 점검 전", old: "앞 작업의 문서 — 이번 기획으로 다시 씁니다", checked: "점검 마침" };
+    const say = { none: "아직", writing: "쓰는 중", written: "초안 작성함 — 점검 전", old: "앞 작업의 문서 — 이번 기획으로 다시 씁니다", checked: "점검 마침", skipped: "해당 없음" };
     p.append(h("div", { class: "briefwait" }, h("b", { text: "기획 패키지를 만드는 중입니다 — 다 쓰고 점검까지 마치면 여기에 보입니다" }),
       ...(S.detail.plan_docs || []).map((x) => h("div", { class: "gate2 " + (x.state === "none" ? "none" : x.state) },
         x.state === "writing" ? ico("clock", "gw") : x.state === "written" ? ico("doc", "gw") : h("i"),
@@ -2389,16 +2414,16 @@ async function briefReader(B, name) {
 function buildFromPlan(path, B) {
   const d = S.draft;
   // 기획 패키지 전체를 넘긴다 — 정책서는 규칙, 화면 설계는 화면, 테스트 시나리오는 합격 기준이 된다
-  const folder = B ? B.folder : "";
-  const pack = B ? [...B.docs.filter((x) => !x.attachment).map((x) => folder + "/" + x.name), ...(B.wireframes || [])] : [path];
-  S.mode = "request"; d.attachments = pack;
+  S.mode = "request"; d.attachments = B ? B.build_files : [path];
   // 기획한 폴더(기존 저장소·작업 공간)에 그대로 만든다 — 기획만 하려고 자동으로 만든 폴더였으면 비워 두고 고르게
   const planRoot = S.detail && S.detail.run && S.detail.run.target_root;
   if (planRoot && !/[\\/]beom-workbench[\\/]기획[\\/]/.test(planRoot)) {
     d.target_root = planRoot;
     Promise.all([gitOf(planRoot), needsOf(planRoot)]).then(([g, n]) => { d.git = g; d.needs = n; if (!S.current) renderHome(); });
   }
-  d.request = "첨부한 기획 패키지대로 만든다. 기획서의 요구사항(R), 정책서의 규칙·계산식, 화면 설계와 와이어프레임의 화면 구성을 따르고, "
+  const hasScreens = !B || (B.check?.screens || []).length > 0;
+  const basis = hasScreens ? "기획서의 요구사항(R), 정책서의 규칙·계산식, 화면 설계와 와이어프레임의 화면 구성" : "기획서의 요구사항(R)과 정책서의 규칙·계산식";
+  d.request = `첨부한 기획 패키지대로 만든다. ${basis}을 따르고, `
     + "테스트 시나리오(T)를 합격 케이스로 옮긴다. 문서끼리 다르면 묻는다.";
   goHome(); toast(B ? "기획 패키지를 첨부했습니다 — 만들 폴더를 고르고 시작하세요" : "기획서를 첨부했습니다 — 만들 폴더를 고르고 시작하세요");
 }
@@ -2443,12 +2468,13 @@ function progressPane(p) {
   const D = S.detail;
   const reqs = D.requirements || [];
   const impl = reqs.filter((r) => r.status === "ported").length;
-  const gates = D.gates || [];
+  const total = D.run.mode === "request" ? reqs.length : D.items?.total || 0;
+  const mapped = D.run.mode === "request" ? impl : D.items?.done || 0;
+  const gates = total || D.gates_at || D.accepted_done ? D.gates || [] : [];
   const gok = gates.filter((g) => g.ok).length;
   const ck = D.checks || {};
   p.append(h("div", { class: "sec" }, h("h4", { text: "현황" }), h("div", { class: "stats" },
-    stat(D.run.mode === "request" ? `${impl}/${reqs.length}` : D.items ? `${D.items.done}/${D.items.total}` : "—", D.run.mode === "request" ? "구현된 요구사항" : "처리한 항목",
-      D.run.mode === "request" ? (reqs.length ? impl / reqs.length : 0) : D.items && D.items.total ? D.items.done / D.items.total : 0),
+    stat(total ? `${mapped}/${total}` : "—", D.run.mode === "request" ? "구현된 요구사항" : "처리한 항목", total ? mapped / total : null),
     stat(ck.cases ? `${ck.passed}/${ck.cases}` : "—", "케이스 통과", ck.cases ? ck.passed / ck.cases : 0),
     stat(gates.length ? `${gok}/${gates.length}` : "—", "완료 조건", gates.length ? gok / gates.length : 0),
     stat(D.run.tokens ? fmtTokens(D.run.tokens) : "—", `토큰 · ${D.run.round || 0}라운드`))));
@@ -2633,7 +2659,8 @@ new QWebChannel(qt.webChannelTransport, async (ch) => {
     const r = JSON.parse(raw); S.preparing = false;
     if (r.error) { S.createError = r.error; renderHome(); return; }
     S.createError = null;
-    S.draft.request = ""; S.draft.attachments = []; delete S.draft.name; delete S.draft.new_branch; openRun(r.run_id).then(() => r.start && startRun());
+    S.draft.request = ""; S.draft.attachments = []; S.draft.source = ""; S.draft.feature = "";
+    delete S.draft.name; delete S.draft.new_branch; openRun(r.run_id).then(() => r.start && startRun());
   });
   const b = await call("bootstrap");
   if (b.ok) applyLang(b.data.i18n);
