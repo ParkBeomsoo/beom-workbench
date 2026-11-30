@@ -512,10 +512,17 @@ const EXAMPLES = [
 function shortcutBanner() {
   const sc = S.shortcut;
   if (!sc || !sc.supported || sc.dismissed || (sc.installed && sc.installed.start)) return null;
-  const add = async (where) => { const r = await call("installShortcut", where); if (r.ok) { toast("바로가기를 만들었습니다 — 시작 메뉴 검색에서 beom 으로 찾을 수 있어요"); S.shortcut = (await call("shortcutStatus")).data; renderHome(); } };
+  const done = IS_MAC ? "응용 프로그램에 추가했습니다 — Launchpad·Spotlight 에서 beom 으로 찾을 수 있어요"
+    : "바로가기를 만들었습니다 — 시작 메뉴 검색에서 beom 으로 찾을 수 있어요";
+  const add = async (where) => { const r = await call("installShortcut", where); if (r.ok) { toast(done); S.shortcut = (await call("shortcutStatus")).data; renderHome(); } };
+  const close = h("button", { class: "btn quiet sm", onclick: async () => { await call("dismissShortcut"); S.shortcut.dismissed = true; renderHome(); } }, "닫기");
+  if (IS_MAC)  // macOS 는 바로가기가 아니라 ~/Applications 의 앱 하나 — 시작 메뉴·바탕화면이 없다
+    return h("div", { class: "banner" }, ico("book"),
+      h("div", {}, h("b", { text: "Launchpad·Spotlight 에서 바로 열 수 있게 할까요?" }), h("span", { text: "응용 프로그램 폴더(~/Applications)에 앱을 추가합니다. Dock 에 끌어 두면 한 번에 열 수 있고, 언제든 지울 수 있습니다." })),
+      close, h("button", { class: "btn primary sm", onclick: () => add("start") }, "응용 프로그램에 추가"));
   return h("div", { class: "banner" }, ico("book"),
     h("div", {}, h("b", { text: "검색이나 바탕화면에서 바로 열 수 있게 할까요?" }), h("span", { text: "시작 메뉴와 바탕화면에 바로가기를 만듭니다. 언제든 지울 수 있습니다." })),
-    h("button", { class: "btn quiet sm", onclick: async () => { await call("dismissShortcut"); S.shortcut.dismissed = true; renderHome(); } }, "닫기"),
+    close,
     h("button", { class: "btn sm", onclick: () => add("start") }, "시작 메뉴만"),
     h("button", { class: "btn primary sm", onclick: () => add("start,desktop") }, "둘 다 만들기"));
 }

@@ -29,7 +29,20 @@ from beom_workbench.core import container, doctor, integration
 
 
 def _pip(*pkgs: str) -> list[str]:
-    return [sys.executable, "-m", "pip", "install", "-q", *pkgs]
+    """이 환경(툴킷이 도는 파이썬)에 패키지를 넣는 명령.
+
+    pipx 1.19+ 는 uv 가 있으면 uv 로 가상환경을 만들어 그 안에 pip 이 없다 — `python -m pip` 가 'No module named pip'
+    으로 실패했다(macOS·Windows 모두, uv 가 깔린 PC). pip 이 없으면 uv 로 같은 파이썬에 넣고, uv 도 없으면
+    ensurepip 로 pip 을 먼저 들인 뒤 설치한다."""
+    import importlib.util
+    if importlib.util.find_spec("pip") is not None:
+        return [sys.executable, "-m", "pip", "install", "-q", *pkgs]
+    uv = shutil.which("uv")
+    if uv:
+        return [uv, "pip", "install", "-q", "--python", sys.executable, *pkgs]
+    boot = ("import ensurepip, subprocess, sys; ensurepip.bootstrap(upgrade=True); "
+            "sys.exit(subprocess.call([sys.executable, '-m', 'pip', 'install', '-q', *sys.argv[1:]]))")
+    return [sys.executable, "-c", boot, *pkgs]
 
 
 def components(settings: Settings, languages: list[str] | None, scope: str = "user",

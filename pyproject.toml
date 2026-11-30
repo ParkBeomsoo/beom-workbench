@@ -23,6 +23,9 @@ dependencies = [
     "PyMySQL>=1.1",
     # 프로세스 사실 — 에이전트가 띄운 것·긴 작업·종료 보호·사용량 상한 (없으면 이 보호가 조용히 꺼진다)
     "psutil>=5.9",
+    # 진입점 규칙팩 엔진 (필수) — 처음 설치부터 함께 깐다. 나중에 pip 로 넣던 방식은 pip 없는 가상환경
+    # (pipx 1.19+ 가 uv 를 백엔드로 쓸 때)에서 실패했다. 휠에 Windows·macOS·Linux 실행 파일이 들어 있다
+    "ast-grep-cli>=0.30",
 ]
 
 [project.optional-dependencies]

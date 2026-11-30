@@ -20,7 +20,8 @@ class _Approval(BaseModel):
 @enveloped("port.slice")
 def wb_port_slice(project_id: str, targets: list[str], within: list[str] | None = None, depth: int = 10) -> dict:
     """옮길 범위: 진입점("POST /api/v1/orders") 또는 심볼에서 앞으로 닫힘 — 호출·인터페이스 디스패치·등록(+import 배선)·
-    모듈 상태·설정 키·외부 import/호출(대상 언어에서 대체할 것)·명세 역할 테스트·파일별 라이선스·열린 미확인."""
+    모듈 상태·설정 키·외부 import/호출(대상 언어에서 대체할 것)·명세 역할 테스트·파일별 라이선스·열린 미확인.
+    대상 형식: 진입점("POST /api/v1/orders") / 심볼 id(s_…) / "경로:줄" / 파일 경로 / "경로:이름"(그 파일의 함수·클래스, Class.method 도) / 이름 또는 정규 이름 꼬리("pricing.calc_total")."""
     conn, proj = project.load(settings, project_id)
     return port.slice_(conn, proj, targets, depth=depth, within=within)
 
@@ -65,7 +66,8 @@ def _link_run(project_id: str, port_id: str | None) -> None:
 @enveloped("port.create")
 def wb_port_create(project_id: str, name: str, targets: list[str], target_language: str, target_root: str,
                     author: str = "agent", within: list[str] | None = None, depth: int = 10) -> dict:
-    """포팅 원장 생성 — 슬라이스 항목(심볼·상태·배선)마다 pending. target_root 는 내 저장소 경로."""
+    """포팅 원장 생성 — 슬라이스 항목(심볼·상태·배선)마다 pending. target_root 는 내 저장소 경로.
+    targets 는 wb_port_slice 와 같은 형식 — 진입점("POST /api/v1/orders") / 심볼 id(s_…) / "경로:줄" / 파일 경로 / "경로:이름"(그 파일의 함수·클래스, Class.method 도) / 이름 또는 정규 이름 꼬리("pricing.calc_total")."""
     conn, proj = project.load(settings, project_id)
     out = port.create(conn, proj, name=name, targets=targets, target_language=target_language,
                       target_root=target_root, author=author, within=within, depth=depth)

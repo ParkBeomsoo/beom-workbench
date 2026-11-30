@@ -16,7 +16,7 @@ INSTALL_HINTS = {
     "git": ("xcode-select --install (macOS — 명령줄 도구에 git 이 들어 있다)" if __import__("sys").platform == "darwin"
             else "https://git-scm.com/downloads"),
     "codebase-memory-mcp": "https://github.com/DeusData/codebase-memory-mcp/releases 에서 OS 별 압축 파일(zip·tar.gz) → <home>/bin 에 배치 (checksums.txt 로 검증)",
-    "ast-grep": "npm i -g @ast-grep/cli  또는  cargo install ast-grep --locked",
+    "ast-grep": "beom-workbench setup --apply ast-grep  (툴킷과 함께 설치되는 ast-grep-cli — 다시 넣기)",
     "lsp:rust": "rustup component add rust-analyzer",
     "lsp:typescript": "Node.js 설치 (typescript-language-server 는 multilspy 가 자동 설치)",
     "lsp:javascript": "Node.js 설치",

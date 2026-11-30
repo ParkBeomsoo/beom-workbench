@@ -2131,6 +2131,20 @@ def create(settings: Settings, *, mode: str, target_root: str, request: str = ""
     return run
 
 
+def prepare_source(settings: Settings, source: str, name: str | None = None) -> str:
+    """레퍼런스 실행 전에 원본을 열고 분석(인벤토리)까지 한다 — 앱·명령줄 공통. 프로젝트 id 를 돌려준다.
+
+    실행(create)보다 먼저 부른다: 실패하면 실행도 작업 브랜치도 만들지 않는다 (대상 저장소를 새 브랜치·stash 에 남기지 않게).
+    분석이 없으면 에이전트가 원본 심볼을 하나도 찾지 못해(슬라이스 시작점 없음) 원본과의 비교 검증 없이 인계했다 —
+    명령줄 run 이 이 단계를 건너뛰던 것."""
+    from beom_workbench.core import inventory
+    opened = project.open_repo(settings, source, None, name or None)
+    conn, proj = project.load(settings, opened["project"]["id"])
+    if not proj.get("inventory_at"):
+        inventory.build(conn, settings, proj, False)
+    return proj["id"]
+
+
 def recount_cost(settings: Settings, run_id: str) -> float | None:
     """예전 실행기가 누적값을 다시 더해 부풀린 비용을 기록(events)으로 다시 센다 — 세션마다 마지막 누적값의 합. 한 번만."""
     run = inbox.load_run(settings, run_id)

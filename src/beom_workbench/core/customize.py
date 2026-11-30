@@ -43,8 +43,12 @@ def local_name(project_id: str, qualified: str) -> str:
     return qualified.split(".", 1)[1] if "." in qualified else qualified
 
 
+_PATH_NAME = re.compile(r"(.+?)(?:::|:|#)([A-Za-z_$][\w$.]*)")  # 경로:이름 · 경로::이름 · 경로#이름 (Class.method 도)
+
+
 def resolve_targets(conn, targets: list[str]) -> tuple[list[dict], list[str]]:
-    """대상 → 심볼. 형식: 심볼 id(s_…) / 경로:줄 / 파일 경로 / 이름 또는 정규 이름 꼬리 (pricing.calc_total)."""
+    """대상 → 심볼. 형식: 심볼 id(s_…) / 경로:줄 / 파일 경로 / 경로:이름(경로::이름 · 경로#이름 — 그 파일 안의 심볼) /
+    이름 또는 정규 이름 꼬리 (pricing.calc_total)."""
     found: dict[str, dict] = {}
     notes: list[str] = []
     for t in targets:
@@ -58,6 +62,13 @@ def resolve_targets(conn, targets: list[str]) -> tuple[list[dict], list[str]]:
                                 "ORDER BY (end_line - start_line) LIMIT 1", (path, int(line), int(line))).fetchall()
         elif conn.execute("SELECT 1 FROM file WHERE path = ?", (t,)).fetchone():
             rows = conn.execute("SELECT * FROM symbol WHERE path = ?", (t,)).fetchall()
+        elif (m := _PATH_NAME.fullmatch(t)) and conn.execute("SELECT 1 FROM file WHERE path = ?", (m.group(1),)).fetchone():
+            # 'slug.py:slugify' — 에이전트가 흔히 쓰는 '파일:함수'. 그 파일 안에서 이름(또는 정규 이름 꼬리)으로 찾는다
+            path, name = m.group(1), m.group(2)
+            rows = conn.execute("SELECT * FROM symbol WHERE path = ? AND (name = ? OR qualified_name = ? OR qualified_name LIKE ?)",
+                                (path, name, name, f"%.{name}")).fetchall()
+            if len(rows) > 1:
+                notes.append(f"'{t}' 가 심볼 {len(rows)}개에 해당 — 모두 포함 (좁히려면 심볼 id 나 경로:줄 사용)")
         else:
             rows = conn.execute("SELECT * FROM symbol WHERE qualified_name = ? OR qualified_name LIKE ? OR name = ?",
                                 (t, f"%.{t}", t)).fetchall()

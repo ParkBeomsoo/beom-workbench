@@ -412,6 +412,11 @@ def main(argv: list[str] | None = None) -> int:
             storage.maintenance(w.settings)
         except Exception:  # noqa: BLE001
             pass
+        try:  # macOS — 예전에 만든 앱 꾸러미가 Rosetta 없는 Apple Silicon 에서 안 열리던 것을 고친다
+            from beom_workbench.core import shortcut
+            shortcut.repair_mac()
+        except Exception:  # noqa: BLE001
+            pass
     import threading
     threading.Thread(target=tidy, daemon=True).start()
     return app.exec()

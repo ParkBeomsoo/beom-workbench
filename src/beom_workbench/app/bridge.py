@@ -374,11 +374,8 @@ class Api(QObject):
                     inventory.build(conn, self.settings, proj, False)
                 context = proj["id"]
             if v["mode"] == "reference":
-                # 원본 분석을 먼저 — 실패하면 실행도 작업 브랜치도 만들지 않는다 (대상 저장소를 새 브랜치·stash 에 남기지 않게)
-                opened = project.open_repo(self.settings, v["source"], None, v.get("name") or None)
-                conn, proj = project.load(self.settings, opened["project"]["id"])
-                if not proj.get("inventory_at"):
-                    inventory.build(conn, self.settings, proj, False)
+                # 원본 분석을 먼저 — 실패하면 실행도 작업 브랜치도 만들지 않는다 (명령줄 run 과 같은 함수)
+                runner.prepare_source(self.settings, v["source"], v.get("name"))
             run = runner.create(self.settings, mode=v["mode"], target_root=v["target_root"], request=v.get("request", ""),
                                 name=v.get("name") or None, source=v.get("source"), feature=v.get("feature"),
                                 source_run=v.get("source_run"), context_project=context, max_rounds=int(v.get("max_rounds") or 0),
