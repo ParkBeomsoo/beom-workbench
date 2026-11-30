@@ -151,12 +151,12 @@ def command(root: Path, kind: str, task: str, paths: list[str], name: str) -> st
                 "build": "go build ./...", "lint": "go vet ./..."}.get(task)
     if kind == "maven":
         wrap = (root / "mvnw.cmd").is_file() if os.name == "nt" else (root / "mvnw").is_file()
-        m = ("mvnw.cmd" if os.name == "nt" else "./mvnw") if wrap else "mvn"
+        m = ("mvnw.cmd" if os.name == "nt" else "sh ./mvnw") if wrap else "mvn"  # Windows 에서 올린 저장소는 실행 권한이 없기 쉽다
         one = f' -Dtest="{name}" -Dsurefire.failIfNoSpecifiedTests=false' if name else ""  # 여러 모듈이면 그 테스트가 없는 모듈도 있다
         return {"test": f"{m} -q test{one}", "build": f"{m} -q package -DskipTests", "typecheck": f"{m} -q compile"}.get(task)
     if kind == "gradle":
         wrap = (root / "gradlew.bat").is_file() if os.name == "nt" else (root / "gradlew").is_file()
-        g = ("gradlew.bat" if os.name == "nt" else "./gradlew") if wrap else "gradle"
+        g = ("gradlew.bat" if os.name == "nt" else "sh ./gradlew") if wrap else "gradle"
         return {"test": f"{g} test" + (f' --tests "{name}"' if name else ""), "build": f"{g} build -x test",
                 "typecheck": f"{g} compileJava"}.get(task)
     if kind == "dotnet":
@@ -533,12 +533,16 @@ def prepare_tools(settings, run: dict) -> None:
     from beom_workbench.core import layout
     root = Path(run["target_root"])
     plan = [(k, "test", command(Path(at), k, "test", [], "") or "", Path(at)) for k, at in layout.projects(root) if k in TOOL_OF]
+    from beom_workbench.core import prereqs
+    for tool in sorted(prereqs.program_tools(root)):  # 프로그램 코드가 띄우는 도구 — 라운드 전에 받아야 에이전트의 셸도 찾는다
+        exe = sorted(prereqs.EXECUTABLES.get(tool) or {tool})[0]
+        plan.append((f"_cmd_{tool}", "run", exe, root))
     if plan:
         ensure_tools(settings, run, plan)
 
 
 CMD_TOOL = {"go": "go", "cargo": "cargo", "mvn": "mvn", "gradle": "gradle", "dotnet": "dotnet", "node": "node", "npm": "node",
-            "npx": "node", "java": "java", "javac": "java"}
+            "npx": "node", "java": "java", "javac": "java", "ffmpeg": "ffmpeg", "ffprobe": "ffmpeg"}
 
 
 def ensure_command_tools(settings, run: dict | None, cmds: list[str | None]) -> list[str]:

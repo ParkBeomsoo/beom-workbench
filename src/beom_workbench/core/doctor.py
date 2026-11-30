@@ -13,9 +13,10 @@ from beom_workbench.core import container, runtime
 from beom_workbench.core.levels import LSP_LANGUAGES
 
 INSTALL_HINTS = {
-    "git": "https://git-scm.com/downloads",
+    "git": ("xcode-select --install (macOS — 명령줄 도구에 git 이 들어 있다)" if __import__("sys").platform == "darwin"
+            else "https://git-scm.com/downloads"),
     "codebase-memory-mcp": "https://github.com/DeusData/codebase-memory-mcp/releases 에서 OS 별 압축 파일(zip·tar.gz) → <home>/bin 에 배치 (checksums.txt 로 검증)",
-    "ast-grep": "npm i -g @ast-grep/cli  또는  cargo install ast-grep --locked",
+    "ast-grep": "beom-workbench setup --apply ast-grep  (툴킷과 함께 설치되는 ast-grep-cli — 다시 넣기)",
     "lsp:rust": "rustup component add rust-analyzer",
     "lsp:typescript": "Node.js 설치 (typescript-language-server 는 multilspy 가 자동 설치)",
     "lsp:javascript": "Node.js 설치",
@@ -29,7 +30,8 @@ INSTALL_HINTS = {
     "lsp:cpp": "clangd 설치 (LLVM)",
     "lsp:c": "clangd 설치 (LLVM)",
     "docker": "격리 실행에 필요 — setup --apply sandbox (WSL 에 Docker Engine, Apache-2.0) 또는 네이티브 docker",
-    "joern": "https://github.com/joernio/joern/releases 의 joern-cli-<os>.zip (sha512 검증) → <home>/engines/joern-cli, JDK 21+",
+    "joern": "setup --apply joern (앱의 도구 → 필수 도구 [설치]) — 이 PC 용 joern-cli-<os>-<cpu>.zip 을 sha512 로 확인해 <home>/engines/joern-cli 로, "
+             "JDK 21 이 없으면 툴킷 폴더에 함께 받는다",
 }
 
 
@@ -64,7 +66,7 @@ def run(settings: Settings, languages: list[str] | None = None) -> dict:
         "joern": Joern(settings.home).version(),
         "docker": _version(["docker", "--version"]),
     }
-    required = ["git", "codebase-memory-mcp", "ast-grep"]
+    required = ["git", "codebase-memory-mcp", "ast-grep", "joern"]  # 툴킷이 쓰는 분석 엔진은 모두 필수 (앱의 [설치] 와 같게)
     langs = sorted(set(languages) if languages else LSP_LANGUAGES)
     lsp = {}
     for lang in langs:
@@ -88,6 +90,6 @@ def run(settings: Settings, languages: list[str] | None = None) -> dict:
                     "note": "L3: 커버리지 리포트 적재(runtime-ingest)는 항상 가능. 직접 실행(runtime-run)은 Docker 데몬이 있으면 "
                             "네트워크 차단 컨테이너, 없으면 trusted 저장소만 로컬 임시 사본에서"},
         "license": "내장 스캐너(SPDX 헤더·라이선스 문구·매니페스트). 의존성 라이선스·정밀 텍스트 비교가 필요하면 ScanCode 를 별도 설치",
-        "notes": {"joern": "L2 데이터 흐름. JDK 21+ 필요(BEOM_WORKBENCH_JAVA_HOME 또는 ~/.jdks 자동 탐색). "
+        "notes": {"joern": "L2 데이터 흐름. JDK 21+ (BEOM_WORKBENCH_JAVA_HOME · ~/.jdks · 툴킷이 받은 JDK 순으로 찾음). "
                            "저장소마다 처음 CPG 생성이 오래 걸림(1만 줄 Java 약 15분) — dataflow --build-only 로 미리 생성"},
     }

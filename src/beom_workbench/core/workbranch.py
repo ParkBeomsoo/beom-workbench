@@ -24,6 +24,7 @@ import tempfile
 from pathlib import Path
 
 from beom_workbench.common.response import ToolError
+from beom_workbench.core.checkpoints import MANUAL_GLOBS
 
 _NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
 # 툴킷 작업 폴더(.beom — 합격 케이스·기획 문서·임시 파일)는 커밋하지 않는다. 사용자 저장소에는 프로그램 자체만 담는다
@@ -33,7 +34,7 @@ EXCLUDE = [":(exclude,glob)**/.beom/**"]
 # 바이너리 캐시가 들어간다 (시험에서 .coverage 가 커밋된 것을 확인함). build/·dist/·coverage/ 는 실제 파일을 두는 프로젝트가 있어 넣지 않는다.
 COMMIT_EXCLUDE = EXCLUDE + [f":(exclude,glob){g}" for g in (
     "**/.coverage", "**/.coverage.*", "**/htmlcov/**", "**/__pycache__/**", "**/*.pyc", "**/.pytest_cache/**",
-    "**/.mypy_cache/**", "**/.ruff_cache/**", "**/node_modules/**", "**/.nyc_output/**")]
+    "**/.mypy_cache/**", "**/.ruff_cache/**", "**/node_modules/**", "**/.nyc_output/**", *(f"**/{g}" for g in MANUAL_GLOBS))]
 BASES = ("main", "master")  # feature 는 언제나 여기서 — develop 은 실험 공간이라 기준으로 쓰지 않는다
 DEVELOP = ("develop", "dev", "development")
 _SKIP = {"node_modules", ".git", ".beom", "dist", "build", "target", ".venv", "venv", "__pycache__", ".next"}
@@ -227,7 +228,8 @@ def _ignore_tmp(top: Path) -> None:
         text = f.read_text(encoding="utf-8", errors="replace") if f.is_file() else ""
         # 툴킷이 설치하는 의존성 폴더도 — 저장소에 .gitignore 가 없으면 작업 브랜치 커밋에 node_modules(수십 MB)가 들어갈 뻔했다
         # (이미 추적하는 파일에는 영향이 없다 — 제외 목록은 새 파일에만)
-        want = [x for x in (".beom/", "node_modules/", ".venv/") if x not in text.splitlines()]
+        # 프로그램 설명서도 — 작업 폴더 맨 위에 두지만 커밋하는 프로그램 파일이 아니다
+        want = [x for x in (".beom/", "node_modules/", ".venv/", *MANUAL_GLOBS) if x not in text.splitlines()]
         if want:
             f.parent.mkdir(parents=True, exist_ok=True)
             with f.open("a", encoding="utf-8") as fh:

@@ -20,7 +20,8 @@ class _Approval(BaseModel):
 @enveloped("port.slice")
 def wb_port_slice(project_id: str, targets: list[str], within: list[str] | None = None, depth: int = 10) -> dict:
     """옮길 범위: 진입점("POST /api/v1/orders") 또는 심볼에서 앞으로 닫힘 — 호출·인터페이스 디스패치·등록(+import 배선)·
-    모듈 상태·설정 키·외부 import/호출(대상 언어에서 대체할 것)·명세 역할 테스트·파일별 라이선스·열린 미확인."""
+    모듈 상태·설정 키·외부 import/호출(대상 언어에서 대체할 것)·명세 역할 테스트·파일별 라이선스·열린 미확인.
+    대상 형식: 진입점("POST /api/v1/orders") / 심볼 id(s_…) / "경로:줄" / 파일 경로 / "경로:이름"(그 파일의 함수·클래스, Class.method 도) / 이름 또는 정규 이름 꼬리("pricing.calc_total")."""
     conn, proj = project.load(settings, project_id)
     return port.slice_(conn, proj, targets, depth=depth, within=within)
 
@@ -65,7 +66,8 @@ def _link_run(project_id: str, port_id: str | None) -> None:
 @enveloped("port.create")
 def wb_port_create(project_id: str, name: str, targets: list[str], target_language: str, target_root: str,
                     author: str = "agent", within: list[str] | None = None, depth: int = 10) -> dict:
-    """포팅 원장 생성 — 슬라이스 항목(심볼·상태·배선)마다 pending. target_root 는 내 저장소 경로."""
+    """포팅 원장 생성 — 슬라이스 항목(심볼·상태·배선)마다 pending. target_root 는 내 저장소 경로.
+    targets 는 wb_port_slice 와 같은 형식 — 진입점("POST /api/v1/orders") / 심볼 id(s_…) / "경로:줄" / 파일 경로 / "경로:이름"(그 파일의 함수·클래스, Class.method 도) / 이름 또는 정규 이름 꼬리("pricing.calc_total")."""
     conn, proj = project.load(settings, project_id)
     out = port.create(conn, proj, name=name, targets=targets, target_language=target_language,
                       target_root=target_root, author=author, within=within, depth=depth)
@@ -121,6 +123,9 @@ def wb_make_requirements(project_id: str, port_id: str, requirements: list[dict]
     이름 그대로 — 요구사항은 그 결정에서 지금 고른 안의 것) · "existing"(+ file: 지금 그 동작이 있는 파일) · "needed"(+ for: ["R1"] 이 동작으로 이루는 요구사항).
     사용자가 앱에서 직접 쓴 요구사항은 같은 번호·같은 글로 출처 칸 없이 다시 싣는다 (needed 의 for 로 가리킬 수 있다).
     화면이 있는 작업이면 화면에서 확인할 수 없는 요구사항(저장 방식·API 응답 등)에 screen: false — 나머지는 화면 케이스로 확인한다.
+    요청이 실행해서 얻으라고 한 결과(측정·비교·시험·백테스트의 숫자, 여럿 중 고른 것, 만든 영상·소리 같은 산출물)는 그 요구사항에
+    outcome: {measure: "무엇을 어떤 규모로 돌려 무엇을 잴지"} — 기능을 만드는 것과 결과를 내는 것은 다르다. 인계(wb_handoff)에서 그 결과를
+    실제로 돌린 파일과 숫자로 낸다.
     툴킷은 출처가 사실인지(인용이 사용자의 말에 있나, 파일이 원래 있었나, 결정이 계획에 있나)만 확인한다."""
     from beom_workbench.core import make
 
@@ -186,6 +191,60 @@ def wb_port_status(project_id: str, port_id: str | None = None, detail: bool = F
     return port.status_(conn, port_id) if detail else port.agent_status(conn, port_id)
 
 
+def _retire_stale_handoff(port_id: str, what: str) -> str | None:
+    """인계 뒤에 원장의 근거가 새로 생겼다(기대값 저장·검증) — 그 인계는 지금 사실과 다를 수 있다 (실험: '검증을 못 했다'는 인계 뒤에 원본
+    비교를 해 4/4 통과했는데, 지난 인계가 그대로 사용자에게 보였다). 사실로만 본다: 인계가 있고 같은 원장이다. 인계를 기록으로 옮기고
+    지금 사실로 다시 쓰게 한다."""
+    rid = os.environ.get("BEOM_WORKBENCH_RUN")
+    if not rid:
+        return None
+    run = inbox.load_run(settings, rid)
+    if not run.get("handoff") or run.get("port_id") != port_id:
+        return None
+
+    def put(r: dict) -> None:
+        ho = r.pop("handoff", None)
+        if ho:
+            r.setdefault("handoff_history", []).append({**ho, "replaced_by": what})
+        for k in ("accepted", "accepted_at"):  # 치운 인계의 수락 표시도 (다른 곳에서 인계를 치울 때와 같게)
+            r.pop(k, None)
+    inbox.update_run(settings, rid, put)
+    return ("인계를 낸 뒤에 " + what + " — 지난 인계(요약·위험·확인한 것)는 이 결과 전의 것이라 치웠다. 지금 사실로 wb_handoff 를 다시 낸다 "
+            "(못 했다고 적은 확인을 했으면 위험에서 빼고, 결과를 적는다)")
+
+
+TRUST_NEEDED = "trusted=True 가 필요함"
+
+
+def _with_source_trust(call, trusted: bool, source_image: str | None):
+    """원본 코드를 이 PC 의 임시 사본에서 돌려야 하는데(Docker 격리 없이) trusted 를 주지 않았다 — 자동 실행 안이면 사용자에게 허락 카드로
+    묻고, 허락하면 그대로 이어 간다 (이 실행 동안 기억). 실험: '원본 실행 허락(trusted)이 없다'는 거절만 받은 에이전트가 그 허락은 자기가
+    대신할 수 없다며 채팅으로 '원본 실행 허용이라고 보내 달라'를 되풀이하다 '진전 없음'으로 멈췄다 — 묻는 것은 툴킷이 한다."""
+    rid = os.environ.get("BEOM_WORKBENCH_RUN")
+    if rid and not trusted and not source_image and inbox.load_run(settings, rid).get("source_trusted"):
+        trusted = True
+    try:
+        return call(trusted)
+    except ToolError as e:
+        if not rid or trusted or source_image or TRUST_NEEDED not in str(e.message):
+            raise
+    run = inbox.load_run(settings, rid)
+    decision = inbox.decide(run, "commands")
+    if decision == "ask":
+        ans = inbox.ask(settings, rid, "permission", {
+            "summary": "원본 코드를 이 PC 의 임시 사본에서 실행 — 원본에서 기대값(화면·응답)을 얻으려고. 원본 폴더는 바뀌지 않는다"
+                       + (f" (원본: {run.get('source')})" if run.get("source") else ""),
+            "tool": "mcp:source_run", "input": {"command": "원본 실행 (임시 사본)"}, "permission_kind": "commands"})
+        if not ans.get("allow"):
+            raise ToolError("denied", "사용자가 원본 실행을 거절함",
+                            recovery="원본을 돌리지 않는 케이스(기대값을 요청·문서에서 정한 것)로 바꾸거나, 하지 못한 확인을 인계 risks 에 적는다")
+    elif decision != "allow":
+        raise ToolError("denied", "규칙상 원본 실행이 허용되지 않음", recovery="하지 못한 확인을 인계 risks 에 적는다")
+    inbox.log(settings, rid, "permission", tool="mcp:source_run", permission_kind="commands", decision="allow")
+    inbox.update_run(settings, rid, lambda r: r.update(source_trusted=True))
+    return call(True)
+
+
 @mcp.tool()
 @enveloped("port.capture")
 def wb_port_capture(project_id: str, port_id: str, cases_file: str, source_url: str | None = None,
@@ -199,9 +258,9 @@ def wb_port_capture(project_id: str, port_id: str, cases_file: str, source_url: 
     inbox.gate_commands(settings, {"source_cmd": source_cmd, "source_cli": source_cli, "coverage_cmd": coverage_cmd,
                                    **port.commands_in_cases(settings, project_id, port_id, cases_file)})
     conn, proj = project.load(settings, project_id)
-    out = port.capture(conn, proj, settings, port_id, cases_file, source_url=source_url, source_cmd=source_cmd,
-                       source_cli=source_cli, trusted=trusted, source_image=source_image, explore_n=explore_n,
-                       coverage_cmd=coverage_cmd, coverage_report=coverage_report)
+    out = _with_source_trust(lambda t: port.capture(conn, proj, settings, port_id, cases_file, source_url=source_url, source_cmd=source_cmd,
+                                                    source_cli=source_cli, trusted=t, source_image=source_image, explore_n=explore_n,
+                                                    coverage_cmd=coverage_cmd, coverage_report=coverage_report), trusted, source_image)
     # 인계 때에야 알리면 케이스를 다시 짜고 다시 저장·검증하는 데 한 라운드를 더 쓴다 (실험) — 저장하는 이때 미리 알린다
     if os.environ.get("BEOM_WORKBENCH_RUN") and isinstance(out, dict):
         try:
@@ -212,6 +271,10 @@ def wb_port_capture(project_id: str, port_id: str, cases_file: str, source_url: 
             lack = None
         if lack:
             out["warning"] = lack + " (인계 때 툴킷이 확인한다)"
+    if isinstance(out, dict) and out.get("ok", True):
+        stale = _retire_stale_handoff(port_id, "원본 기대값(골든)을 새로 저장했다")
+        if stale:
+            out["handoff_retired"] = stale
     return out
 
 
@@ -253,20 +316,28 @@ def wb_port_verify(project_id: str, port_id: str, target_url: str | None = None,
         root_ = Path(run["target_root"])
         tasks.ensure_tools(settings, run, [(k, "verify", tasks.command(root_, k, "test", [], "") or "", root_)
                                            for k in tasks.kinds(root_) if k in tasks.TOOL_OF])
-        lack = tasks.ensure_command_tools(settings, run, [target_cmd, target_cli, source_cmd, source_cli])
+        from beom_workbench.core import prereqs
+        # 프로그램 코드가 띄우는 도구도 (결과를 실제로 만들게) — 도구마다 대표 실행 이름 하나
+        uses = [sorted(prereqs.EXECUTABLES.get(t) or {t})[0] for t in sorted(prereqs.program_tools(root_))]
+        lack = tasks.ensure_command_tools(settings, run, [target_cmd, target_cli, source_cmd, source_cli, *uses])
         if lack:  # 명령을 돌릴 도구가 없다 — 돌려서 이상하게 실패시키지 않는다 (툴킷이 설치를 물었고 사용자가 설치하지 않았다)
             return {"ok": False, "error": f"{', '.join(lack)} 이(가) 이 PC 에 없어 검증 명령을 돌리지 않음 — 사용자가 설치하지 않기로 했다",
                     "recovery": "설치를 다시 묻지 말고 빌드 없이 할 수 있는 만큼 한 뒤 wb_handoff 의 risks 에 하지 못한 검증을 적는다"}
         deps.ensure(settings, run, root_)  # 그다음 의존성 (도구 버전에 맞게) — 바뀐 것이 없으면 바로 지나간다
-    res = port.verify(conn, proj, settings, port_id, target_url=target_url, target_cmd=target_cmd, target_cli=target_cli,
-                      cases_file=cases_file, source_url=source_url, source_cmd=source_cmd, source_cli=source_cli,
-                      trusted=trusted, source_image=source_image, concurrency=concurrency,
-                      target_coverage_cmd=target_coverage_cmd, target_coverage_report=target_coverage_report)
+    res = _with_source_trust(lambda t: port.verify(conn, proj, settings, port_id, target_url=target_url, target_cmd=target_cmd,
+                                                   target_cli=target_cli, cases_file=cases_file, source_url=source_url,
+                                                   source_cmd=source_cmd, source_cli=source_cli, trusted=t, source_image=source_image,
+                                                   concurrency=concurrency, target_coverage_cmd=target_coverage_cmd,
+                                                   target_coverage_report=target_coverage_report), trusted, source_image)
     if run is not None and run.get("port_id") == port_id and isinstance(res, dict):
         from beom_workbench.modules import run as run_tools
         left = run_tools.before_handoff(inbox.load_run(settings, run["id"]))
         if left:  # 인계 때 돌려보낼 것 — 인계 검사와 같은 함수로 미리 (놓치거나 건너뛴 것을 인계 때에야 알지 않게)
             res["before_handoff"] = left
+    if isinstance(res, dict) and res.get("ok", True):
+        stale = _retire_stale_handoff(port_id, "검증을 새로 돌렸다")
+        if stale:
+            res["handoff_retired"] = stale
     return res
 
 

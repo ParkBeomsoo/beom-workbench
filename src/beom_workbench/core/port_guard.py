@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from beom_workbench.core import ledger
+from beom_workbench.core.checkpoints import hidden
 
 SKIP_DIRS = {".git", "node_modules", "target", "__pycache__", ".venv", "venv", "dist", "build",
              ".pytest_cache", ".mypy_cache", ".next", ".gradle"}
@@ -71,7 +72,9 @@ def _generated(rel: str) -> bool:
 
 def _toolkit_path(rel: str) -> bool:
     # .gitignore 는 프로그램이 아니다 — 툴킷이 인계 때 .beom/ 을 더하면 '검증 뒤 코드가 바뀜'이 되어 다시 검증하느라 한 라운드를 더 썼다 (실험 135)
-    return rel.startswith(".beom/") or "/.beom/" in rel or rel == ".gitignore" or rel.endswith("/.gitignore")
+    # 프로그램 설명서·커버리지 출력도 그렇다 — 변경 탭·커밋이 빼는 툴킷 파일(hidden)과 같은 판단 (흐름 시험 174: 설명서를 쓰면 인계마다
+    # 다시 검증하는 라운드가 1~2번 더 돌았다)
+    return rel == ".gitignore" or rel.endswith("/.gitignore") or "/.beom/" in rel or hidden(rel)
 
 
 def _walk_files(root: Path) -> list[str]:
@@ -79,9 +82,10 @@ def _walk_files(root: Path) -> list[str]:
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and d != ".beom")
         for f in sorted(filenames):
-            if f == ".gitignore":
+            rel = Path(dirpath, f).relative_to(root).as_posix()
+            if _toolkit_path(rel):
                 continue
-            files.append(Path(dirpath, f).relative_to(root).as_posix())
+            files.append(rel)
             if len(files) >= MAX_FILES:
                 return files
     return files
@@ -130,10 +134,14 @@ def target_fingerprint(root: str | Path, fresh: bool = False, max_age: float = 0
     return value
 
 
+DOC_ONLY = (".md", ".mdx", ".rst", ".adoc", ".docx", ".xlsx", ".pptx", ".pdf", ".hwpx")  # 동작을 바꾸지 않는 문서 — README·명세·이름 사전
+
+
 def _fingerprint(root: Path) -> str:
     files = _git_files(root)
     if files is None:
         files = _walk_files(root)
+    files = [f for f in files if not f.lower().endswith(DOC_ONLY)]  # 검증 뒤에 README·사전을 맞춰도 검증이 낡지 않는다
     h = hashlib.sha256()
     for rel in files[:MAX_FILES]:
         p = root / rel
@@ -154,14 +162,14 @@ def _fingerprint(root: Path) -> str:
 
 # ---------------------------------------------------------------- 케이스 규칙
 
-RULES_V = 2  # 케이스 지문의 방식 — 2: 선택자·기다리는 시간을 뺀다. 1(표시 없음)로 남은 예전 기록과는 예전 방식으로 견준다
+RULES_V = 3  # 케이스 지문의 방식 — 3: 부르는 함수(call)도 뺀다 · 2: 선택자·기다리는 시간을 뺀다. 예전 기록과는 그 방식으로 견준다
 
 
-def case_rules(cases: list[dict], legacy: bool = False) -> dict[str, str]:
+def case_rules(cases: list[dict], legacy: bool = False, v: int = RULES_V) -> dict[str, str]:
     """케이스 이름 → 내용(입력·비교 규칙) 지문. 이름이 같은데 지문이 다르면 케이스가 바뀐 것.
     화면 요소를 찾는 방법(선택자·기다리는 시간)은 무엇을 확인하는지가 아니다 — 그것만 고쳐도 사용자 승인을 다시 기다렸다.
     legacy: 예전 방식(전부 넣음) — 예전 방식으로 남은 기록과 견줄 때."""
-    pick = (lambda c: c) if legacy else _shown
+    pick = (lambda c: c) if legacy else (lambda c: _shown(c, call=v < 3))
     return {c.get("name") or f"#{i}": _sha(pick({k: v for k, v in c.items() if k != "name"})) for i, c in enumerate(cases)}
 
 
@@ -169,6 +177,9 @@ def rules_of(detail: dict, other: dict) -> tuple[dict, dict]:
     """두 기록(detail·other)의 케이스 지문을 같은 방식으로 — 한쪽이 예전 방식이면 둘 다 예전 방식으로."""
     if detail.get("rules_v") == other.get("rules_v"):
         return detail.get("rules") or {}, other.get("rules") or {}
+    if detail.get("rules_v") and other.get("rules_v"):  # 2 와 3 — 둘 다 2 방식으로
+        v2 = lambda d: d.get("rules_v2") if d.get("rules_v") == 3 else d.get("rules")  # noqa: E731
+        return v2(detail) or {}, v2(other) or {}
     old = lambda d: d.get("rules_legacy") if d.get("rules_v") else d.get("rules")  # noqa: E731
     return old(detail) or {}, old(other) or {}
 
@@ -399,12 +410,15 @@ def coverage_gap(conn, port_id: str) -> dict | None:
 _HOW_KEYS = {"selector", "selectors", "sel", "wait_ms", "wait", "timeout", "timeout_ms"}
 
 
-def _shown(ex: dict) -> dict:
+def _shown(ex: dict, call: bool = False) -> dict:
     """기대값 승인의 지문에 넣을 것 — 사용자가 승인하는 것(무엇을 넣고 무엇이 나와야 하는지). 목록 안 순서와 화면 요소를 찾는 방법
     (선택자·기다리는 시간)은 뺀다. 실험: 케이스 하나를 끼워 넣거나 선택자만 고쳐도 순서가 밀린 뒤 케이스까지 모두 다시 승인을 기다렸다."""
+    # 부르는 함수·여는 화면 파일·띄우는 앱 경로 — 이름만 바꿔도 다시 승인을 기다렸다 (call=True: 예전 방식)
+    drop = _HOW_KEYS if call else _HOW_KEYS | {"call", "file", "app"}
+
     def strip(v):
         if isinstance(v, dict):
-            return {k: strip(x) for k, x in v.items() if k not in _HOW_KEYS}
+            return {k: strip(x) for k, x in v.items() if k not in drop}
         if isinstance(v, list):
             return [strip(x) for x in v]
         return v
@@ -441,7 +455,7 @@ def reviews(conn, port_id: str, last_diff: dict | None, last_capture: dict | Non
                       "summary": f"생략: {r['label']} — 사유: {r['note']}", "proposed_by": r["actor"]})
     for name, ex in sorted(((last_capture or {}).get("detail", {}).get("expectations") or {}).items()):
         fp = _sha({"name": name, **_shown(ex)})
-        legacy_fp = _sha({"name": name, **ex})  # 예전 방식으로 승인한 것도 그대로 인정한다
+        legacy_fp = [_sha({"name": name, **_shown(ex, call=True)}), _sha({"name": name, **ex})]  # 예전 방식으로 승인한 것도 그대로 인정한다
         src = ex["source"]
         was = "원본에 없음(새 동작)" if ex["new"] else f"원본 status {src['status']} {src['body']}"
         items.append({"item_id": f"expect:{name}", "kind": "expectation", "fingerprint": fp, "legacy_fingerprint": legacy_fp,
@@ -496,7 +510,9 @@ def reviews(conn, port_id: str, last_diff: dict | None, last_capture: dict | Non
                                  "구현 코드를 모두 거쳤는지 확인하지 못했습니다. 합격 케이스·화면 확인·테스트 결과로 충분하면 승인하세요",
                       "detail": {"files": gap["files"]}})
     for it in items:
-        it["approved"] = (it["item_id"], it["fingerprint"]) in approved or (it["item_id"], it.pop("legacy_fingerprint", None)) in approved
+        old = it.pop("legacy_fingerprint", None)
+        it["approved"] = (it["item_id"], it["fingerprint"]) in approved or any((it["item_id"], f) in approved
+                                                                                for f in (old if isinstance(old, list) else [old]))
     return items
 
 

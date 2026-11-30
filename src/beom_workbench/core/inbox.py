@@ -41,6 +41,8 @@ KINDS = {
     "other": "그 밖의 도구",
     "unsandboxed": "격리 없이 실행 (Node 빌드 도구는 Windows 격리 안에서 돌지 않음)",
     "shared": "다른 화면들이 쓰는 기존 공통 부품 수정 (계획에서 승인하지 않음)",
+    "db": "개발 DB 읽기 (읽기 전용 조회 — 운영으로 보이는 DB 는 열지 않음)",
+    "db_write": "DB 바꾸기 (명령으로 DB 에 데이터·구조를 씀 — 다른 사람도 쓰는 DB 일 수 있음)",
 }
 DEFAULT_POLICY = {"edit": "allow", "build": "allow", "commands": "ask", "web": "ask", "outside": "ask",
                   "publish": "refuse", "branch": "refuse", "delete": "refuse", "system": "refuse", "other": "ask",
@@ -136,7 +138,8 @@ OUTPUT_FILTER = re.compile(r"(?:\s*2>&1)?(?:\s*\|\s*(?:Select-Object|select|Sele
                            r"[^|;&<>`$()\"'{}@=%]*)+$|\s*2>&1\s*$", re.I)  # 스크립트 블록({ }·@{ })·대입은 떼지 않는다
 # 명령마다 새 셸이라 에이전트는 'cd <대상 폴더 안>; 명령' 으로 쓴다 (격리 실행 규칙이 그렇게 시킨다) — 앞의 이동만 떼고 나머지로 판단한다
 CD_PREFIX = re.compile(r"^(?:cd|chdir|Set-Location|sl|Push-Location|pushd)\s+(?:-LiteralPath\s+|-Path\s+)?"
-                       r"(?:\"([^\"$`;|&<>]*)\"|'([^'$`;|&<>]*)'|([^\s\"'$`;|&<>]+))\s*(?:;|&&)\s*", re.I)
+                       r"(?:\"([^\"$`;|&<>]*)\"|'([^'$`;|&<>]*)'|([^\s\"'$`;|&<>]+))"
+                       r"(?:\s+2>\s*(?:&1|/dev/null|\$null))?\s*(?:;|&&)\s*", re.I)  # 'cd 경로 2>&1 &&' 도 같은 이동
 PUBLISH = re.compile(r"\bgit(?:\.exe)?\b[^;&|\n]*\bpush\b|\b(?:npm|pnpm|yarn|bun)\s+publish\b|\bcargo\s+publish\b|\btwine\s+upload\b"
                      r"|\bdocker\s+push\b|\bgh\s+(?:release|pr\s+(?:create|merge)|repo\s+create)\b|\bkubectl\s+apply\b|\bhelm\s+(?:install|upgrade)\b", re.I)
 # 시스템·설정 — 레지스트리·예약 작업·서비스, git 설정 바꾸기(훅 경로·fsmonitor 로 앱의 커밋 때 명령을 심을 수 있다)
@@ -372,10 +375,21 @@ def _posix_claude_tmp(path: str) -> bool:
     return bool(m) and ".." not in (m.group(2) or "").split("/")
 
 
+def _from_git_bash(path: str) -> str:
+    """Windows 에서 에이전트가 Git Bash 꼴로 쓴 경로(/d/work/…, /c/Users/…)를 드라이브 경로(D: 의 work/…)로. 그대로 두면
+    D: 의 d/work 로 읽혀 기획 기준 폴더를 읽는 'cd /d/work/… && ls' 가 모두 '그 밖의 명령'으로 사용자에게 물었다 (실험: 한 기획에 40번 넘게)."""
+    if sys.platform == "win32":
+        m = re.match(r"^/([A-Za-z])(?:/(.*))?$", path)
+        if m:
+            return m.group(1).upper() + ":\\" + (m.group(2) or "").replace("/", "\\")
+    return path
+
+
 def _inside(path: str | None, root: Path) -> bool:
     """path 가 root 안(또는 root 자체)인지. 문자열 앞부분 비교가 아니라 경로 단위 — app 과 app2 를 구분한다."""
     if not path:
         return False
+    path = _from_git_bash(str(path))
     try:
         p = Path(path)
         p = (root / p) if not p.is_absolute() else p
@@ -407,10 +421,10 @@ def decide(run: dict, kind: str) -> str:
     사용자가 '새 브랜치에서 작업'을 끈 실행에서는 그 밖의 명령과 같이 본다."""
     if kind == "branch" and not run.get("work_branch"):
         kind = "commands"
-    if kind == "shared":  # 어느 모드에서도 묻는다 — 사용자가 '항상'(허용)이나 '거절'로 정했을 때만 그대로
-        v = run["policy"].get("shared")
+    if kind in ("shared", "db", "db_write"):  # 어느 모드에서도 묻는다 — 사용자가 '항상'(허용)이나 '거절'로 정했을 때만 그대로
+        v = run["policy"].get(kind)
         if v not in ("allow", "refuse"):
-            v = "allow" if "shared" in (run.get("always_allow") or []) else "ask"
+            v = "allow" if kind in (run.get("always_allow") or []) else "ask"
         return v
     v = run["policy"].get(kind, "ask")
     # 카드에서 '이 프로젝트에서 항상' — 규칙(모드)은 그대로 두고 그 종류만 허용으로 (규칙을 바꾸면 모드가 '사용자 지정'이 되어
@@ -438,11 +452,13 @@ def read_roots(run: dict, settings=None) -> list[str]:
         src = Path(str(run["source"]))
         if src.is_dir():
             roots.append(str(src.resolve()))
-        elif settings is not None and run.get("project_id"):
+        # 툴킷이 고정해 둔 사본 — 지시가 '원본은 여기서 읽는다'고 가리키는 곳이다. 원본이 로컬 폴더여도 사본을 넣는다
+        # (실험 183: 원래 위치만 허용해, 사본을 읽으려다 '시스템 변경'으로 막혀 원본을 한 줄도 못 읽고 4라운드를 썼다)
+        pid = run.get("source_project_id") or run.get("project_id")
+        if settings is not None and pid:
             try:
                 from beom_workbench.core import project
-                conn, proj = project.load(settings, run["project_id"])
-                conn.close()
+                _conn, proj = project.load(settings, pid)  # 연결은 프로세스가 함께 쓴다 — 닫지 않는다 (닫으면 이후 원장 작업이 깨졌다)
                 if proj.get("repo_dir") and Path(proj["repo_dir"]).is_dir():
                     roots.append(str(Path(proj["repo_dir"]).resolve()))
             except (ToolError, OSError, ValueError):
@@ -461,11 +477,29 @@ def action_label(kind: str, tool: str, tool_input: dict, target_root: Path, read
             cmd = _strip_cd(_unwrap_shell(_strip_cd(str(tool_input.get("command", "")).strip(), target_root)), target_root)
             if _read_only_shell(cmd, target_root):
                 return "대상 폴더 안 읽기 (목록·내용·검색 명령)"
+            for r in read_roots:
+                cmd = _strip_cd(cmd, Path(r))
+            if _read_only_shell(cmd, target_root, read_roots):
+                return "같은 저장소·원본 읽기 (목록·내용·검색 명령, 대상 폴더 밖)"
     if kind == "commands" and tool in ("Bash", "PowerShell"):
         cmd = str(tool_input.get("command", "")).strip()
         if any(_read_only_shell(_strip_cd(_unwrap_shell(cmd), Path(r)), Path(r)) for r in read_roots):
             return "같은 저장소·원본 읽기 (목록·내용·검색 명령, 대상 폴더 밖)"
     return KINDS.get(kind, kind)
+
+
+# DB 에 쓰는 명령 — DB 클라이언트·드라이버·마이그레이션 도구를 부르면서 바꾸는 말이 있는 줄 (읽기 조회는 wb_db_query 로 한다).
+# 실험: DB 에 없는 공통 코드를 '시드'로 만들어 python sqlite3 로 개발 DB 에 바로 넣었다 — 그 밖의 명령으로 묻는 카드에서는 DB 를 바꾸는
+# 일인지 보이지 않았다
+DB_CLIENT = re.compile(r"\b(psql|mysql|mariadb|sqlcmd|sqlplus|sqlite3|clickhouse-client|mongosh|redis-cli)\b|sqlite3\.connect|pg8000|"
+                       r"psycopg2?|pymysql|mysql\.connector|oracledb|cx_Oracle|\bknex\b|\bprisma\b|\bflyway\b|\bliquibase\b|\balembic\b|"
+                       r"manage\.py|\brake\b|\bsequelize\b|\btypeorm\b|\bdrizzle-kit\b", re.I)
+DB_WRITE = re.compile(r"\b(insert|update|delete|merge|create|alter|drop|truncate|grant|revoke|executescript|upgrade|migrate|"
+                      r"push|seed|db:\w+|deploy|reset)\b", re.I)
+
+
+def writes_db(cmd: str) -> bool:
+    return bool(DB_CLIENT.search(cmd) and DB_WRITE.search(cmd))
 
 
 def classify(tool: str, tool_input: dict, target_root: Path, protected: list[Path], read_roots: list | tuple = ()) -> str:
@@ -496,6 +530,8 @@ def classify(tool: str, tool_input: dict, target_root: Path, protected: list[Pat
             return "system"
         if PUBLISH.search(cmd):
             return "publish"
+        if writes_db(cmd):
+            return "db_write"
         cmd = _strip_cd(_unwrap_shell(_strip_cd(cmd, target_root)), target_root)
         # npm.cmd·npx.cmd 는 PowerShell 실행 정책을 피해 같은 프로그램을 부르는 이름이다 — 같은 명령으로 본다
         cmd = re.sub(r"\b(npm|npx|pnpm|yarn)\.cmd\b", r"\1", cmd, flags=re.I)
@@ -519,8 +555,9 @@ def classify(tool: str, tool_input: dict, target_root: Path, protected: list[Pat
         # 버전·설치 여부만 보는 명령(node --version; Test-Path …)은 아무것도 바꾸지 않는다 — 묻지 않고 빌드와 같이 둔다
         if _inspect_only(core):
             return "build"
-        # 읽기만 하는 셸 명령(목록·내용·검색)은 Read 도구와 같게 — 대상 폴더 안이면 묻지 않는다 (기획·탐색이 묻는 창으로 막히지 않게)
-        if _read_only_shell(cmd, target_root):
+        # 읽기만 하는 셸 명령(목록·내용·검색)은 Read 도구와 같게 — 대상 폴더 안, 또는 읽어도 되는 곳(같은 저장소·참고 원본·기획 기준
+        # 폴더)이면 묻지 않는다 (기획·탐색이 묻는 창으로 막히지 않게)
+        if _read_only_shell(cmd, target_root, read_roots):
             return "edit"
         # 대상 폴더 안에 폴더 만들기(+ 읽기)뿐인 줄도 편집과 같다
         if parts and all(_mkdir_inside(OUTPUT_FILTER.sub("", x).strip(), target_root) or _read_only_shell(x, target_root) for x in parts) \
@@ -767,9 +804,13 @@ _FORMAT_EACH = re.compile(r'\s*\|\s*(?:ForEach-Object|foreach|%)\s*\{\s*"(?:[^"$
 _RO_ABS = re.compile(r"(?<![\w$])(?:[A-Za-z]:[\\/][^\s'\"`;|(){}]*|/(?:[\w.-]+/)*[\w.-]+)")
 
 
-def _read_only_shell(cmd: str, root: Path) -> bool:
+def _read_only_shell(cmd: str, root: Path, also: list | tuple = ()) -> bool:
     """명령 전체가 읽기만 하는가 — 쓰기·실행으로 이어질 수 있는 것(리다이렉트, 하위 식, 호출 연산자, .NET 정적 호출,
-    목록에 없는 명령)이 하나라도 있으면 아니다. 절대 경로는 모두 대상 폴더(또는 에이전트 임시 폴더) 안이어야 한다."""
+    목록에 없는 명령)이 하나라도 있으면 아니다. 절대 경로는 모두 대상 폴더(또는 에이전트 임시 폴더, also: 읽어도 되는 곳 —
+    같은 저장소·참고 원본·기획 기준 폴더) 안이어야 한다."""
+
+    def ok(p: str) -> bool:
+        return _inside(p, root) or _scratch(p) or any(_inside(p, Path(a)) for a in also)
     cmd = _FORMAT_EACH.sub("", cmd or "")
     # 오류 출력 버리기(2>/dev/null · 2>$null · 2>&1)는 아무것도 쓰지 않는다 — 리다이렉트로 보아 읽기에도 카드가 떴다
     cmd = re.sub(r"\s2>\s*(?:/dev/null|\$null|&1)(?=\s|$|[;|&)])", " ", cmd, flags=re.I)
@@ -777,6 +818,8 @@ def _read_only_shell(cmd: str, root: Path) -> bool:
         return False
     # 따옴표 안의 | ; ( 는 명령 구분이 아니다 (-Pattern '^(a|b)'). 큰따옴표 안의 $ 는 뒤에 이름·{·( 가 올 때만 변수다 ("^\s*$" 는 글자)
     bare = re.sub(r"'[^']*'|\"(?:[^\"$`\\]|\\.|\$(?![\w{(]))*\"", "''", cmd)
+    # 옵션 값의 '='(grep --include=*.ts)는 변수 대입이 아니다 — 쪼개면 '*.ts' 가 모르는 명령으로 보여 기준 폴더 검색까지 물었다
+    bare = re.sub(r"(\s--?[A-Za-z][\w-]*)=", r"\1 ", bare)
     for seg in _RO_SPLIT.split(bare):
         seg = seg.strip()
         if re.match(r"''\s*\S", seg) or seg.startswith('"'):  # 남은 "…" 는 $·` 가 든 문자열 — 무엇이 될지 모른다
@@ -805,7 +848,7 @@ def _read_only_shell(cmd: str, root: Path) -> bool:
         drive = re.match(r"^/([A-Za-z])(/.*)$", tok)  # /c/… 꼴만 — /s · /i 같은 옵션 한 글자는 드라이브가 아니다
         if drive and sys.platform == "win32":
             win = drive.group(1).upper() + ":\\" + (drive.group(2) or "/").lstrip("/").replace("/", "\\")
-            if not (_inside(win, root) or _scratch(win)):
+            if not ok(win):
                 return False
         elif sys.platform == "win32" and tok.count("/") >= 2 and not tok.startswith("//"):
             return False  # /usr/bin · /proc/1 — Git Bash 의 맨 위 폴더들, 대상 폴더가 아니다
@@ -813,7 +856,7 @@ def _read_only_shell(cmd: str, root: Path) -> bool:
         path = m.group(0).rstrip(".,")
         if path.startswith("/") and sys.platform == "win32":
             continue  # PowerShell 안의 /옵션 따위 — Windows 경로가 아니다 (Git Bash 경로는 위에서 따로 본다)
-        if not (_inside(path, root) or _scratch(path)):
+        if not ok(path):
             return False
     return True
 
@@ -855,7 +898,11 @@ def ask(settings: Settings, run_id: str, kind: str, payload: dict, timeout: floa
     d = run_dir(settings, run_id) / "inbox"
     req = {"id": rid, "kind": kind, "at": _now(), **payload}
     (d / f"{rid}.json").write_text(json.dumps(req, ensure_ascii=False, indent=2), encoding="utf-8")
-    log(settings, run_id, "ask", id=rid, ask_kind=kind, summary=payload.get("summary") or payload.get("question"))
+    # 누가 물었나 — 에이전트의 질문(빈 값)·툴킷의 질문(사용량 등)·사람 단계. 리뷰·결정 관문은 에이전트가 물은 질문의 답만 센다
+    origin = payload.get("origin") or ("step" if payload.get("step") else "")
+    log(settings, run_id, "ask", id=rid, ask_kind=kind, summary=payload.get("summary") or payload.get("question"),
+        **({"permission_kind": payload["permission_kind"]} if payload.get("permission_kind") else {}),
+        **({"origin": origin} if origin else {}))
     ans_f = d / f"{rid}.answer.json"
     end = time.monotonic() + timeout
     while time.monotonic() < end:

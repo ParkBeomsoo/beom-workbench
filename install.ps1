@@ -15,7 +15,7 @@ $M = @{
   pipxFail  = @{ ko = "pipx 설치에 실패했습니다: python -m pip install --user pipx"; en = "Could not install pipx: python -m pip install --user pipx"; ja = "pipx のインストールに失敗しました: python -m pip install --user pipx"; zh = "pipx 安装失败: python -m pip install --user pipx" }
   install   = @{ ko = "beom-workbench 를 설치합니다 (앱 포함)…"; en = "Installing beom-workbench (with the app)…"; ja = "beom-workbench をインストールします (アプリを含む)…"; zh = "正在安装 beom-workbench (含应用)…" }
   fail      = @{ ko = "설치에 실패했습니다."; en = "Installation failed."; ja = "インストールに失敗しました。"; zh = "安装失败。" }
-  engines   = @{ ko = "필수 엔진(구조 지도·진입점 규칙)을 설치합니다 — 내려받은 파일은 체크섬으로 확인합니다…"; en = "Installing the required engines (structure map, entry-point rules) — downloads are checked against checksums…"; ja = "必須エンジン (構造マップ・エントリポイントルール) をインストールします — ダウンロードしたファイルはチェックサムで確認します…"; zh = "正在安装必需引擎 (结构图、入口规则) — 下载的文件会用校验和核对…" }
+  engines   = @{ ko = "필수 엔진(구조 지도·진입점 규칙·데이터 흐름 — 필요하면 JDK 21 도)을 설치합니다 — 내려받은 파일은 체크섬으로 확인합니다…"; en = "Installing the required engines (structure map, entry-point rules, data flow — plus JDK 21 if missing) — downloads are checked against checksums…"; ja = "必須エンジン (構造マップ・エントリポイントルール・データフロー — 必要なら JDK 21 も) をインストールします — ダウンロードしたファイルはチェックサムで確認します…"; zh = "正在安装必需引擎 (结构图、入口规则、数据流 — 需要时也安装 JDK 21) — 下载的文件会用校验和核对…" }
   engFail   = @{ ko = "엔진 확인에 실패했습니다 — 'beom-workbench doctor' 로 무엇이 빠졌는지 보세요."; en = "Engine check failed — run 'beom-workbench doctor' to see what is missing."; ja = "エンジンの確認に失敗しました — 'beom-workbench doctor' で不足しているものを確認してください。"; zh = "引擎检查失败 — 运行 'beom-workbench doctor' 查看缺少什么。" }
   ask       = @{ ko = "시작 메뉴와 바탕화면에 바로가기를 만들까요? [Y: 둘 다 / s: 시작 메뉴만 / n: 안 함]"; en = "Create shortcuts in the Start menu and on the desktop? [Y: both / s: Start menu only / n: none]"; ja = "スタートメニューとデスクトップにショートカットを作成しますか? [Y: 両方 / s: スタートメニューのみ / n: 作成しない]"; zh = "要在开始菜单和桌面创建快捷方式吗? [Y: 两处都要 / s: 仅开始菜单 / n: 不创建]" }
   scOk      = @{ ko = "바로가기를 만들었습니다 — 시작 메뉴에서 'beom' 으로 검색하세요."; en = "Shortcuts created — search for 'beom' in the Start menu."; ja = "ショートカットを作成しました — スタートメニューで 'beom' を検索してください。"; zh = "已创建快捷方式 — 在开始菜单中搜索 'beom'。" }
@@ -43,9 +43,11 @@ $bin = (Invoke-Pipx environment --value PIPX_BIN_DIR).Trim()
 $wb = Join-Path $bin "beom-workbench.exe"
 
 Write-Host (T "engines")
-& $wb setup --apply codebase-memory-mcp ast-grep | Out-Null
-& $wb doctor | Out-Null
-if ($LASTEXITCODE -ne 0) { Write-Host (T "engFail") -ForegroundColor Yellow }
+& $wb setup --apply codebase-memory-mcp ast-grep joern design-detector | Out-Null
+# doctor 는 필수 엔진이 빠져도 정상 종료한다 — 준비 여부(ready)를 직접 본다 (빠진 것을 조용히 넘기지 않게)
+$ready = $false
+try { $ready = [bool]((& $wb doctor | Out-String | ConvertFrom-Json).data.ready) } catch { }
+if (-not $ready) { Write-Host (T "engFail") -ForegroundColor Yellow }
 
 $choice = $env:BEOM_SHORTCUT
 if (-not $choice) {

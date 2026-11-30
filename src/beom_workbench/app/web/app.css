@@ -660,7 +660,7 @@ body.resizing iframe { pointer-events: none; }
 .wfgrid img { width: 100%; height: auto; max-height: 260px; object-fit: cover; object-position: left top; border-radius: var(--r-sm); box-shadow: inset 0 0 0 1px var(--line), var(--shadow-sm); background: var(--paper); cursor: zoom-in; }
 .wfgrid figcaption { font-size: var(--fs-caption); color: var(--muted); margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reader { position: fixed; inset: 0; z-index: 60; background: var(--scrim); display: flex; justify-content: center; padding: 28px; animation: popin .14s ease-out; }
-.rpanel { width: min(980px, 100%); background: var(--bg); border-radius: var(--r-lg); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; overflow: hidden; }
+.rpanel { width: min(1600px, 100%); background: var(--bg); border-radius: var(--r-lg); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; overflow: hidden; }
 .rhead { display: flex; align-items: center; gap: 8px; padding: 6px 14px; border-bottom: 1px solid var(--line); }
 .rhead .doctabs { flex: 1; margin: 6px 0; }
 .rbody { overflow: auto; padding: 18px 34px 40px; scrollbar-gutter: stable; }
@@ -1016,10 +1016,17 @@ body.resizing iframe { pointer-events: none; }
 /* 입력창 포커스 — 칸 자체에는 테두리가 없어(상자가 테두리) 상자에 초록 링으로 보인다 */
 .box:focus-within { border-color: var(--signal); box-shadow: var(--shadow), 0 0 0 3px rgba(168, 90, 8, .18); }
 /* 문서 표의 첫 칸(항목 이름)은 낱말 중간에서 줄을 바꾸지 않는다 — '핵심 기능 1'이 두 줄이 됐다 */
-.md table { display: block; max-width: 100%; overflow-x: auto; width: max-content; min-width: 100%; }
-.md table td, .md table th { word-break: keep-all; overflow-wrap: normal; min-width: 4.5em; max-width: 26em; }
+.md .tblwrap { max-width: 100%; overflow-x: auto; margin: 10px 0; }
+.md .tblwrap > table { margin: 0; }
+.md table { display: table; width: 100%; }  /* 가로 가득 — 넘치면 감싼 상자(.tblwrap)가 옆으로 넘긴다 */
+/* 표는 칸 안에서 줄을 바꿔 창 폭에 맞춘다 — 긴 경로(코드)·주소는 '/'·'.' 뒤에서 접는다. 예전엔 코드를 한 줄로 두어 정책서 표가
+   옆으로 길게 밀렸다 (실제 기획: 100자 넘는 파일 경로가 든 '기존 정책 대조' 표). 옆으로 넘기는 것은 칸이 정말 많을 때만 */
+.md table td, .md table th { word-break: keep-all; overflow-wrap: break-word; min-width: 4.5em; }
 .md table td:first-child, .md table th:first-child { min-width: 6em; }
-.md table code { white-space: nowrap; }
+.md table code { white-space: normal; }  /* 긴 경로는 softBreaks 가 넣은 줄바꿈 자리('/'·'.' 뒤)에서 접힌다 */
+/* 요구사항이 적용되는 화면 (툴킷이 화면 목록에서 붙인다) */
+.md .scr-of { display: block; font-size: var(--fs-caption); font-weight: 500; color: var(--muted); margin-top: 2px; }
+.md li .scr-of, .md h2 .scr-of, .md h3 .scr-of, .md h4 .scr-of { display: inline; margin-left: 4px; }
 /* 아이콘 — 크기가 달라도 화면에서 같은 굵기(1.6px)로 그린다 (크기마다 0.75~1.25px 로 달랐다) */
 .ico svg, .newbtn svg, .databtn svg, .iconbtn svg { stroke-width: 1.6; }
 .ico svg *, .newbtn svg *, .databtn svg *, .iconbtn svg * { vector-effect: non-scaling-stroke; }
@@ -1123,3 +1130,38 @@ body.resizing iframe { pointer-events: none; }
 .ho-choices .opt .op-d { font-size: var(--fs-caption); color: var(--muted); font-weight: 450; line-height: 1.5; }
 .ho-choices .hc-why { margin: 8px 0 0; font-size: var(--fs-caption); color: var(--muted); }
 .md .flowfig { margin: 12px 0; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-md); background: #fff; overflow-x: auto; text-align: center; }
+/* 시작 전 확인 — 자세히 접기와 고칠 점 칸 */
+.card .sdetails { margin: 0; border-top: 1px solid var(--line); padding: 10px 18px; }  /* 다른 절(.ssec)과 같은 좌우 여백 */
+.card .sdetails > summary { display: flex; align-items: center; gap: 6px; cursor: pointer; list-style: none; color: var(--text-2); font-size: var(--fs-sm); padding: 4px 0; }
+.card .sdetails > summary::-webkit-details-marker { display: none; }
+.card .sdetails[open] > summary .wchev { transform: rotate(180deg); }
+.card .cf.left { justify-content: flex-start; }
+.card .startfix { margin: 0; border-top: 1px solid var(--line); padding: 12px 18px 14px; }
+.card .fixbox { width: 100%; box-sizing: border-box; resize: vertical; min-height: 44px; font: inherit; color: var(--text); background: var(--surface);
+  border: 1px solid var(--field-line); border-radius: var(--r-sm); padding: 8px 10px; }
+.card .fixbox:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+/* 기획 '고를 것' — 질문 카드와 같은 선택 줄, 모두 고른 뒤 한 번에 보낸다 */
+.ho-choices .hc-list { display: grid; gap: 6px; margin-top: 8px; }
+.ho-choices .qo { align-items: flex-start; }
+.ho-choices .qo input { margin-top: 3px; }
+.ho-choices .qo .qo-t { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.ho-choices .qo .qo-t em { font-style: normal; font-size: var(--fs-micro); color: var(--signal-hi); font-weight: 650; }
+.ho-choices .qo .qo-d { flex-basis: 100%; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.5; }
+.ho-choices > .cf { margin-top: 10px; }
+.ho-choices .qo.other { align-items: center; }
+.ho-choices .qo-in { flex: 1; min-width: 0; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--field-line);
+  border-radius: var(--r-sm); padding: 6px 9px; }
+.ho-choices .qo-in:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.toolpop .pt.sub { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); font-size: var(--fs-sm); color: var(--text-2); }
+.toolpop .orow { align-items: flex-start; }
+.toolpop .tpick { width: 15px; height: 15px; margin: 0 6px 0 0; vertical-align: -2px; accent-color: var(--signal); cursor: pointer; }
+.toolpop .tsel { display: flex; justify-content: flex-end; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+
+/* 만든 결과 — 인계 카드: 결과 파일마다 사실 한 줄·장면 그림·열기 */
+.ho-outs { display: grid; gap: 10px; padding: 6px 2px 2px; }
+.ho-out { border: 1px solid var(--line); border-radius: var(--r-xs); padding: 8px 10px; background: var(--sunk); }
+.ho-out-h { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ho-out-h code { font-size: 12px; }
+.ho-out-h .muted { flex: 1; min-width: 160px; font-size: 12px; }
+.ho-out-pics { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; margin-top: 8px; }
+.ho-out-pics .lookimg { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: var(--r-xs); border: 1px solid var(--line); background: var(--bg); }

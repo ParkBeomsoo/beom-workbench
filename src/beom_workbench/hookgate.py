@@ -10,6 +10,7 @@ usage: python -m beom_workbench.hookgate <home> <run_id>   (hook JSON on stdin)
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -54,10 +55,35 @@ def plan_order(run: dict, tool: str, tool_input: dict) -> str | None:
             f"{head} 를 먼저 만들 수 없다. 뒤 문서는 앞 문서의 요구사항(R 번호)·규칙을 가져다 쓰니 {missing[0]} 부터 쓴다.")
 
 
+SCREEN_DOCS = ("화면설계.md", "wireframes")
+
+
+def screen_basis(run: dict, tool: str, tool_input: dict) -> str | None:
+    """기획 모드 — 기준 폴더에 화면 프로젝트가 여럿인데 화면이 들어갈 프로젝트(또는 새로 그림)를 알리기 전에 화면설계·와이어프레임을 쓰면
+    막는다 (사실: 범위 기록이 없다). 판단은 에이전트가 요청을 보고 하고(wb_scope), 사용자는 결과에서 본다."""
+    names = run.get("base_ui") or []
+    if tool not in EDIT_TOOLS or len(names) < 2:
+        return None
+    if run.get("scope") or str((run.get("rule_choices") or {}).get("screen_basis") or ""):
+        return None  # 범위를 알렸다 (예전 실행은 기준 프로젝트 답)
+    path = tool_input.get("file_path") or tool_input.get("notebook_path")
+    if not path:
+        return None
+    try:
+        rel = _res(path).relative_to(_res(run["target_root"]) / ".beom" / "brief")
+    except (OSError, ValueError):
+        return None
+    if not rel.parts or rel.parts[0] not in SCREEN_DOCS:
+        return None
+    return ("기획 기준 폴더에 화면 프로젝트가 여럿이다 (" + ", ".join(names[:8]) + ") — 화면설계·와이어프레임을 쓰기 전에 이번 기능의 화면이 "
+            "들어갈 프로젝트(여럿이면 모두)나 새로 그릴지를 요청과 README·코드를 보고 판단해 mcp__beom-workbench__wb_scope 로 알린다 "
+            "(projects 또는 new_folder). 툴킷이 그 프로젝트의 제품 모양을 깔고 화면 규칙 도구의 root 를 맞춘다.")
+
+
 def verdict(run: dict, tool: str, tool_input: dict) -> str | None:
     """막을 까닭 (막지 않으면 None)."""
     if run.get("mode") == "plan":
-        return plan_order(run, tool, tool_input)
+        return plan_order(run, tool, tool_input) or screen_basis(run, tool, tool_input)
     # 참고(포팅) 모드도 같은 순서 — 원본을 분석해 계획을 승인받은 뒤에 고친다 (다른 이식 도구들도 계획 승인을 구현 앞에 둔다)
     if tool not in EDIT_TOOLS or run.get("mode") not in ("request", "reference"):
         return None
@@ -102,6 +128,24 @@ def shared_ask(run: dict, tool: str, tool_input: dict) -> str | None:
     except Exception:  # noqa: BLE001
         return None
     return f"{rel} 은(는) 다른 화면 {users}곳이 쓰는 기존 공통 부품 — 사용자에게 묻는다" if users else None
+
+
+_SECRET_FILE = re.compile(r"(?:^|[\\/\s'\"=])\.env(?:\.(?!example\b|sample\b|template\b)[\w.-]+)?(?=$|[\s'\";|&)<>])")
+
+
+def secret_read(run: dict, tool: str, tool_input: dict) -> str | None:
+    """비밀 값 파일(.env — 사람 단계 카드가 키를 넣는 곳)을 읽으려 하면 — 값이 대화 기록에 들어간다. 이름(사실)으로 본다.
+    .env.example·.sample·.template 은 이름만 담는 파일이라 읽어도 된다."""
+    if tool in ("Read", "Grep", "Glob"):
+        target = str(tool_input.get("file_path") or tool_input.get("path") or "")
+        if target and _SECRET_FILE.search(" " + target.replace("\\", "/")):
+            return ("비밀 값 파일(.env)은 읽지 않는다 — 값이 대화 기록에 남는다. 필요한 것이 이름뿐이면 .env.example 을 읽고, 값이 있는지만 "
+                    "보려면 프로그램이 실행할 때 확인하게 만든다")
+    if tool in ("Bash", "PowerShell"):
+        cmd = str(tool_input.get("command") or "")
+        if _SECRET_FILE.search(cmd) and not re.search(r"\.env\.example|>\s*\.env\b|>>\s*\.env\b", cmd):
+            return ("셸 명령으로 비밀 값 파일(.env)을 읽지 않는다 — 값이 대화 기록에 남는다 (이름만 필요하면 .env.example)")
+    return None
 
 
 def after_shell(home: str, run: dict, tool: str) -> str | None:
@@ -158,7 +202,12 @@ def main(argv: list[str]) -> int:
                 sys.stdout.buffer.write(json.dumps(out, ensure_ascii=False).encode("utf-8"))
                 sys.stdout.flush()
             return 0
-        why = verdict(run, tool, inp)
+        why = verdict(run, tool, inp) or secret_read(run, tool, inp)
+        if not why and tool in ("Bash", "PowerShell"):
+            # 프로세스를 끝내는 명령 — 권한 모드(자동 허용 포함)와 상관없이 모든 셸 명령 앞에서 본다
+            from beom_workbench.core import killguard
+            found = killguard.outside(run, str(inp.get("command") or ""))
+            why = killguard.message(found) if found else None
         ask = None if why else shared_ask(run, tool, inp)
     except Exception:  # noqa: BLE001 — 문지기가 고장 나도 일은 막지 않는다
         return 0

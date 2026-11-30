@@ -74,14 +74,17 @@ def sandbox_on(run: dict) -> bool:
     return run.get("sandbox", sandbox.default_on()) is not False
 
 
-REQUIRED_ENGINES = ("codebase-memory-mcp", "ast-grep")  # 레퍼런스 모드의 원본 분석에 꼭 필요한 것
+# 툴킷이 쓰는 분석 엔진은 모두 필수 — 앱의 [설치] 한 번으로 받는다 (데이터 흐름 엔진은 JDK 21 이 없으면 툴킷 폴더에 함께)
+REQUIRED_ENGINES = ("codebase-memory-mcp", "ast-grep", "joern")
 
 
 def _engine_status(settings) -> dict:
     """레퍼런스 모드의 분석 엔진 — 없으면 처음 설정에서 설치할 명령."""
     from beom_workbench.adapters.astgrep import AstGrep
     from beom_workbench.adapters.cbm import CodebaseMemory
-    have = {"codebase-memory-mcp": bool(CodebaseMemory(settings).version()), "ast-grep": bool(AstGrep(settings).version())}
+    from beom_workbench.adapters.joern import Joern
+    have = {"codebase-memory-mcp": bool(CodebaseMemory(settings).version()), "ast-grep": bool(AstGrep(settings).version()),
+            "joern": bool(Joern(settings.home).version())}
     missing = [k for k in REQUIRED_ENGINES if not have[k]]
     if not missing:
         return {"ready": True}
@@ -91,7 +94,20 @@ def _engine_status(settings) -> dict:
     q = (lambda s: "'" + s.replace("'", "''") + "'") if os.name == "nt" else shlex_quote
     cmd = f"{'& ' if os.name == 'nt' else ''}{q(py)} -m beom_workbench.cli setup --apply {' '.join(missing)}"
     return {"ready": False, "missing": missing, "install": cmd,
-            "note": "레퍼런스 모드가 원본 저장소를 분석할 때 쓰는 엔진입니다 (공식 배포본을 체크섬으로 확인해 설치)"}
+            "note": "원본 저장소의 구조·진입점·데이터 흐름을 분석하는 엔진입니다 (공식 배포본을 체크섬으로 확인해 툴킷 폴더에 설치 — "
+                    "데이터 흐름 엔진에 필요한 JDK 21 도 없으면 함께 받습니다)"}
+
+
+def _required_missing(settings) -> list[str]:
+    """필수 도구 중 없는 것 — 분석 엔진·데이터 흐름·실행 범위 측정·디자인 검출기 (setup.REQUIRED)."""
+    try:
+        from beom_workbench.core import setup
+        return [c["id"] for c in setup.components(settings, []) if c.get("required") and not c.get("installed")]
+    except Exception:  # noqa: BLE001 — 확인하지 못하면 분석 엔진만 본다
+        try:
+            return list(_engine_status(settings).get("missing") or [])
+        except Exception:  # noqa: BLE001 — 그것도 못 보면 설치를 막지 않고 건너뛴다 (예전과 같다)
+            return []
 
 
 def shlex_quote(s: str) -> str:
@@ -99,7 +115,7 @@ def shlex_quote(s: str) -> str:
     return shlex.quote(s)
 
 
-def _open_terminal(cmd, shell: bool = False) -> None:
+def _open_terminal(cmd, shell: bool = False) -> bool:
     """사용자가 보는 터미널 창에서 명령을 연다 (로그인·설치처럼 직접 입력·확인이 필요한 것). cmd: 인자 목록 또는 셸 한 줄."""
     import shlex
     line = cmd if isinstance(cmd, str) else subprocess.list2cmdline(cmd) if os.name == "nt" else shlex.join(cmd)
@@ -110,7 +126,13 @@ def _open_terminal(cmd, shell: bool = False) -> None:
             subprocess.Popen(cmd, creationflags=subprocess.CREATE_NEW_CONSOLE)
     elif sys.platform == "darwin":
         script = line.replace("\\", "\\\\").replace('"', '\\"')
-        subprocess.Popen(["osascript", "-e", f'tell application "Terminal" to do script "{script}"', "-e", 'tell application "Terminal" to activate'])
+        # 처음엔 '터미널 제어' 허락 창이 뜬다 — 거절하면 아무것도 열리지 않으니 결과를 보고 알린다 (맥 점검)
+        try:
+            done = subprocess.run(["osascript", "-e", f'tell application "Terminal" to do script "{script}"', "-e",
+                                   'tell application "Terminal" to activate'], capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return done.returncode == 0
     else:
         term = shutil.which("x-terminal-emulator") or shutil.which("gnome-terminal") or shutil.which("konsole") or shutil.which("xterm")
         if not term:
@@ -325,7 +347,7 @@ class Api(QObject):
         try:  # 다음 새 작업은 이번 선택으로 시작 (Claude 고정이 아니라 쓰던 에이전트)
             from beom_workbench.core import storage
             storage.save_prefs(self.settings, {"defaults": {k: v.get(k) for k in (
-                "agent", "model", "effort", "policy", "max_rounds", "plan_approval", "confirm_at", "auth", "depth") if k in v}})
+                "agent", "model", "effort", "policy", "max_rounds", "plan_approval", "confirm_at", "auth", "depth", "manual") if k in v}})
         except Exception:  # noqa: BLE001 — 기본값 저장 실패가 실행을 막지 않게
             pass
         return {"preparing": True}
@@ -352,11 +374,8 @@ class Api(QObject):
                     inventory.build(conn, self.settings, proj, False)
                 context = proj["id"]
             if v["mode"] == "reference":
-                # 원본 분석을 먼저 — 실패하면 실행도 작업 브랜치도 만들지 않는다 (대상 저장소를 새 브랜치·stash 에 남기지 않게)
-                opened = project.open_repo(self.settings, v["source"], None, v.get("name") or None)
-                conn, proj = project.load(self.settings, opened["project"]["id"])
-                if not proj.get("inventory_at"):
-                    inventory.build(conn, self.settings, proj, False)
+                # 원본 분석을 먼저 — 실패하면 실행도 작업 브랜치도 만들지 않는다 (명령줄 run 과 같은 함수)
+                runner.prepare_source(self.settings, v["source"], v.get("name"))
             run = runner.create(self.settings, mode=v["mode"], target_root=v["target_root"], request=v.get("request", ""),
                                 name=v.get("name") or None, source=v.get("source"), feature=v.get("feature"),
                                 source_run=v.get("source_run"), context_project=context, max_rounds=int(v.get("max_rounds") or 0),
@@ -365,7 +384,8 @@ class Api(QObject):
                                 effort=v.get("effort") or None, confirm_at=v.get("confirm_at") or "start",
                                 new_branch=v.get("new_branch", True) is not False, depth=v.get("depth") or "standard",
                                 auto_name=bool(v.get("auto_name")), base_dir=v.get("base_dir") or None,
-                                sandbox=None if v.get("sandbox") is None else v.get("sandbox") is not False)
+                                sandbox=None if v.get("sandbox") is None else v.get("sandbox") is not False,
+                                manual=bool(v.get("manual")))
             inbox.update_run(self.settings, run["id"], lambda r: r.update(origin=origin))
             for note in notes:
                 inbox.log(self.settings, run["id"], "note", text=note, tone="warn")
@@ -407,8 +427,8 @@ class Api(QObject):
         return {"mode": run["mode"], "name": run.get("name") or "", "request": o.get("request") or "", "attachments": atts, "missing": missing,
                 "target_root": run["target_root"] if keep_folder else "", "kept_folder": keep_folder,
                 "context_dir": o.get("context_dir") or "", "source": run.get("source") or "", "feature": run.get("feature") or "",
-                **{k: run.get(k) for k in ("agent", "model", "effort", "policy", "max_rounds", "confirm_at", "auth", "plan_approval", "depth")
-                   if run.get(k) is not None}}
+                **{k: run.get(k) for k in ("agent", "model", "effort", "policy", "max_rounds", "confirm_at", "auth", "plan_approval", "depth",
+                                           "manual") if run.get(k) is not None}}
 
     def _attach(self, v: dict, *, follow_up: bool = False) -> tuple[str, list[str]]:
         """첨부한 기획서·문서·링크를 대상 폴더의 .beom/brief/ 에 두고 요청에 '먼저 읽으라'고 적는다 (에이전트 샌드박스 안).
@@ -498,7 +518,8 @@ class Api(QObject):
         from beom_workbench.core import brief
 
         run = inbox.load_run(self.settings, run_id)
-        out = {**brief.files(run["target_root"]), "check": brief.check(run["target_root"])}
+        out = {**brief.files(run["target_root"]), "check": brief.check(run["target_root"], bases=[run["base_dir"]] if run.get("base_dir") else None),
+               "rmap": brief.screen_map(run["target_root"])}  # 요구사항마다 적용되는 화면 — 문서의 R 옆에 보인다
         if any(d["name"] == "기획서.md" for d in out["docs"]):  # 툴킷이 문서에서 모은 개발 인계 체크리스트 — 문서 목록 끝에 (파일이 아니다)
             out["docs"].append({"name": CHECKLIST_DOC, "title": "개발 인계 체크리스트", "virtual": True})
         return out
@@ -593,6 +614,31 @@ class Api(QObject):
             res["pdf_pending"] = True
         return res
 
+    @Slot(str, str, str, result=str)
+    @safe
+    def exportManual(self, run_id, fmt, css):
+        """프로그램 설명서 — 만든 작업(요청사항·레퍼런스)을 툴킷 기록(요구사항·구현 위치·결정·검증·리뷰·바뀐 파일)으로 한 파일에.
+        작업 폴더 맨 위에 HTML 로 저장하고(인계 때 툴킷이 만든 것을 지금 기록으로 새로), pdf 면 그 파일을 인쇄해 만든다 (끝나면 exportDone).
+        css: 화면의 내보내기 모양 — 비우면 앱의 것(manual.export_css)."""
+        from beom_workbench.app import manual
+
+        if len(css or "") > 200_000 or "</style" in (css or "").lower():
+            raise ToolError("invalid_request", "내보낼 수 없는 내용입니다")
+        run = inbox.load_run(self.settings, run_id)
+        if not run.get("manual"):
+            raise ToolError("invalid_request", "이 작업은 프로그램 설명서를 만들지 않기로 했습니다 — 실행 옵션에서 켜면 만듭니다")
+        try:
+            built = manual.build(self.settings, run_id, view.detail(self.settings, run_id), css or manual.export_css())
+        except ValueError as e:
+            raise ToolError("invalid_request", str(e)) from e
+        f = manual.save(run, built["html"], fmt)
+        inbox.update_run(self.settings, run_id, lambda r: r.update(manual_file=str(f)))
+        res = {"html": str(f), "folder": str(f.parent)}
+        if fmt == "pdf":
+            self._print_pdf(f, f.with_suffix(".pdf"))
+            res["pdf_pending"] = True
+        return res
+
     def _print_pdf(self, src: Path, dst: Path) -> None:
         from PySide6.QtCore import QMarginsF, QUrl
         from PySide6.QtGui import QPageLayout, QPageSize
@@ -633,6 +679,21 @@ class Api(QObject):
 
     @Slot(str, str, result=str)
     @safe
+    def openRunFile(self, run_id, rel):
+        """만든 결과 파일을 기본 프로그램으로 연다 (영상·소리는 플레이어) — 그 실행의 대상 폴더 안 파일만."""
+        run = inbox.load_run(self.settings, run_id)
+        root = Path(run["target_root"]).resolve()
+        f = (root / rel).resolve()
+        if not f.is_file() or not inbox._inside(str(f), root):
+            raise ToolError("invalid_request", "작업 폴더 안의 파일만 열 수 있습니다")
+        if os.name == "nt":
+            os.startfile(str(f))  # noqa: S606 — 사용자가 누른 작업 폴더 안의 결과 파일
+        else:
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(f)])
+        return {"opened": True}
+
+    @Slot(str, str, result=str)
+    @safe
     def readBriefDoc(self, run_id, name):
         from beom_workbench.core import brief
 
@@ -668,6 +729,13 @@ class Api(QObject):
         files, _ = QFileDialog.getOpenFileNames(None, "기획서·문서 첨부", str(Path.home()),
                                                 "문서 (*.md *.txt *.pdf *.docx *.pptx *.xlsx *.hwpx *.json *.yaml *.yml *.csv *.png *.jpg);;모든 파일 (*)")
         return self._screen_files(files)
+
+    @Slot(result=str)
+    @safe
+    def pickAnyFile(self):
+        """사람만 할 수 있는 단계의 파일(인증 파일 등) — 문서 첨부와 달리 형식을 가리지 않고 하나를 고른다 (복사·git 제외는 툴킷이 한다)."""
+        f, _ = QFileDialog.getOpenFileName(None, "파일 고르기", str(Path.home()), "모든 파일 (*)")
+        return {"file": f or ""}
 
     def _screen_files(self, files: list[str]) -> dict:
         """고른 파일 중 첨부할 수 없는 것(.hwp 등)은 빼고 이유를 함께 돌려준다."""
@@ -1003,6 +1071,8 @@ class Api(QObject):
                 r["confirm_at"] = v["confirm_at"]
             if v.get("depth") in ("quick", "standard", "deep"):  # 다음 라운드의 지시부터
                 r["depth"] = v["depth"]
+            if "manual" in v and r.get("mode") in ("request", "reference"):  # 프로그램 설명서 — 다음 인계부터 (이미 인계했으면 카드에서 바로 만든다)
+                r["manual"] = bool(v["manual"])
 
         run = inbox.update_run(self.settings, run_id, put)
         inbox.log(self.settings, run_id, "options", model=run.get("model"), mode=inbox.mode_of(run["policy"]),
@@ -1010,7 +1080,7 @@ class Api(QObject):
         return {"model": run.get("model"), "effort": run.get("effort"), "policy": run["policy"], "max_rounds": run.get("max_rounds"),
                 "sandbox": sandbox_on(run),
                 "plan_approval": run.get("plan_approval", True), "confirm_at": run.get("confirm_at", "start"),
-                "depth": run.get("depth") or "standard"}
+                "depth": run.get("depth") or "standard", "manual": bool(run.get("manual"))}
 
     @Slot(str, result=str)
     @safe
@@ -1046,6 +1116,13 @@ class Api(QObject):
         """사전 설계 결정 중 몇 개를 대안으로 바꿔 승인 — {주제: 고른 대안}. 바꾼 내용은 다음 라운드 지시로 간다."""
         return self._approve_plan(run_id, shown_sig, json.loads(changes or "{}"))
 
+    @Slot(str, str, str, str, str, result=str)
+    @safe
+    def sendAndApprove(self, run_id, text, review_sig, plan_sig, changes):
+        """시작 전 확인에서 '고칠 점 반영해서 바로 시작' — 본 그대로 승인하고, 고칠 점은 구현하며 반영한다(반영한 기준 변경은 다시 묻지 않음)."""
+        from beom_workbench.core import approvals
+        return approvals.approve_with_note(self.settings, run_id, text, review_sig, plan_sig, json.loads(changes or "{}"))
+
     def _approve_plan(self, run_id, shown_sig, changes: dict):
         from beom_workbench.core import approvals
         return approvals.approve_plan(self.settings, run_id, shown_sig, changes, channel="desktop-app")
@@ -1064,7 +1141,16 @@ class Api(QObject):
 
     @Slot(str, str, str, result=str)
     @safe
+    def queueMessage(self, run_id, text, atts=""):
+        """대기열에 — 진행 중이면 지금 하는 일이 끝난 뒤(다음 라운드) 전한다 (바로 보내기는 다음 도구 호출 때 전한다)."""
+        return self._send(run_id, text, atts, queued=True)
+
+    @Slot(str, str, str, result=str)
+    @safe
     def sendMessage(self, run_id, text, atts=""):
+        return self._send(run_id, text, atts)
+
+    def _send(self, run_id, text, atts="", queued: bool = False):
         text = text.strip()[:4000]
         files = [str(f) for f in json.loads(atts or "[]") if str(f).strip()]
         if not text and not files:
@@ -1077,10 +1163,12 @@ class Api(QObject):
             text, notes = self._attach({"target_root": target, "request": text, "attachments": files}, follow_up=True)
 
         def add(run):
-            run.setdefault("messages", []).append({"text": text, "at": view.now(), "delivered": False})
+            run.setdefault("messages", []).append({"text": text, "at": view.now(), "delivered": False, **({"queued": True} if queued else {})})
             if run.get("status") == "done":
                 run["status"] = "stopped"
-                run.pop("handoff", None)
+                ho = run.pop("handoff", None)
+                if ho:  # 질문에 답만 하고 끝나면 실행기가 되살린다 (Runner._answered_only)
+                    run["handoff_before"] = {"handoff": ho, "accepted_at": run.get("accepted_at") if run.get("accepted") else None}
                 run["revision"] = True  # 끝난 결과를 고치는 요청 — 실행기가 그에 맞는 지시를 붙인다
                 if run.get("accepted"):  # 수락한 것은 그때의 결과 — 추가 요청으로 바뀐 결과는 다시 보고 수락한다
                     run.setdefault("accepted_before", []).append(run.get("accepted_at") or view.now())
@@ -1160,14 +1248,84 @@ class Api(QObject):
     @Slot(str, str, result=str)
     @safe
     def restore(self, run_id, checkpoint_id):
+        return self._restore(run_id, checkpoint_id, "", True)
+
+    @Slot(str, str, str, bool, result=str)
+    @safe
+    def restoreTo(self, run_id, checkpoint_id, label, with_state):
+        """그 시점으로 — with_state: 파일과 진행 상태(계획과 단계 표시·결정)까지 / 아니면 파일만."""
+        return self._restore(run_id, checkpoint_id, label, bool(with_state))
+
+    def _restore(self, run_id: str, checkpoint_id: str, label: str, with_state: bool) -> dict:
         if self._busy(run_id):
             raise ToolError("invalid_request", "진행 중에는 되돌릴 수 없습니다. 먼저 멈춰 주세요")
         run = inbox.load_run(self.settings, run_id)
         cp = Checkpoints(inbox.run_dir(self.settings, run_id), run["target_root"])
-        label = next((c["label"] for c in cp.list() if c["id"] == checkpoint_id), "")
+        row = next((c for c in cp.list() if c["id"] == checkpoint_id), None)
+        label = label or (row or {}).get("label") or ""
+        from beom_workbench.core import runner as _runner
+        state = _runner.cp_state(self.settings, run_id, checkpoint_id, label) if with_state else None
         out = cp.restore(checkpoint_id)
-        inbox.log(self.settings, run_id, "restored", checkpoint=checkpoint_id, label=label)
+        inbox.log(self.settings, run_id, "restored", checkpoint=checkpoint_id, label=label, scope="all" if state else "files")
+        self._after_restore(run_id, label, state)
+        if with_state and not state:  # 이 기능 전에 만든 체크포인트 — 진행 상태 기록이 없다
+            out["note"] = "이 시점은 진행 상태 기록이 없어 파일만 되돌렸습니다"
         return out
+
+    def _after_restore(self, run_id: str, label: str, state: dict | None = None) -> None:
+        """되돌린 뒤 실행 기록을 맞춘다 — 지난 인계·수락은 되돌린 파일을 말하지 않으니 기록으로 옮기고, 끝난 실행은 '멈춤'으로
+        (계속을 누르면 이 시점부터 이어 간다). 진행 상태까지 되돌리면 계획(단계 표시·승인·결정)과 규칙 답을 그 시점 것으로 바꾸고, 그 뒤에
+        받은 답·보낸 말·생긴 요구사항을 다음 라운드 지시에 싣는다 (runner.restored_line). 기록(대화·이벤트)은 지우지 않는다."""
+        from beom_workbench.core import runner as _runner
+        since = (state or {}).get("at")
+        answers = _runner.answered_questions(self.settings, run_id, since) if state else []
+        reqs_gone, reqs_changed = [], []
+        if state and state.get("reqs") is not None:
+            try:
+                from beom_workbench.core import make, project
+                run0 = inbox.load_run(self.settings, run_id)
+                conn, _ = project.load(self.settings, run0["project_id"])
+                then = {x["id"]: x["text"] for x in state["reqs"]}
+                for x in make.requirements(conn, run0["port_id"]):
+                    if x["id"] not in then:
+                        reqs_gone.append({"id": x["id"], "text": x["text"]})
+                    elif then[x["id"]] != x["text"]:
+                        reqs_changed.append({"id": x["id"], "then": then[x["id"]], "now": x["text"]})
+            except Exception:  # noqa: BLE001 — 원장을 못 읽어도 되돌리기는 끝낸다
+                pass
+
+        def put(r):
+            if r.get("handoff"):
+                r.setdefault("handoff_history", []).append({**r["handoff"], "replaced_by": "restore"})
+                r.pop("handoff", None)
+            for k in ("accepted", "accepted_at", "handoff_before", "follow_up_open", "revision", "revision_at"):
+                r.pop(k, None)
+            if r.get("status") in ("done", "waiting_approval", "waiting_plan"):
+                r["status"] = "stopped"
+            info = {"label": label, "at": view.now(), "scope": "all" if state else "files"}
+            if state:
+                if state.get("plan"):
+                    r["plan"] = state["plan"]
+                else:
+                    r.pop("plan", None)
+                r["rule_choices"] = dict(state.get("rule_choices") or {})
+                if state.get("scope"):
+                    r["scope"] = state["scope"]
+                else:
+                    r.pop("scope", None)
+                msgs = []
+                for m in r.get("messages") or []:
+                    if m.get("delivered") and str(m.get("text") or "").strip() and _runner._after(m.get("at"), since):
+                        m["undone"] = True  # 되돌린 시점 뒤의 말 — 새 대화에 '반영했어야 한다'로 다시 싣지 않는다
+                        msgs.append(str(m["text"]))
+                info.update(answers=answers, messages=msgs, reqs_gone=reqs_gone, reqs_changed=reqs_changed)
+                # 그 시점으로 돌아간다 — 되돌린 뒤의 대화를 기억한 채 이으면 없던 일이 된 결정·말에 끌려간다 (기록에서 다시 읽는 새 대화로)
+                r.update(session_id=None, context=None, fresh_why="restore", fresh_context=int(r.get("round") or 0) + 1)
+            r["restored"] = info
+        inbox.update_run(self.settings, run_id, put)
+        if state:  # 작업 범위도 그 시점의 것이 됐다 — 기존 자산·규칙 문서의 범위를 그것에 다시 맞춘다
+            from beom_workbench.core import scope as _scope
+            _scope.rebase(self.settings, run_id, _scope.get(inbox.load_run(self.settings, run_id)))
 
     @Slot(str, str, result=str)
     @safe
@@ -1281,8 +1439,9 @@ class Api(QObject):
         cmd = tool[2] if os.name == "nt" else tool[3] if sys.platform == "darwin" else other
         if not cmd:
             raise ToolError("not_found", f"직접 설치해 주세요: {tool[4]}")
-        _open_terminal(cmd, shell=True)
-        return {"opened": True, "command": cmd}
+        opened = _open_terminal(cmd, shell=True) is not False
+        return {"opened": opened, "command": cmd,
+                **({} if opened else {"error": "터미널을 열지 못했습니다 (시스템 설정 › 개인정보 보호 › 자동화에서 허락하거나, 명령을 복사해 직접 실행해 주세요)"})}
 
     @Slot(str, result=str)
     @safe
@@ -1336,6 +1495,19 @@ class Api(QObject):
             subprocess.Popen(["open", "-R", path] if Path(path).suffix.lower() in (".app", ".bundle", ".pkg", ".framework") else ["open", path])
             return True
         QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        return True
+
+    @Slot(str, str, result=str)
+    @safe
+    def openManual(self, run_id, kind):
+        """이 실행의 프로그램 설명서(HTML·PDF)를 기본 브라우저로 — 경로는 툴킷이 정한 것만 연다 (화면이 준 경로를 실행하지 않는다)."""
+        from beom_workbench.app import manual
+        run = inbox.load_run(self.settings, run_id)
+        f = manual.path_of(run)
+        f = f.with_suffix(".pdf") if kind == "pdf" else f
+        if not run.get("manual") or not f.is_file():
+            raise ToolError("not_found", "설명서 파일이 아직 없습니다")
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(f)))
         return True
 
     @Slot(str, result=str)
@@ -1442,6 +1614,46 @@ class Api(QObject):
 
     @Slot(result=str)
     @safe
+    def toolsCatalog(self):
+        """툴킷이 쓰는 도구 전체 — 필수·선택, 설치됐는지. 확인은 프로그램을 띄우는 일이라 뒤에서 하고 화면에는 지난 값을 바로 준다."""
+        cache = self.__dict__.setdefault("_tools", {"at": 0.0, "data": None})
+        if time.monotonic() - cache["at"] > 120 and not cache.get("busy"):
+            cache["busy"] = True
+
+            def work():
+                try:
+                    from beom_workbench.core import setup
+                    rows = setup.components(self.settings, None)
+                    cache["data"] = [{k: c.get(k) for k in ("id", "name", "why", "installed", "required", "blocked", "hint", "kind")}
+                                     for c in rows]
+                    cache["at"] = time.monotonic()
+                except Exception:  # noqa: BLE001
+                    pass
+                finally:
+                    cache["busy"] = False
+
+            threading.Thread(target=work, daemon=True).start()
+        return cache["data"]
+
+    @Slot(str, result=str)
+    @safe
+    def installTools(self, ids_json):
+        """고른 도구를 보이는 터미널에서 받는다 (진행·오류가 보이게) — 같은 명령줄 설치(setup --apply)를 쓴다."""
+        ids = [str(x) for x in json.loads(ids_json or "[]") if re.fullmatch(r"[a-z0-9:_-]{2,40}", str(x))]
+        if not ids:
+            raise ToolError("invalid_request", "받을 도구를 고르세요")
+        py = sys.executable
+        if Path(py).name.lower() == "pythonw.exe" and (Path(py).parent / "python.exe").is_file():
+            py = str(Path(py).parent / "python.exe")
+        q = (lambda s: "'" + s.replace("'", "''") + "'") if os.name == "nt" else shlex_quote
+        cmd = f"{'& ' if os.name == 'nt' else ''}{q(py)} -m beom_workbench.cli setup --apply {' '.join(ids)}"
+        _open_terminal(cmd, shell=True)
+        self.__dict__.setdefault("_tools", {})["at"] = 0.0  # 돌아오면 다시 확인
+        self.__dict__.setdefault("_engines", {})["at"] = 0.0
+        return {"opened": True, "command": cmd}
+
+    @Slot(result=str)
+    @safe
     def installEngines(self):
         st = _engine_status(self.settings)
         if st.get("ready"):
@@ -1479,12 +1691,13 @@ class Api(QObject):
         sb = _sandbox_status()
         if not sb.get("ready") and sb.get("install") and all(c != sb["install"] for _, c in cmds):
             cmds.append(("격리 실행", sb["install"]))
-        try:
-            en = _engine_status(self.settings)
-        except Exception:  # noqa: BLE001
-            en = {"ready": True}
-        if not en.get("ready") and en.get("install"):
-            cmds.append(("분석 엔진", en["install"]))
+        need = _required_missing(getattr(self, "settings", None))
+        if need:
+            py = sys.executable
+            if Path(py).name.lower() == "pythonw.exe" and (Path(py).parent / "python.exe").is_file():
+                py = str(Path(py).parent / "python.exe")
+            q = (lambda s: "'" + s.replace("'", "''") + "'") if os.name == "nt" else shlex_quote
+            cmds.append(("필수 도구", f"{'& ' if os.name == 'nt' else ''}{q(py)} -m beom_workbench.cli setup --apply {' '.join(need)}"))
         if not cmds:
             return {"opened": False, "note": "설치할 에이전트가 없습니다"}
         sep = "; " if os.name == "nt" else " ; "

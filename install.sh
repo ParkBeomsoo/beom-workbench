@@ -24,10 +24,10 @@ t() {  # 안내 문구 하나 — 키 하나에 네 언어
     needPy.ja) echo "Python 3.11 以上が必要です。" ;; needPy.zh) echo "需要 Python 3.11 或更高版本。" ;;
     install.ko) echo "beom-workbench 를 설치합니다 (앱 포함)…" ;; install.en) echo "Installing beom-workbench (with the app)…" ;;
     install.ja) echo "beom-workbench をインストールします (アプリを含む)…" ;; install.zh) echo "正在安装 beom-workbench (含应用)…" ;;
-    engines.ko) echo "필수 엔진(구조 지도·진입점 규칙)을 설치합니다 — 내려받은 파일은 체크섬으로 확인합니다…" ;;
-    engines.en) echo "Installing the required engines (structure map, entry-point rules) — downloads are checked against checksums…" ;;
-    engines.ja) echo "必須エンジン (構造マップ・エントリポイントルール) をインストールします — ダウンロードしたファイルはチェックサムで確認します…" ;;
-    engines.zh) echo "正在安装必需引擎 (结构图、入口规则) — 下载的文件会用校验和核对…" ;;
+    engines.ko) echo "필수 엔진(구조 지도·진입점 규칙·데이터 흐름 — 필요하면 JDK 21 도)을 설치합니다 — 내려받은 파일은 체크섬으로 확인합니다…" ;;
+    engines.en) echo "Installing the required engines (structure map, entry-point rules, data flow — plus JDK 21 if missing) — downloads are checked against checksums…" ;;
+    engines.ja) echo "必須エンジン (構造マップ・エントリポイントルール・データフロー — 必要なら JDK 21 も) をインストールします — ダウンロードしたファイルはチェックサムで確認します…" ;;
+    engines.zh) echo "正在安装必需引擎 (结构图、入口规则、数据流 — 需要时也安装 JDK 21) — 下载的文件会用校验和核对…" ;;
     engFail.ko) echo "엔진 확인에 실패했습니다 — 'beom-workbench doctor' 로 무엇이 빠졌는지 보세요." ;;
     engFail.en) echo "Engine check failed — run 'beom-workbench doctor' to see what is missing." ;;
     engFail.ja) echo "エンジンの確認に失敗しました — 'beom-workbench doctor' で不足しているものを確認してください。" ;;
@@ -75,8 +75,9 @@ BIN="$($PIPX environment --value PIPX_BIN_DIR)"
 WB="$BIN/beom-workbench"
 
 t engines
-"$WB" setup --apply codebase-memory-mcp ast-grep >/dev/null || true
-"$WB" doctor >/dev/null || t engFail
+"$WB" setup --apply codebase-memory-mcp ast-grep joern design-detector >/dev/null || true
+# doctor 는 필수 엔진이 빠져도 정상 종료한다 — 준비 여부(ready)를 직접 본다 (빠진 것을 조용히 넘기지 않게)
+"$WB" doctor 2>/dev/null | grep -q '"ready": true' || t engFail
 
 if [ "$(uname -s)" = "Darwin" ] && [ "${BEOM_SHORTCUT:-}" != "none" ]; then
   # ~/Applications/beom-workbench.app — Finder·Launchpad·Spotlight 에서 연다 (BEOM_SHORTCUT=none 이면 만들지 않음)

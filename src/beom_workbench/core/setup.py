@@ -8,6 +8,7 @@ apply : 사용자가 이름을 찍은 것만 설치한다. 내려받는 파일�
 """
 from __future__ import annotations
 
+from beom_workbench.common.arch import is_arm64 as _is_arm64
 import hashlib
 import json
 import platform
@@ -28,7 +29,20 @@ from beom_workbench.core import container, doctor, integration
 
 
 def _pip(*pkgs: str) -> list[str]:
-    return [sys.executable, "-m", "pip", "install", "-q", *pkgs]
+    """이 환경(툴킷이 도는 파이썬)에 패키지를 넣는 명령.
+
+    pipx 1.19+ 는 uv 가 있으면 uv 로 가상환경을 만들어 그 안에 pip 이 없다 — `python -m pip` 가 'No module named pip'
+    으로 실패했다(macOS·Windows 모두, uv 가 깔린 PC). pip 이 없으면 uv 로 같은 파이썬에 넣고, uv 도 없으면
+    ensurepip 로 pip 을 먼저 들인 뒤 설치한다."""
+    import importlib.util
+    if importlib.util.find_spec("pip") is not None:
+        return [sys.executable, "-m", "pip", "install", "-q", *pkgs]
+    uv = shutil.which("uv")
+    if uv:
+        return [uv, "pip", "install", "-q", "--python", sys.executable, *pkgs]
+    boot = ("import ensurepip, subprocess, sys; ensurepip.bootstrap(upgrade=True); "
+            "sys.exit(subprocess.call([sys.executable, '-m', 'pip', 'install', '-q', *sys.argv[1:]]))")
+    return [sys.executable, "-c", boot, *pkgs]
 
 
 def components(settings: Settings, languages: list[str] | None, scope: str = "user",
@@ -43,7 +57,7 @@ def components(settings: Settings, languages: list[str] | None, scope: str = "us
          "source": "DeusData/codebase-memory-mcp", "checksum": "checksums.txt (sha256)", "target": str(settings.home / "bin")},
         {"id": "ast-grep", "why": "진입점 규칙팩 (필수)", "license": "MIT", "installed": bool(eng.get("ast-grep")),
          "kind": "pip", "command": _pip("ast-grep-cli")},
-        {"id": "joern", "why": "데이터 흐름 L2 (JDK 21+ 별도 필요)", "license": "Apache-2.0", "installed": bool(eng.get("joern")),
+        {"id": "joern", "why": "데이터 흐름 L2 (필수 — JDK 21+ 가 없으면 툴킷 폴더에 함께 받음)", "license": "Apache-2.0", "installed": bool(eng.get("joern")),
          "kind": "github-release", "source": "joernio/joern", "asset": "joern-cli.zip", "checksum": "joern-cli.zip.sha512",
          "target": str(settings.home / "engines")},
         {"id": "coverage", "why": "Python 실행 검증 L3 (coverage.py)", "license": "Apache-2.0",
@@ -94,10 +108,29 @@ def components(settings: Settings, languages: list[str] | None, scope: str = "us
     else:
         sandbox.update(kind="manual", hint="Docker Engine 설치 (예: apt install docker.io) 후 현재 사용자를 docker 그룹에")
     out.append(sandbox)
+    # 외부 디자인 검출기 — 디자인 점검(요청사항·기획 목업)에 쓴다. npm 이 없으면 Node 를 툴킷 폴더에 받아서 쓴다
+    from beom_workbench.core import designlint
+    out.append({"id": "design-detector", "why": "디자인 점검의 'AI 티' 검출 (요청사항 화면·기획 목업)", "license": "Apache-2.0",
+                "installed": bool(designlint.binary(settings)), "kind": "design"})
+    # 프로젝트 도구 — 프로젝트가 요구할 때 툴킷이 그 버전을 받는다. 미리 받아 둘 수도 있다 (시스템에는 설치하지 않음)
+    from beom_workbench.core import toolchains
+    for tool, spec, name in (("java", ">=21", "JDK 21"), ("node", "lts", "Node.js LTS"), ("go", "lts", "Go"), ("dotnet", "lts", ".NET SDK")):
+        out.append({"id": f"toolchain:{tool}", "why": f"{name} — 프로젝트가 요구하면 그 버전을 받는다 (미리 받아 두기)",
+                    "installed": bool(toolchains.pick(tool, spec)) or bool(shutil.which({"java": "javac", "dotnet": "dotnet"}.get(tool, tool))),
+                    "kind": "toolchain", "tool": tool, "spec": spec})
     for c in out:
         if c.get("needs") and not shutil.which(c["needs"]):
             c["blocked"] = f"{c['needs']} 가 PATH 에 없음 — 먼저 설치"
+        c["required"] = c["id"] in REQUIRED
+        c.setdefault("name", NAMES.get(c["id"]) or (f"언어 서버 · {c['id'][4:]}" if c["id"].startswith("lsp:") else c["id"]))
     return out
+
+
+# 툴킷이 늘 쓰는 것 — 앱의 [설치] 한 번으로 받는다. 나머지(언어 서버·격리 실행·프로젝트 도구·Claude Code 연동)는 고르면 받는다
+REQUIRED = ("codebase-memory-mcp", "ast-grep", "joern", "coverage", "design-detector")
+NAMES = {"codebase-memory-mcp": "구조 지도", "ast-grep": "진입점 규칙", "joern": "데이터 흐름 (JDK 21 포함)", "coverage": "실행 범위 측정",
+         "design-detector": "외부 디자인 검출기", "sandbox": "컨테이너 — 레퍼런스 원본을 따로 돌려 볼 때", "cli": "beom-workbench 명령", "mcp-register": "Claude Code 연동 (MCP)",
+         "skill": "Claude Code 스킬", "toolchain:java": "JDK 21", "toolchain:node": "Node.js", "toolchain:go": "Go", "toolchain:dotnet": ".NET SDK"}
 
 
 def _module_available(name: str) -> bool:
@@ -153,8 +186,60 @@ def _direct_assets(repo: str, names: list[str]) -> dict[str, str]:
 
 def _cbm_exact_name() -> str:
     os_key = {"win32": "windows", "darwin": "darwin"}.get(sys.platform, "linux")
-    arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "amd64"
+    arch = "arm64" if _is_arm64() else "amd64"
     return f"codebase-memory-mcp-{os_key}-{arch}{'.zip' if os_key == 'windows' else '.tar.gz'}"
+
+
+def _joern_asset(assets: dict[str, str]) -> str:
+    """이 PC 의 joern 배포 파일 — 4.x 부터 OS·CPU 마다 따로(joern-cli-windows-x86_64.zip …). 옛 이름(joern-cli.zip)도 받는다."""
+    import platform
+    osn = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
+    arch = "arm64" if _is_arm64() else "x86_64"
+    for name in (f"joern-cli-{osn}-{arch}.zip", "joern-cli.zip"):
+        if name in assets:
+            return name
+    raise ToolError("not_found", f"joern 릴리스에 이 PC({osn}-{arch}) 용 파일이 없음: {sorted(a for a in assets if a.endswith('.zip'))[:8]}")
+
+
+def _expected_sum(name: str, checksum_text: str) -> tuple[str, str]:
+    expected = None
+    lines = [ln.strip() for ln in checksum_text.splitlines() if ln.strip()]
+    for ln in lines:
+        parts = ln.replace("*", " ").split()
+        if len(parts) >= 2 and Path(parts[-1]).name == name:
+            expected = parts[0].lower()
+    if expected is None and len(lines) == 1:
+        expected = lines[0].split()[0].lower()
+    if not expected:
+        raise ToolError("checksum_failed", f"체크섬 파일에 {name} 항목이 없음")
+    algo = {64: "sha256", 128: "sha512"}.get(len(expected))
+    if algo is None:
+        raise ToolError("checksum_failed", f"알 수 없는 체크섬 길이: {len(expected)}")
+    return algo, expected
+
+
+def _download_verified(url: str, dest: Path, name: str, checksum_text: str) -> str:
+    """큰 파일은 메모리에 올리지 않고 디스크로 나눠 받으며 해시를 잰다 (데이터 흐름 엔진은 1.8GB). 진행은 표준 오류에 10% 마다."""
+    algo, expected = _expected_sum(name, checksum_text)
+    h = hashlib.new(algo)
+    req = urllib.request.Request(url, headers={"User-Agent": "beom-workbench-setup", "Accept": "application/octet-stream"})
+    with urllib.request.urlopen(req, timeout=600) as resp, dest.open("wb") as out:  # noqa: S310 — 고정 https 출처(github.com)만
+        total = int(resp.headers.get("Content-Length") or 0)
+        got, shown = 0, -1
+        while True:
+            chunk = resp.read(1 << 20)
+            if not chunk:
+                break
+            out.write(chunk)
+            h.update(chunk)
+            got += len(chunk)
+            if total and (pct := got * 100 // total) // 10 != shown:
+                shown = pct // 10
+                print(f"  {name}: {pct}% ({got >> 20} / {total >> 20} MB)", file=sys.stderr, flush=True)
+    if h.hexdigest() != expected:
+        dest.unlink(missing_ok=True)
+        raise ToolError("checksum_failed", f"{name} {algo} 불일치 — 내려받은 파일을 버림")
+    return algo
 
 
 def verify_checksum(blob: bytes, name: str, checksum_text: str) -> str:
@@ -181,7 +266,7 @@ def verify_checksum(blob: bytes, name: str, checksum_text: str) -> str:
 def _pick_cbm_asset(assets: dict[str, str]) -> str:
     """이 OS·CPU 용 CLI 압축 파일. 같은 릴리스의 '-ui-' (화면 포함) 변형은 고르지 않는다 — 크고 이름순으로 먼저 나온다."""
     os_key = {"win32": "windows", "darwin": "darwin"}.get(sys.platform, "linux")
-    arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "amd64"
+    arch = "arm64" if _is_arm64() else "amd64"
     exact = _cbm_exact_name()
     if exact in assets:
         return exact
@@ -228,6 +313,8 @@ def _safe_extract_tar(archive: Path, dest: Path) -> None:
 
 def _install_release(c: dict, settings: Settings) -> dict:
     sum_name = c["checksum"].split()[0]
+    if c["id"] == "joern":
+        return _install_joern(c, settings)
     try:
         assets = _latest_assets(c["source"])
         name = c.get("asset") or _pick_cbm_asset(assets)
@@ -252,19 +339,36 @@ def _install_release(c: dict, settings: Settings) -> dict:
             _safe_extract_tar(archive, Path(tmp) / "x")
         else:
             raise ToolError("capability_unavailable", f"{name}: 알 수 없는 배포 형식")
-        if c["id"] == "joern":
-            src = next(Path(tmp, "x").rglob("joern-cli"), None) or Path(tmp, "x")
-            dst = target / "joern-cli"
-            if dst.exists():
-                shutil.rmtree(dst)
-            shutil.move(str(src), dst)
-        else:
+        if True:
             for f in Path(tmp, "x").rglob("*"):
                 if f.is_file() and (f.name.startswith("codebase-memory-mcp") or f.name in ("LICENSE", "THIRD_PARTY_NOTICES.md")):
                     shutil.copy2(f, target / f.name)
                     if os.name != "nt" and f.name.startswith("codebase-memory-mcp"):
                         (target / f.name).chmod(0o755)
     return {"asset": name, "verified": algo, "target": str(target)}
+
+
+def _install_joern(c: dict, settings: Settings) -> dict:
+    """데이터 흐름 엔진 — 이 PC 용 배포 파일을 받아 sha512 를 맞춘 뒤 <home>/engines/joern-cli 로 (실행 권한 유지)."""
+    assets = _latest_assets(c["source"])
+    name = _joern_asset(assets)
+    sum_name = name + ".sha512"
+    if sum_name not in assets:
+        raise ToolError("not_found", f"릴리스에 {sum_name} 가 없음 — 확인할 수 없는 파일은 설치하지 않음")
+    target = Path(c["target"])
+    target.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target) as tmp:
+        archive = Path(tmp) / name
+        algo = _download_verified(assets[name], archive, name, _get(assets[sum_name]).decode("utf-8", "replace"))
+        with zipfile.ZipFile(archive) as zf:
+            _safe_extract(zf, Path(tmp) / "x")
+        archive.unlink(missing_ok=True)  # 풀었으면 1.8GB 압축 파일은 바로 지운다 (같은 디스크에 두 벌 두지 않게)
+        src = next(Path(tmp, "x").rglob("joern-cli"), None) or Path(tmp, "x")
+        dst = target / "joern-cli"
+        if dst.exists():
+            shutil.rmtree(dst)
+        shutil.move(str(src), dst)
+    return {"asset": name, "verified": algo, "target": str(target / "joern-cli")}
 
 
 def apply(settings: Settings, ids: list[str], languages: list[str] | None = None, scope: str = "user",
@@ -294,8 +398,31 @@ def apply(settings: Settings, ids: list[str], languages: list[str] | None = None
                     settings.home / "backups", integration.skill_destination(scope, project_dir))})
             elif c["kind"] == "mcp":
                 results.append({"id": cid, **integration.register_mcp(scope, project_dir)})
+            elif c["kind"] == "design":
+                from beom_workbench.core import designlint
+                if not (shutil.which("npm") or shutil.which("npm.cmd")):  # npm 이 없으면 Node 를 툴킷 폴더에 받아 PATH 앞에 둔다
+                    from beom_workbench.core import toolchains
+                    got = toolchains.fetch("node", "lts")
+                    if got.get("ok"):
+                        os.environ["PATH"] = os.pathsep.join(toolchains.managed_bins_for("node")) + os.pathsep + os.environ.get("PATH", "")
+                exe = designlint.ensure(settings, timeout=600)
+                results.append({"id": cid, "ok": bool(exe), **({"path": str(exe)} if exe else {"error": "npm 으로 받지 못함 — 네트워크·npm 상태 확인"})})
+            elif c["kind"] == "toolchain":
+                from beom_workbench.core import toolchains
+                got = toolchains.fetch(c["tool"], c["spec"])
+                results.append({"id": cid, "ok": bool(got.get("ok")), **got})
             elif c["kind"] == "github-release":
-                results.append({"id": cid, "ok": True, **_install_release(c, settings)})
+                res = _install_release(c, settings)
+                if cid == "joern":  # 데이터 흐름 엔진은 JDK 21+ 로 돈다 — 없으면 공식 배포본을 체크섬으로 확인해 툴킷 폴더에 (시스템에는 설치하지 않음)
+                    from beom_workbench.adapters.joern import find_java21
+                    if not find_java21():
+                        from beom_workbench.core import toolchains
+                        jdk = toolchains.fetch("java", ">=21")
+                        res["jdk"] = jdk
+                        if not jdk.get("ok"):
+                            results.append({"id": cid, "ok": False, "error": "JDK 21 을 받지 못함: " + str(jdk.get("error") or ""), **res})
+                            continue
+                results.append({"id": cid, "ok": True, **res})
         except ToolError as e:
             results.append({"id": cid, "ok": False, "error": e.message})
         except (OSError, subprocess.TimeoutExpired, ValueError) as e:

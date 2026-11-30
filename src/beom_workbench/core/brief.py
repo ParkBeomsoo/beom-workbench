@@ -116,6 +116,31 @@ def _tables(md: str) -> list[tuple[list[str], list[list[str]]]]:
     return out
 
 
+CHECKED_HEAD = re.compile(r"확인|찾아본|근거|출처")
+USER_ONLY = re.compile(r"사용자만|사용자가 정|담당자만|결정할 일|정할 일")
+
+
+def open_question_gaps(plan: str) -> list[tuple[str, str]]:
+    """기획서 열린 질문마다 답을 어디서 찾아봤는지 — 표에 '확인한 곳' 칸이 있고 칸이 비지 않았나 (뜻은 보지 않는다).
+    실제 기획: 요약 표 가격이 상세 가격과 같은지·승인 상태 코드 값처럼 코드·DB 로 알 수 있는 것을 '같다고 가정'으로 남겼다."""
+    sec = (_section(plan, "열린 질문") or _section(plan, "질문")) if plan else ""
+    out: list[tuple[str, str]] = []
+    for head, rows in _tables(sec):
+        qrows = [r for r in rows if r and re.match(r"\s*\**Q\d", r[0])]
+        if not qrows:
+            continue
+        col = next((i for i, h in enumerate(head) if CHECKED_HEAD.search(h)), None)
+        if col is None:
+            out.append(("open_question_unchecked", "기획서 열린 질문 표에 '확인한 곳' 칸이 없음 — | Q | 질문 | 추천 | 확인한 곳 | 으로, 질문마다 답을 찾아본 "
+                        "문서·코드(파일:줄)·DB 조회·웹 주소를 적는다. 사용자만 아는 사실·사용자가 고를 일이면 '사용자만 앎: 까닭'"))
+            continue
+        empty = [r[0].strip("* ") for r in qrows if len(r) <= col or not r[col].strip(" -—")]
+        if empty:
+            out.append(("open_question_unchecked", "열린 질문의 '확인한 곳'이 빈 줄: " + ", ".join(empty[:8])
+                        + " — 답을 찾아본 문서·코드(파일:줄)·DB 조회·웹 주소를 적는다. 찾아서 알 수 있으면 질문으로 남기지 말고 확정해 쓴다"))
+    return out
+
+
 def _screen_sections(md: str) -> dict[str, str]:
     """'## S1 화면 이름' 절마다 본문."""
     return {f"S{int(m.group(1))}": m.group(2)
@@ -189,6 +214,23 @@ SRC_CODE_EXT = {".py", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".vue", ".svelte", 
                 ".swift", ".dart", ".rs", ".scala", ".sql", ".html", ".jsp", ".c", ".cpp", ".h"}
 
 
+def _as_roots(roots) -> list:
+    """폴더 하나 또는 여럿 — 점검 도우미는 대상 폴더 하나로도, 기획 기준 폴더를 더한 목록으로도 부른다."""
+    return [r for r in (roots if isinstance(roots, (list, tuple)) else [roots]) if r]
+
+
+def sources_all(roots: list) -> dict:
+    """여러 폴더(대상 폴더 + 기획 기준 폴더)의 기존 문서·코드 — 기준 폴더의 것은 그 폴더 기준 경로로."""
+    out = {"docs": [], "code": [], "truncated": False}
+    for r in _as_roots(roots):
+        if r:
+            s = sources(r)
+            out["docs"] += s["docs"]
+            out["code"] += s["code"]
+            out["truncated"] = out["truncated"] or s["truncated"]
+    return out
+
+
 def sources(target_root: str | Path, limit: int = 3000) -> dict:
     """대상 폴더(.beom 밖)에 이미 있던 문서·코드 — '그대로 따름'이 인용할 수 있는 것. {"docs", "code", "truncated"}."""
     root = Path(target_root)
@@ -215,7 +257,7 @@ _FILE_REF = re.compile(r"[\w가-힣.-]+\.(?:" + "|".join(sorted(e[1:] for e in S
 
 def _cites(cell: str, known: list[str], truncated: bool) -> bool:
     """'기존 정책' 칸이 실제로 있는 문서·코드를 가리키나 — 이름(확장자 빼도)으로. 다 못 훑었으면 파일 이름 꼴이면 믿는다."""
-    if re.search(r"문서\s*없음|가정|^\s*없음|^\s*[-—]\s*$|신규\s*프로젝트", cell):
+    if re.search(r"문서\s*없음|^\s*가정\b|가정\s*\(|^\s*없음|^\s*[-—]\s*$|신규\s*프로젝트", cell):
         return False
     low = _norm(cell).lower()
     for k in known:
@@ -269,6 +311,26 @@ def requirements(target_root: str | Path) -> dict[str, str]:
     return reqs
 
 
+def screen_map(target_root: str | Path) -> dict[str, list[list[str]]]:
+    """요구사항 → 화면 [[S1, 이름], …] — 화면설계 화면 목록의 '관련 R' 칸에서 툴킷이 모은다 (앱이 기획서·정책서·시나리오의 R 옆에
+    어느 화면에 적용되는지 보여 준다). 화면 목록에 없는 R 은 빠진다 — 기획서에 '(화면 없음)'이면 화면이 없는 요구사항이다."""
+    scr = _read(folder(target_root) / "화면설계.md")
+    names = _screen_names(scr)
+    out: dict[str, list[list[str]]] = {}
+    for _head, rows in _tables(scr):
+        for r in rows:
+            m = re.match(r"\s*\**S(\d{1,3})\**(?![0-9A-Za-z])", r[0]) if r else None
+            if not m:
+                continue
+            sid = f"S{int(m.group(1))}"
+            for rid in _refs(_R, " ".join(r[1:])):
+                if not any(x[0] == sid for x in out.get(rid, [])):
+                    out.setdefault(rid, []).append([sid, (names.get(sid) or [""])[0]])
+    for v in out.values():
+        v.sort(key=lambda x: int(x[0][1:]))
+    return out
+
+
 def checklist(target_root: str | Path) -> str:
     """개발 인계 체크리스트(마크다운) — 기획 문서에서 툴킷이 모은다 (에이전트가 쓴 글이 아니라 문서의 표·번호에서).
     요구사항마다 확인할 시나리오·화면, 먼저 정할 열린 질문, 화면마다 상태, 만들 때 확인할 것, 개발 참고."""
@@ -320,7 +382,7 @@ def checklist(target_root: str | Path) -> str:
             out.append(f"| {sid} {nm} | {has('기본')} | {has('빈')} | {has('오류')} | {has('로딩')} |")
         out.append("")
     out += ["## 만들 때 확인할 것", ""] + [f"- [ ] {c}" for c in BUILD_CHECKS] + [""]
-    dev = _section(plan, "개발 참고")
+    dev = _section(policy, "개발 참고") or _section(plan, "개발 참고")  # 개발 참고는 정책서의 절이다 (기획서에 두었던 예전 기획도)
     if dev.strip():
         out += ["## 개발 참고 — 어디에 무엇을", "", dev.strip(), ""]
     return "\n".join(out)
@@ -345,8 +407,9 @@ def leftovers(target_root: str | Path, changes: list[dict]) -> list[dict]:
 
 
 def check(target_root: str | Path, policies: list[str] | None = None, changes: list[dict] | None = None,
-          user_words: str | None = None) -> dict:
+          user_words: str | None = None, bases: list[str] | None = None, extra_sources: list[str] | None = None) -> dict:
     """policies: 대상 폴더의 정책·규칙 문서 (있으면 정책서에 '기존 정책 대조' 절이 있어야 한다).
+    extra_sources: '그대로 따름'이 인용할 수 있는 그 밖의 문서 — 첨부·프로젝트 문서 (이름으로 견준다).
     user_words: 사용자의 말(요청·이어서 보낸 말·질문의 답) — 주면 '사용자 결정' 줄이 그 말을 인용했는지 본다.
     changes: 기획을 고칠 때 바꾼 값 [{"old": "1시간", "new": "2시간", "keep": ["취소 마감"]}] — 옛 값이 남은 곳이 있으면 문제로.
     돌려주는 것: problems(인계를 막음)·notes(참고)는 글 목록 그대로, findings 는 같은 내용을 {"level", "code", "text"} 로,
@@ -390,6 +453,8 @@ def check(target_root: str | Path, policies: list[str] | None = None, changes: l
         problem("external_unverified", "외부 연동 확인 표에 출처가 없는 칸: " + "; ".join(bare[:6])
                 + " — 공식 문서(시험 방법은 개발자 문서)를 열어 URL 을 적거나, 찾지 못했으면 '확인 못 함 — 찾아본 곳'으로 적는다")
     plan = texts["기획서.md"]
+    for code, text in open_question_gaps(plan):
+        problem(code, text)
     req_sec = _section(plan, "요구사항") if plan else ""
     reqs = _ids(_R, req_sec) if plan else []
     if plan and not reqs:
@@ -402,10 +467,14 @@ def check(target_root: str | Path, policies: list[str] | None = None, changes: l
                     + ")를 인용해 그대로 따름·변경·신규(추천)과 상충 여부를 표로 쓴다")
     if policy and "|" not in policy:
         note("no_policy_table", "정책서.md 에 표가 없음 — 조건별 결과는 표(결정표)로 쓰면 개발·QA 가 그대로 확인할 수 있음")
-    _check_compare(target_root, policy, policies, problem)
+    # 기획 기준 폴더(bases)도 기존 자산이다 — 빈 저장 폴더만 보면 기준 저장소를 인용한 '그대로 따름'이 막혀 에이전트가 '신규(추천)
+    # — 기존 규칙을 그대로 쓴다'로 적었고(실제 기획: 그런 줄이 20개), 개발 참고의 경로도 확인되지 않았다
+    roots = [target_root, *[b for b in (bases or []) if b]]
+    _check_compare(roots, policy, [*(policies or []), *(extra_sources or [])], problem)
     if user_words is not None:
         _user_decision_check(texts, user_words, problem)
-    _check_dev_map(target_root, policy, problem)
+    _check_dev_map(roots, policy, problem)
+    _check_changes(roots, policy, problem)
     tests = texts["테스트시나리오.md"]
     uncovered = [r for r in reqs if r not in _refs(_R, tests)] if tests else []
     if uncovered:
@@ -560,10 +629,10 @@ def check(target_root: str | Path, policies: list[str] | None = None, changes: l
 _PATHISH = re.compile(r"`?([\w.@-]+(?:/[\w.@\[\]()-]+)+/?)`?")
 
 
-def _check_dev_map(target_root, policy: str, problem) -> None:
-    """대상 폴더에 코드가 있으면 정책서 '개발 참고'에 '어느 저장소·모듈의 어느 파일에 무엇을' 표가 있고, 거기 적은 경로가 실제로
-    있어야 한다 — 길잡이 없는 '개발 참고'(사용자가 어느 모듈을 손대야 하는지 모름)와 지어낸 경로를 막는다. 뜻은 보지 않는다."""
-    src = sources(target_root)
+def _check_dev_map(roots: list, policy: str, problem) -> None:
+    """대상 폴더(또는 기획 기준 폴더)에 코드가 있으면 정책서 '개발 참고'에 '어느 저장소·모듈의 어느 파일에 무엇을' 표가 있고, 거기 적은
+    경로가 실제로 있어야 한다 — 길잡이 없는 '개발 참고'(사용자가 어느 모듈을 손대야 하는지 모름)와 지어낸 경로를 막는다. 뜻은 보지 않는다."""
+    src = sources_all(roots)
     if not src["code"]:
         return
     sec = _section(policy, "개발 참고") if policy else ""
@@ -573,7 +642,6 @@ def _check_dev_map(target_root, policy: str, problem) -> None:
         problem("dev_map_missing", "정책서 '개발 참고'에 어디에 무엇을 하는지 표가 없음 — 머리글 '저장소·모듈 | 파일·폴더 | 할 일 | 새로/수정 | 근거' 로, "
                 "코드에서 찾은 실제 경로(대상 폴더 기준)를 적는다. 이 폴더에 없는 저장소는 '이 폴더에 없음'과 필요한 것만")
         return
-    root = Path(target_root)
     bad = []
     for head, rows in want:
         fi = next((k for k, c in enumerate(head) if "파일" in c or "폴더" in c or "경로" in c), None)
@@ -585,11 +653,75 @@ def _check_dev_map(target_root, policy: str, problem) -> None:
                 rel = m.group(1).strip("`").rstrip("/")
                 if "(새로)" in cell or "새로" in (c[-2] if len(c) > 1 else "") or "://" in cell:
                     continue
-                if not (root / rel).exists() and not any(p.endswith(rel) or p.startswith(rel + "/") for p in src["code"]):
+                if not any((Path(r) / rel).exists() for r in _as_roots(roots)) and not any(p.endswith(rel) or p.startswith(rel + "/") for p in src["code"]):
                     bad.append(rel)
     if bad:
         problem("dev_map_bad_path", "개발 참고 표의 경로가 대상 폴더에 없음: " + ", ".join(sorted(set(bad))[:6])
                 + " — 실제 경로로 고치거나, 새로 만들 파일이면 그 줄의 '새로/수정' 칸에 '새로'라고 적는다")
+
+
+# ---- 기존 것을 바꾸는 곳 — 실제 기획: 요청에 없던 화면 이름 바꾸기·다른 앱 설정 고치기가 '변경'으로 섞여, 사용자가 '현재 기반으로
+# 꼭 바꿀 것만 바꿔야 하는데 너무 마음대로 기획했다'고 했다. 뜻은 툴킷이 판단하지 않는다 — 바꾸는 줄마다 왜 바꾸는지 셋 중 하나로
+# 밝히게 하고(요청·필요·제안), '제안'(안 바꿔도 이번 기능이 된다)은 열린 질문으로 사용자가 고르게 한다 (추천은 그대로 둠).
+CHANGE_WHY = ("요청", "필요", "제안")
+
+
+def _check_changes(roots: list, policy: str, problem) -> None:
+    if not policy:
+        return
+    s = sources_all(roots)
+    if not s["code"] and not s["docs"]:  # 새 프로젝트 — 바꿀 기존 것이 없다
+        return
+    untagged, unasked = [], []
+    sec = _section(policy, "기존 정책")
+    for _head, rows in _tables(sec):
+        for c in rows:
+            cell = next((x for x in c if x.strip().startswith("변경")), None)
+            if cell is None:
+                continue
+            why = re.search(r"(요청|필요|제안)\s*[:：]", cell)
+            if not why:
+                untagged.append((c[0] if c else "")[:40])
+            elif why.group(1) == "제안" and not _ids("Q", " ".join(c)):
+                unasked.append((c[0] if c else "")[:40])
+    for head, rows in _tables(_section(policy, "개발 참고")):
+        ki = next((k for k, x in enumerate(head) if "새로" in x or "수정" in x), None)
+        if ki is None:
+            continue
+        for c in rows:
+            if len(c) > ki and c[ki].strip().startswith("수정"):
+                text = " ".join(c)
+                why = re.search(r"(요청|필요|제안)\s*[:：]", text)
+                if not why and not _ids("R", text):
+                    untagged.append((c[1] if len(c) > 1 else c[0])[:50])
+                elif why and why.group(1) == "제안" and not _ids("Q", text):
+                    unasked.append((c[1] if len(c) > 1 else c[0])[:50])
+    # 기존 코드 파일을 '사용'·'수정'한다는 줄은 그 자리(파일:줄)를 근거로 — 실제 기획: '업로더 사용'이라 적었는데 그 업로더는 화면
+    # 첨부만 받아 큰 피드 파일에는 맞지 않았다 (줄을 열어 보지 않은 '사용'). 폴더·새 파일은 보지 않는다
+    unlined = []
+    for head, rows in _tables(_section(policy, "개발 참고")):
+        ki = next((k for k, x in enumerate(head) if "새로" in x or "수정" in x or "사용" in x), None)
+        fi = next((k for k, x in enumerate(head) if "파일" in x or "경로" in x), None)
+        if ki is None or fi is None:
+            continue
+        for c in rows:
+            if len(c) <= max(ki, fi) or c[ki].strip()[:2] not in ("사용", "수정"):
+                continue
+            path = c[fi].strip().strip("`")
+            if not re.search(r"\.[A-Za-z]{1,5}$", path) or path.endswith("/"):
+                continue  # 폴더 — 줄이 없다
+            if not re.search(r":\d+|\b\d+\s*[-~]\s*\d+\s*행|\b\d+\s*행|L\d+", " ".join(c)):
+                unlined.append(Path(path).name)
+    if unlined:
+        problem("dev_use_without_line", "개발 참고의 '사용'·'수정' 줄에 기존 코드의 줄 번호가 없음: " + ", ".join(unlined[:6])
+                + " — 부를 함수·설정·고칠 곳의 파일:줄을 근거 칸에 적는다 (그 함수가 이번 용도에 맞는지 열어 본 뒤). 맞지 않으면 '새로'로")
+    if untagged:
+        problem("change_without_reason", "기존 것을 바꾸는데 왜 바꾸는지 없는 줄: " + "; ".join(untagged[:6])
+                + " — '요청:'(사용자가 시킴 — 그 말을 인용) · '필요:'(안 바꾸면 이번 기능이 안 됨 — 어느 R 이 막히는지) · '제안:'(안 바꿔도 됨 "
+                "— 열린 질문 Q 로 묻고 추천은 그대로 둠) 중 하나로 적는다. 개발 참고의 '수정' 줄은 관련 R 번호로도 된다")
+    if unasked:
+        problem("change_suggestion_unasked", "'제안'으로 바꾸는 줄에 열린 질문 번호가 없음: " + "; ".join(unasked[:6])
+                + " — 안 바꿔도 되는 것은 기획서 '열린 질문·가정'에 Q 로 묻고(추천: 그대로 둠) 그 줄에 Q 번호를 적는다")
 
 
 # ---- 그림과 규칙 — 판정이 깊이마다 짚은 약점: 스탬프 9개인데 교환 단추가 켜진 그림(정책은 10개부터).
@@ -701,7 +833,7 @@ def _user_decision_check(texts: dict, user_words: str, problem) -> None:
                 + " — 사용자의 말을 따옴표로 그대로 인용한다. 사용자가 말하지 않았으면 '신규(추천)' 또는 '가정(기존 문서 없음)'과 열린 질문 Q 로")
 
 
-def _check_compare(target_root, policy: str, policies: list[str] | None, problem) -> None:
+def _check_compare(roots: list, policy: str, policies: list[str] | None, problem) -> None:
     """'기존 정책 대조' 표 — 상태는 정해진 다섯 말 중 하나. '그대로 따름'은 실제로 있는 문서·코드를 인용해야 한다:
     기존 문서가 없는데 가정을 '기존 정책'처럼 쓰면 읽는 사람이 확인된 규칙으로 믿는다 (가정은 '가정(기존 문서 없음)')."""
     sec = _section(policy, "기존 정책") if policy else ""
@@ -733,7 +865,7 @@ def _check_compare(target_root, policy: str, policies: list[str] | None, problem
                 + " — " + "·".join(f"'{s}'" for s in STATUSES) + " 중 하나로")
     if not follow:
         return
-    src = sources(target_root)
+    src = sources_all(roots)
     known = [*(policies or []), *src["docs"], *src["code"]]
     if not known and not src["truncated"]:
         problem("follow_without_source", f"'그대로 따름'이 {len(follow)}줄인데 대상 폴더에 기존 문서·코드가 없음 — 확인된 기존 정책이 "

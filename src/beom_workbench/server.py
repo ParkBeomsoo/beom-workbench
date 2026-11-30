@@ -25,3 +25,82 @@ mcp = MCPServer(
         "포팅 완료는 wb_port_finish 가 발급한 판정으로만 보고합니다. 자세한 절차는 beom-workbench 스킬을 따르세요."
     ),
 )
+
+
+# ---------------------------------------------------------------- 진행 중에 보낸 사용자 말 — 다음 도구 응답에 바로 싣는다
+# 에이전트는 라운드 지시를 한 번 받고 라운드가 끝날 때까지 돈다. 그사이 사용자가 보낸 말(질문·고칠 점)을 다음 라운드까지 미루면
+# 질문 하나에 몇 분을 기다렸다 (흐름 시험 185: 기획 작성 중 질문이 200초 뒤에 답을 받았다). 에이전트가 툴킷 도구를 부를 때마다
+# 아직 전하지 않은 말이 있으면 그 응답에 실어 전하고 전한 것으로 표시한다 (다음 라운드에 다시 싣지 않는다).
+RELAY_HOW = ("사용자가 진행 중에 보낸 말이다 — 먼저 읽는다. 사용법·이유·지금 상태를 묻는 질문이면 다음 도구를 부르기 전에 지금 바로 한두 줄로 "
+             "답한다 (글로 쓰면 사용자 화면에 바로 보인다 — 라운드 끝 보고까지 미루지 않는다). 그다음 하던 일을 그대로 잇는다. 고칠 점이면 반영한다: 요구사항·범위가 바뀌면 요구사항·합격 케이스·계획을 고쳐 사용자 확인을 받고(라운드를 끝낸다), "
+             "승인된 범위 안의 고침이면 고치고 다시 검증한다. 기획이면 관련 문서를 모두 맞추고 다시 점검한다. "
+             "지금 작업과 이어지지 않는 새 일(이번 요청과 상관없는 다른 기능·화면·프로그램을 새로 만들자는 말)이면 바로 만들지 않고 어디에 둘지 먼저 묻는다 — 지금 작업을 고치거나 넓히는 말(옵션·항목·조건 추가 등)은 묻지 않고 반영한다 (wb_person_ask must: true, blocks: 'message' — '추천대로 진행' 실행도): 이 작업에 더해 함께 만들기 · 지금 일을 마친 뒤 이어서(인계 follow_ups 에 그 말을 그대로 남기면 사용자가 단추로 잇는다) · 따로 새 작업으로 — 지금 진행 정도와 추천·까닭과 함께. 더하기로 하면 요구사항·합격 케이스·계획을 고쳐 확인받는다.")
+_NOT_RELAYED = {"wb_action_approve"}  # 권한 처리기 — 글자 블록 하나만 돌려준다
+
+
+def relay_user_words(name: str, out):
+    import os
+    rid = os.environ.get("BEOM_WORKBENCH_RUN")
+    if not rid or not isinstance(out, dict) or name in _NOT_RELAYED:
+        return out
+    from beom_workbench.core import inbox
+    try:
+        run = inbox.load_run(settings, rid)
+    except Exception:  # noqa: BLE001 — 기록을 못 읽으면 그대로
+        return out
+    pend = [m for m in run.get("messages") or [] if not m.get("delivered") and m.get("from") not in ("edit", "decision", "approve_with")
+            and not m.get("queued") and str(m.get("text") or "").strip()]  # 대기열에 넣은 말은 다음 라운드에
+    if not pend:
+        return out
+    keys = {(m.get("at"), m.get("text")) for m in pend}
+
+    def put(r):
+        for m in r.get("messages") or []:
+            if (m.get("at"), m.get("text")) in keys:
+                m["delivered"] = True
+                m["relayed"] = True
+    inbox.update_run(settings, rid, put)
+    inbox.log(settings, rid, "note", tone="", text="진행 중에 보내신 말을 에이전트에게 바로 전했습니다")
+    return {**out, "user_message": {"text": "\n".join(str(m["text"]) for m in pend), "how": RELAY_HOW}}
+
+
+_RUN_HIDDEN: list = []
+
+
+def _hidden_here() -> frozenset:
+    """자동 실행의 도구 서버면 그 모드에서 쓰지 않는 도구 (core/toolsets) — 실행 밖(사람이 직접 쓰는 분석 세션)은 모두 보인다."""
+    if not _RUN_HIDDEN:
+        import os
+        rid, out = os.environ.get("BEOM_WORKBENCH_RUN"), frozenset()
+        if rid:
+            try:
+                from beom_workbench.core import inbox, toolsets
+                out = toolsets.hidden(inbox.load_run(settings, rid).get("mode"))
+            except Exception:  # noqa: BLE001 — 실행 기록을 못 읽으면 감추지 않는다 (도구가 모자라는 것보다 낫다)
+                out = frozenset()
+        _RUN_HIDDEN.append(out)
+    return _RUN_HIDDEN[0]
+
+
+def _relaying_tool(*a, **k):
+    import functools
+    import inspect
+    deco = _plain_tool(*a, **k)
+
+    def register(fn):
+        if fn.__name__ in _hidden_here():  # 이 실행의 흐름에 없는 도구 — 등록하지 않는다 (함수는 그대로 둔다)
+            return fn
+        if inspect.iscoroutinefunction(fn):
+            @functools.wraps(fn)
+            async def inner(*x, **y):
+                return relay_user_words(fn.__name__, await fn(*x, **y))
+        else:
+            @functools.wraps(fn)
+            def inner(*x, **y):
+                return relay_user_words(fn.__name__, fn(*x, **y))
+        return deco(inner)
+    return register
+
+
+_plain_tool = mcp.tool
+mcp.tool = _relaying_tool

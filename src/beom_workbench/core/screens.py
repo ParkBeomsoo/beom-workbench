@@ -51,9 +51,12 @@ def page_spec(spec: dict, url: str | None, root, out: str, file_base: str | None
     else:
         raise ToolError("invalid_request", "화면 케이스에는 screen.file(로컬 파일) 또는 screen.path + 서버 주소(*_url)가 필요함")
     acts = spec.get("actions") or []
+    if isinstance(acts, list):  # 선택 칸 고르기 — fill 이 select 의 값도 바꾼다 (실험 177: 고르는 동작이 없다고 보고 키보드 ↓ 로 돌아갔다)
+        acts = [{**{k: v for k, v in a.items() if k != "select"}, "fill": a["select"]} if isinstance(a, dict) and "select" in a else a
+                for a in acts]
     if not isinstance(acts, list) or any(not isinstance(a, dict) or not (set(a) & {"fill", "click", "dblclick", "press", "wait_ms", "dialog"})
                                          or set(a) - {"fill", "value", "click", "dblclick", "press", "on", "wait_ms", "dialog"} for a in acts):
-        raise ToolError("invalid_request", "웹 화면의 actions 는 [{fill, value} | {click} | {dblclick} | {press, on?} | {wait_ms} | "
+        raise ToolError("invalid_request", "웹 화면의 actions 는 [{fill, value} (선택 칸도 — {select, value} 도 된다) | {click} | {dblclick} | {press, on?} | {wait_ms} | "
                                            "{dialog: accept·dismiss·prompt 에 넣을 글}] 목록")
     return {"url": target, "out": out, "width": int(spec.get("width") or w), "height": int(spec.get("height") or h),
             "wait_ms": int(spec.get("wait_ms") or 800), "actions": acts[:30], **({"audit": True} if spec.get("audit") else {})}
@@ -174,4 +177,5 @@ def to_result(r: dict) -> dict:
                      "selectors_missing": r.get("selectors_missing", []), "errors": (r.get("errors") or [])[:5],
                      **({"dialogs": r["dialogs"][:5]} if r.get("dialogs") else {})},
             "screenshot": r.get("out") if loaded else None,
+            **({"controls": r["controls"]} if loaded and r.get("controls") else {}),  # 화면에 보인 단추와 동작이 누른 단추
             **({} if loaded else {"error": "; ".join(r.get("errors") or ["페이지를 열지 못함"])[:300]})}

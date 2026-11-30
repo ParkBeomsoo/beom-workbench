@@ -9,7 +9,7 @@ const MOD = IS_MAC ? "⌘" : "Ctrl";
 // 남거나 두 번 보내진다. 모든 입력의 Enter 처리보다 먼저(캡처 단계) 한 곳에서 막는다
 document.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.isComposing || e.keyCode === 229)) e.stopImmediatePropagation(); }, true);
 const S = { runs: [], agents: [], kinds: {}, policy: {}, current: null, detail: null, tab: "progress", mode: "request",
-  draft: { request: "", target_root: "", context_dir: "", source: "", feature: "", agent: "claude", model: "", effort: "", max_rounds: 0, confirm_at: "start", depth: "standard",
+  draft: { request: "", target_root: "", context_dir: "", source: "", feature: "", agent: "claude", model: "", effort: "", max_rounds: 0, confirm_at: "start", manual: false, depth: "standard",
            auth: "subscription", plan_approval: true, policy: null }, permModes: [], preparing: false,
   changes: null, file: null, sig: { feed: "", right: "", side: "" }, startedAt: null };
 
@@ -117,7 +117,7 @@ const ICONS = {
   agent: '<rect x="4.5" y="8" width="15" height="11" rx="3"/><path d="M12 4.5V8M9.5 12.5v1.5M14.5 12.5v1.5"/>',
   play: '<path d="M8.5 6.3v11.4a.8.8 0 0 0 1.2.7l9.1-5.7a.8.8 0 0 0 0-1.4L9.7 5.6a.8.8 0 0 0-1.2.7z"/>',
   clip: '<path d="m19.5 11.5-7.8 7.8a4.6 4.6 0 0 1-6.5-6.5l8.3-8.3a3.1 3.1 0 0 1 4.4 4.4l-8.1 8.1a1.5 1.5 0 0 1-2.2-2.2l7.3-7.3"/>',
-  gauge: '<path d="M4.5 16.5a7.5 7.5 0 0 1 15 0"/><path d="m12 16.5 3.4-4.4"/><path d="M4.5 16.5h1.5M18 16.5h1.5"/>',
+  gauge: '<path d="M12 4 20 8.2 12 12.4 4 8.2z"/><path d="m4 12 8 4.2 8-4.2"/><path d="m4 15.8 8 4.2 8-4.2"/>',  // 깊이 — 겹친 층 (반원 계기판은 아래가 잘린 아이콘처럼 보였다)
   book: '<path d="M5.5 5.5a2 2 0 0 1 2-2H18v14H7.5a2 2 0 0 0-2 2z"/><path d="M5.5 19.5a2 2 0 0 0 2 1H18v-3.5"/>',
   spark: '<path d="M10 7h9.5M10 12h9.5M10 17h9.5"/><path d="m4.5 7 1.3 1.3L8 6M4.5 12l1.3 1.3L8 11M4.5 17l1.3 1.3L8 16"/>',
   branch: '<circle cx="7" cy="6" r="2"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="7.5" r="2"/><path d="M7 8v8M17 9.5c0 4.3-4 4.4-8.4 7.2"/>',
@@ -309,7 +309,7 @@ function permMenu(anchor, policy, set, openDetail) {
 function policyRows(policy, set) {
   // 'shared'(기존 공통 부품 수정)는 계획에서 신고·승인하는 것 — 권한 표에서 미리 정하지 않는다 (작업 중 카드의 '항상'으로만)
   return h("div", { class: "prow-list" }, ...Object.entries(S.kinds).filter(([k]) => k !== "shared").map(([k, t]) => h("div", { class: "prow" },
-    h("span", { text: t }), segmented([["allow", "허용"], ["ask", "확인"], ["refuse", "거절"]], policy[k], (v) => set({ ...policy, [k]: v })))));
+    h("span", { text: t }), segmented([["allow", "허용"], ["ask", "확인"], ["refuse", "거절"]], policy[k] || "ask", (v) => set({ ...policy, [k]: v })))));
 }
 
 // 저장 공간 — 어디에 무엇이 얼마나, 휴지통, 자동 정리
@@ -397,7 +397,7 @@ async function retryRun(id) {
   S.mode = v.mode; S.agentPicked = true;
   Object.assign(S.draft, { name: v.name || "", request: v.request, attachments: v.attachments, target_root: v.target_root, context_dir: v.context_dir,
     source: v.source, feature: v.feature, agent: v.agent || S.draft.agent, model: v.model || "", effort: v.effort || "",
-    policy: v.policy || S.draft.policy, max_rounds: v.max_rounds || 0, confirm_at: v.confirm_at || "start", auth: v.auth || S.draft.auth,
+    policy: v.policy || S.draft.policy, max_rounds: v.max_rounds || 0, confirm_at: v.confirm_at || "start", manual: !!v.manual, auth: v.auth || S.draft.auth,
     plan_approval: v.plan_approval !== false });
   checkLinks(v.attachments.filter((a) => /^https?:\/\//.test(a)));
   renderHome();
@@ -407,7 +407,7 @@ async function retryRun(id) {
 
 // ---------------------------------------------------------------- 사이드바
 function renderSide() {
-  const sig = JSON.stringify([S.runs, S.current, S.agents, S.showHidden, S.sandbox, S.engines, S.runQ]);
+  const sig = JSON.stringify([S.runs, S.current, S.agents, S.showHidden, S.sandbox, S.engines, S.tools, S.runQ]);
   if (sig === S.sig.side) return; S.sig.side = sig;
   const box = $("#runs"); box.replaceChildren();
   // 작업이 많아지면 찾기 — 이름·모드·상태·폴더에서 (숨긴 항목도 함께 찾는다)
@@ -434,7 +434,9 @@ function renderSide() {
   const ag = $("#agents"); ag.replaceChildren();
   const missing = S.agents.filter((a) => !a.exe && a.install);
   const sb = S.sandbox || {}, sbMissing = !sb.ready && sb.install && !missing.some((a) => a.install === sb.install) ? 1 : 0;
-  const en = S.engines || { ready: true }, enMissing = !en.ready && en.install ? 1 : 0;
+  const en = S.engines || { ready: true };
+  const reqMissing = (S.tools || []).filter((c) => c.required && !c.installed).length;
+  const enMissing = reqMissing ? 1 : !en.ready && en.install ? 1 : 0;  // 필수 도구 묶음 하나로 센다
   if (missing.length + sbMissing + enMissing > 1) ag.append(h("button", { class: "agent-setup", title: [...missing.map((a) => a.install), sbMissing ? sb.install : ""].filter(Boolean).join("\n"),
     onclick: () => call("installAgents").then((r) => r.ok && r.data.opened && toast(`터미널에서 ${r.data.agents.join(", ")} 설치가 끝나면 창으로 돌아오세요 — 자동으로 다시 확인합니다`, 7000)) },
     sbMissing || enMissing ? `처음 설정 ${missing.length + sbMissing + enMissing}개 한 번에 설치` : `없는 에이전트 ${missing.length}개 한 번에 설치`));
@@ -447,7 +449,7 @@ function renderSide() {
   }
   // 도구 — 에이전트 말고 툴킷이 쓰는 것(격리 실행·분석 엔진)을 한 줄로. 없는 것이 있으면 [설치] 한 번, 누르면 항목별로
   const tools = toolList(sb, en);
-  const need = tools.filter((x) => !x.ready), canInstall = need.filter((x) => x.install);
+  const need = tools.filter((x) => !x.ready && !x.optional), canInstall = need.filter((x) => x.install);  // 선택 도구는 '설치 필요'로 세지 않는다
   ag.append(h("div", { class: "agent toolsrow" + (need.length ? "" : " ok"), title: t("눌러서 항목별로 보기"), onclick: (e) => toolsPop(e.currentTarget, tools) }, h("i"),
     h("span", { class: "an", text: "도구" }),
     h("span", { class: "as", text: need.length ? t("{0}개 설치 필요").replace("{0}", need.length) : t("준비됨") }),
@@ -457,19 +459,47 @@ function toolList(sb, en) {
   const done = (r) => r.ok && toast("터미널에서 설치가 끝나면 창으로 돌아오세요 — 자동으로 다시 확인합니다", 6000);
   const out = [{ name: "격리 실행", ready: !!sb.ready, what: "에이전트가 실행하는 명령을 운영체제 샌드박스 안에서 돌립니다 — 대상 폴더·임시 폴더·도구 캐시 밖에는 쓰지 못합니다",
     note: [sb.how, sb.note].filter(Boolean).join(" "), cmd: sb.install, install: !sb.ready && sb.install ? () => call("installSandbox").then(done) : null }];
-  if (S.engines) out.push({ name: "분석 엔진", ready: !!en.ready, what: "레퍼런스 모드에서 원본 저장소를 분석해 옮길 범위를 찾습니다",
+  // 툴킷이 쓰는 도구 전체 — 필수는 [설치] 한 번에, 선택은 항목별로 (예전엔 분석 엔진 둘만 보여 언어 서버·디자인 검출기·프로젝트 도구는 명령줄로만 받았다)
+  const cat = S.tools || [];
+  if (cat.length) {
+    const req = cat.filter((c) => c.required), need = req.filter((c) => !c.installed);
+    out.push({ name: "필수 도구", ready: !need.length, what: req.map((c) => c.name).join(" · "),
+      note: need.length ? "없는 것: " + need.map((c) => c.name).join(", ") : "", install: need.length ? () => call("installTools", JSON.stringify(need.map((c) => c.id))).then(done) : null });
+    for (const c of cat.filter((x) => !x.required)) out.push({ id: c.id, name: c.name, ready: !!c.installed, what: c.why || "", optional: true,
+      can: !c.installed && !c.blocked && c.kind !== "manual",
+      note: c.blocked || (c.kind === "manual" && !c.installed ? c.hint || "" : ""),
+      install: !c.installed && !c.blocked && c.kind !== "manual" ? () => call("installTools", JSON.stringify([c.id])).then(done) : null });
+  } else if (S.engines) out.push({ name: "분석 엔진", ready: !!en.ready, what: "원본 저장소의 구조·진입점·데이터 흐름을 분석합니다",
     note: en.ready ? "" : en.note || "", cmd: en.install, install: !en.ready && en.install ? () => call("installEngines").then(done) : null });
   return out;
 }
 function toolsPop(anchor, tools) {
-  popover(anchor, { width: 340, content: h("div", { class: "toolpop" },
-    h("div", { class: "pt", text: "도구" }),
-    ...tools.map((x) => h("div", { class: "orow" },
+  const row = (x) => h("div", { class: "orow" },
       h("div", {}, h("b", {}, h("i", { class: "tdot" + (x.ready ? " ok" : "") }), x.name), h("span", { text: x.what }),
         x.note ? h("span", { class: "tnote", text: x.note }) : null),
       x.ready ? h("span", { class: "tstat", text: "준비됨" })
-        : x.install ? h("button", { class: "btn sm", title: x.cmd || "", onclick: (e) => { e.stopPropagation(); x.install(); closePop(); } }, "설치")
-          : h("span", { class: "tstat", text: "설치 필요" })))) });
+        : x.install ? h("button", { class: "btn sm", title: x.cmd || "", onclick: (e) => { e.stopPropagation(); x.install(); closePop(); } }, x.optional ? "받기" : "설치")
+          : h("span", { class: "tstat", text: x.optional ? "직접 설치" : "설치 필요" }));
+  const must = tools.filter((x) => !x.optional), opt = tools.filter((x) => x.optional);
+  // 선택 도구 — 체크해서 여럿을 고른 뒤 한 번에 받는다 (하나씩 받기 단추도 그대로)
+  const picked = new Set();
+  const getSel = h("button", { class: "btn sm primary", disabled: true }, "고른 것 받기");
+  const sync = () => { getSel.disabled = !picked.size; getSel.textContent = picked.size ? `고른 것 받기 (${picked.size})` : "고른 것 받기"; };
+  getSel.onclick = (e) => { e.stopPropagation(); call("installTools", JSON.stringify([...picked])).then((r) => r.ok && toast("터미널에서 설치가 끝나면 창으로 돌아오세요 — 자동으로 다시 확인합니다", 6000)); closePop(); };
+  const optRow = (x) => {
+    const el = row(x);
+    if (x.can) {
+      const cb = h("input", { type: "checkbox", class: "tpick", title: "고르기", onclick: (e) => e.stopPropagation(),
+        onchange: (e) => { if (e.target.checked) picked.add(x.id); else picked.delete(x.id); sync(); } });
+      const name = el.querySelector("b"); if (name) name.prepend(cb); else el.prepend(cb);  // 이름 줄 안에 — 줄 칸 배치가 흐트러지지 않게
+    }
+    return el;
+  };
+  popover(anchor, { width: 400, content: h("div", { class: "toolpop" },
+    h("div", { class: "pt", text: "도구 — 툴킷이 쓰는 것" }), ...must.map(row),
+    opt.length ? h("div", { class: "pt sub" }, h("span", { text: "선택 — 필요한 것만 골라 받기 (언어 서버·격리 실행·프로젝트 도구·Claude Code 연동)" })) : null,
+    ...opt.map(optRow),
+    opt.some((x) => x.can) ? h("div", { class: "tsel" }, getSel) : null) });
 }
 
 // ---------------------------------------------------------------- 홈
@@ -482,10 +512,17 @@ const EXAMPLES = [
 function shortcutBanner() {
   const sc = S.shortcut;
   if (!sc || !sc.supported || sc.dismissed || (sc.installed && sc.installed.start)) return null;
-  const add = async (where) => { const r = await call("installShortcut", where); if (r.ok) { toast("바로가기를 만들었습니다 — 시작 메뉴 검색에서 beom 으로 찾을 수 있어요"); S.shortcut = (await call("shortcutStatus")).data; renderHome(); } };
+  const done = IS_MAC ? "응용 프로그램에 추가했습니다 — Launchpad·Spotlight 에서 beom 으로 찾을 수 있어요"
+    : "바로가기를 만들었습니다 — 시작 메뉴 검색에서 beom 으로 찾을 수 있어요";
+  const add = async (where) => { const r = await call("installShortcut", where); if (r.ok) { toast(done); S.shortcut = (await call("shortcutStatus")).data; renderHome(); } };
+  const close = h("button", { class: "btn quiet sm", onclick: async () => { await call("dismissShortcut"); S.shortcut.dismissed = true; renderHome(); } }, "닫기");
+  if (IS_MAC)  // macOS 는 바로가기가 아니라 ~/Applications 의 앱 하나 — 시작 메뉴·바탕화면이 없다
+    return h("div", { class: "banner" }, ico("book"),
+      h("div", {}, h("b", { text: "Launchpad·Spotlight 에서 바로 열 수 있게 할까요?" }), h("span", { text: "응용 프로그램 폴더(~/Applications)에 앱을 추가합니다. Dock 에 끌어 두면 한 번에 열 수 있고, 언제든 지울 수 있습니다." })),
+      close, h("button", { class: "btn primary sm", onclick: () => add("start") }, "응용 프로그램에 추가"));
   return h("div", { class: "banner" }, ico("book"),
     h("div", {}, h("b", { text: "검색이나 바탕화면에서 바로 열 수 있게 할까요?" }), h("span", { text: "시작 메뉴와 바탕화면에 바로가기를 만듭니다. 언제든 지울 수 있습니다." })),
-    h("button", { class: "btn quiet sm", onclick: async () => { await call("dismissShortcut"); S.shortcut.dismissed = true; renderHome(); } }, "닫기"),
+    close,
     h("button", { class: "btn sm", onclick: () => add("start") }, "시작 메뉴만"),
     h("button", { class: "btn primary sm", onclick: () => add("start,desktop") }, "둘 다 만들기"));
 }
@@ -551,7 +588,9 @@ function renderHome() {
     reference: "가져올 기능과 바꿀 점을 적어 주세요 — 예) 이 기능을 참고해 우리 서비스 구조에 맞게, 우리 검색 엔진 기준으로",
     plan: "기획할 기능·서비스를 적어 주세요 — 누가 쓰는지, 왜 필요한지, 꼭 지킬 규칙. 기존 기획서·정책 문서·참고 링크를 붙이면 그 위에서 이어 갑니다.",
     free: "에이전트에게 바로 시킬 일을 적어 주세요 — 우리 절차 없이 그대로 전달합니다." };
-  const ta = h("textarea", { id: "homeText", placeholder: PH[S.mode] || PH.request, oninput: (e) => { d.request = e.target.value; } });
+  // Enter 로 시작, Shift+Enter 로 줄바꿈 — 대화 입력창과 같게 (한글 조합 중 Enter 는 위 캡처 단계에서 걸러진다)
+  const ta = h("textarea", { id: "homeText", placeholder: PH[S.mode] || PH.request, oninput: (e) => { d.request = e.target.value; },
+    onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey && !modKey(e) && !e.altKey) { e.preventDefault(); if (!S.preparing) create(); } } });
   ta.value = d.request;
   ta.addEventListener("input", () => { const b = document.querySelector(".homebox .send"); if (b && req) b.disabled = S.preparing || (!d.request.trim() && !(d.attachments || []).length); });
   // 폴더 칸: 이름표는 줄바꿈 없이, 경로는 끝의 두 단계만 (전체 경로는 마우스를 올리면)
@@ -584,7 +623,7 @@ function renderHome() {
       DEPTH_MODES.includes(S.mode) ? pill("gauge", "작업 깊이", "깊이 " + DEPTH_NAME[d.depth || "standard"], (b) => depthMenu(b, S.mode, d.depth, (v) => { d.depth = v; renderHome(); })) : null,
       h("button", { class: "iconbtn", title: "실행 옵션 (라운드·계획 승인·인증·세부 권한)", onclick: (e) => { e.stopPropagation(); optionsPop(e.currentTarget, false); } }, ico("sliders"))),
     h("div", { class: "tr" }, brainBtn,
-      h("button", { class: "send", disabled: S.preparing || !d.request.trim() && S.mode !== "reference" && !(d.attachments || []).length, title: `시작 (${MOD}+Enter)`, onclick: create },
+      h("button", { class: "send", disabled: S.preparing || !d.request.trim() && S.mode !== "reference" && !(d.attachments || []).length, title: "시작 (Enter) — 줄바꿈은 Shift+Enter", onclick: create },
         S.preparing ? h("span", { class: "spin" }) : ico("up"))));
   const wrap = h("div", { class: "homewrap" }, h("div", { class: "homein" },
     shortcutBanner(),
@@ -592,7 +631,7 @@ function renderHome() {
     h("p", { class: "lede", text: { plan: "꼭 필요한 결정만 묻고, 정책·화면·테스트 시나리오가 서로 맞물리는 기획 패키지를 만듭니다.",
       free: "우리 절차 없이 에이전트에게 그대로 맡깁니다." }[S.mode] || "기준을 먼저 합의하고, 그 기준을 채울 때까지 에이전트가 만들고 검증합니다." }),
     h("div", { class: "modes four" },
-      mode("request", "spark", "요청사항으로 만들기", "기준과 계획을 처음에 한 번 확인하면, 그 기준대로 될 때까지 만들고 검증합니다.",
+      mode("request", "spark", "요청사항으로 만들기", "기준과 계획을 정하고, 그 기준대로 될 때까지 만들고 검증합니다 — 계획을 확인받을지, 추천대로 진행할지 고릅니다.",
            "요구사항 → 합격 기준 → 계획 → 구현 → 검증"),
       mode("reference", "branch", "레퍼런스로 만들기", "오픈소스·사내 저장소의 기능을 참고해 내 프로젝트에 맞게 옮기거나 새로 만들고, 기준대로 되는지 확인합니다.",
            "분석 → 범위 → 기준 → 구현 → 비교"),
@@ -625,8 +664,8 @@ function renderHome() {
             if (r.ok) toast("터미널에서 설치가 끝나면 폴더를 다시 골라 확인하세요", 6000); } }, "설치")
             : h("span", { class: "mono", text: n.hint || "" }))))) : null,
     common && S.mode !== "free" ? h("div", { class: "fnote" }, ico("folder"), h("span", { text: `${common}에는 바로 만들지 않고, 그 안에 작업 이름으로 새 폴더를 만들어 그 안에 만듭니다 — 개인 파일과 섞이지 않게` })) : null,
-    h("div", { class: "homehint" }, h("span", { text: `${agentName(d.agent)} · ${modelLabel(d.agent, d.model)}${d.effort ? " · " + effortLabel(d.agent, d.model, d.effort) : ""} · 권한 ${modeLabel(d.policy)} · ${+d.max_rounds ? `최대 ${d.max_rounds}회` : "끝날 때까지"} · ${(d.confirm_at || "start") === "start" ? "처음에 한 번 확인" : "마지막에 한 번 확인"}${DEPTH_MODES.includes(S.mode) ? " · 깊이 " + DEPTH_NAME[d.depth || "standard"] : ""}` }),
-      h("span", { class: "k", text: MOD + " Enter 시작" })),
+    h("div", { class: "homehint" }, h("span", { text: `${agentName(d.agent)} · ${modelLabel(d.agent, d.model)}${d.effort ? " · " + effortLabel(d.agent, d.model, d.effort) : ""} · 권한 ${modeLabel(d.policy)} · ${+d.max_rounds ? `최대 ${d.max_rounds}회` : "끝날 때까지"} · ${(d.confirm_at || "start") === "start" ? "계획 확인 후 개발" : "추천대로 진행"}${MANUAL_MODES.includes(S.mode) && d.manual ? " · 설명서" : ""}${DEPTH_MODES.includes(S.mode) ? " · 깊이 " + DEPTH_NAME[d.depth || "standard"] : ""}` }),
+      h("span", { class: "k", text: "Enter 시작 · Shift+Enter 줄바꿈" })),
     (req || S.mode === "plan") && !d.request ? h("div", { class: "examples" }, ...(S.mode === "plan" ? PLAN_EXAMPLES : EXAMPLES).map((x) => h("div", { class: "ex", onclick: () => { d.request = x; renderHome(); } }, x))) : null,
     S.runs.length ? h("div", { class: "recent" }, h("h4", { text: "최근 작업" }),
       h("div", { class: "rtable" }, ...S.runs.slice(0, 6).map((r) => h("div", { class: "rrow", onclick: () => openRun(r.id) },
@@ -699,14 +738,26 @@ function commonFolder(p) {
 // 작업 깊이 — 만들기·옮기기 실행이 얼마나 조사하고 넓게 만드는지
 // 요청 첫 문장에서 이름 — 경로(C:\work\app, ./src/…)와 그 뒤 '에 있는'·'의' 같은 말을 빼고, 낱말 중간에서 자르지 않는다
 function autoName(text) {
+  // 작업·폴더 이름 — 요청 첫 문장에서 핵심 낱말만 (앞 28자를 자르면 '산출물 관리가 고민인데 지금은 첨부한 파일 같은'처럼 문장 중간이 됐다).
+  // 말끝(…인데·…해줘·…하는)과 군말(음·일단·지금·우리 …)은 빼고, 낱말 끝 조사(가·를·에·로 …)는 떼고, 앞에서 네 낱말까지.
   let s = String(text || "").split(/[.\n?!]/)[0];
-  s = s.replace(/[A-Za-z]:[\\/][^\s]*/g, " ").replace(/(^|\s)[.~]?\/[^\s]+/g, " ")
-    .replace(/^\s*(안에 있는|폴더에 있는|에 있는|폴더의|안의|에서|에|의)\s+/, "").replace(/\s+/g, " ").trim();
-  s = s.replace(/^(모듈|프로젝트|저장소|폴더)(에|의)\s+/, "");
-  if (s.length > 28) { const cut = s.slice(0, 28); s = (cut.lastIndexOf(" ") > 12 ? cut.slice(0, cut.lastIndexOf(" ")) : cut) + "…"; }
-  // 영문·숫자 뒤에 붙은 조사는 뺀다 ('Optimization를…' → 'Optimization…') — 한글 낱말 끝('평가')은 조사인지 알 수 없어 그대로 둔다
-  s = s.replace(/([A-Za-z0-9)])(을|를|은|는|이|가|의|에|에서|으로|로|와|과)(…?)$/, "$1$3").replace(/\s+…$/, "…");
-  return s || "새 프로젝트";
+  s = s.replace(/https?:\/\/\S+/g, " ").replace(/[A-Za-z]:[\\/][^\s]*/g, " ").replace(/(^|\s)[.~]?\/[^\s]+/g, " ").replace(/\[[^\]]*\]/g, " ");
+  const PRED = /(하다|해요|해줘|해주세요|줘|주세요|하려고|하려는|려고|는데|인데|거든|잖아|이고|하고|해서|하면|되면|같은|하는|되는|있는|없는|싶은|싶어|싶다|하게|되게|롭게|럽게|좋게|있게|없게|한|된|할|될|함|임|이야|예요|에요|니다|었어|았어|겠어|있어|없어|했어|했는데|인가|일까|할까|건데|거야|껀데|할껀데)$/;
+  const FILL = /^(음|어|아|그|저|일단|혹시|지금|지금은|현재|그냥|좀|이거|저거|그거|이번|우리|우리가|우리는|내가|제가|나|저는|나는|뭐|약간|진짜|그리고|근데|그래서|또|및|등|것|거|수|때|중|위|이|그런|이런|저런|어떻게|왜|뭘|다른|같이|먼저|다시|이제|요즘|새로|새|실제|전체적으로|전체|정리|모듈|프로젝트|저장소|폴더|솔루션|소스)$/;
+  const PART = /(으로|에서|까지|부터|처럼|보다|이랑|에게|한테|이|가|을|를|은|는|에|의|로|와|과|도|만)$/;
+  const out = [];
+  for (const w0 of s.split(/\s+/)) {
+    const w = w0.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+    if (!w || FILL.test(w) || PRED.test(w) || w.length >= 3 && /[해봐]$/.test(w)) continue;  // '개선해'·'만들어봐' (두 글자 '피해'·'이해'는 낱말)
+    const latin = /^[A-Za-z0-9][A-Za-z0-9.+#-]*[가-힣]+$/.test(w);  // 'Optimization를' → 'Optimization'
+    const k = latin ? w.replace(/[가-힣]+$/, "") : (w.length > 2 && PART.test(w) && w.replace(PART, "").length >= 2 ? w.replace(PART, "") : w);
+    if (!k || FILL.test(k) || PRED.test(k) || k.length < 2 && !/[A-Za-z0-9]/.test(k)) continue;
+    if (!out.includes(k)) out.push(k);
+    if (out.length >= 4) break;
+  }
+  let name = out.join(" ");
+  if (name.length > 24) { const cut = name.slice(0, 24); name = cut.lastIndexOf(" ") > 8 ? cut.slice(0, cut.lastIndexOf(" ")) : cut; }
+  return name || "새 프로젝트";
 }
 const DEPTH_MODES = ["request", "reference", "plan"];
 const DEPTH_NAME = { quick: "간단히", standard: "표준", deep: "깊게" };
@@ -728,6 +779,7 @@ const DEPTH_HINT = {
 };
 function optionsPop(anchor, focusPerm, run) {
   const d = run ? { max_rounds: run.max_rounds, plan_approval: run.plan_approval ?? S.detail.plan_approval, confirm_at: run.confirm_at ?? S.detail.confirm_at,
+    manual: run.manual ?? (S.detail.run && S.detail.run.manual),
     depth: run.depth ?? (S.detail.run && S.detail.run.depth),
     sandbox: run.sandbox ?? (S.detail.run && S.detail.run.sandbox),
     policy: { ...(run.policy || S.detail.policy) }, auth: run.auth } : S.draft;
@@ -751,11 +803,16 @@ function optionsPop(anchor, focusPerm, run) {
           h("span", { text: String(d.max_rounds) }), h("button", { onclick: (e) => { e.stopPropagation(); save({ max_rounds: Math.min(500, +d.max_rounds + 5) }); } }, "+")) : null)),
     DEPTH_MODES.includes(run ? run.mode : S.mode) ? h("div", { class: "orow" }, h("div", {}, h("b", { text: "작업 깊이" }), h("span", { text: depthHint(run ? run.mode : S.mode, d.depth) })),
       segmented([["quick", "간단히"], ["standard", "표준"], ["deep", "깊게"]], d.depth || "standard", (v) => save({ depth: v }))) : null,
-    h("div", { class: "orow" }, h("div", {}, h("b", { text: "사람 확인" }), h("span", { text: (d.confirm_at || "start") === "start"
-        ? "처음에 기준과 계획을 한 번에 확인하면 끝날 때까지 맡깁니다" : "멈추지 않고 만들고 검증한 뒤, 마지막에 한 번 확인합니다" })),
-      segmented([["start", "처음에 한 번"], ["end", "마지막에 한 번"]], d.confirm_at || "start", (v) => save({ confirm_at: v }))),
+    h("div", { class: "orow" }, h("div", {}, h("b", { text: "진행 방식" }), h("span", { text: (d.confirm_at || "start") === "start"
+        ? "기준과 계획을 먼저 확인받고, 승인하면 끝날 때까지 만들고 검증합니다" : "자잘한 결정은 추천안으로 정해 만들고 검증한 뒤, 다 만든 결과를 한 번 확인합니다 — 요청과 규칙이 어긋나는 것처럼 꼭 정할 것만 묻습니다" })),
+      segmented([["start", "계획 확인 후 개발"], ["end", "추천대로 진행"]], d.confirm_at || "start", (v) => save({ confirm_at: v }))),
     (d.confirm_at || "start") === "start" ? h("div", { class: "orow" }, h("div", {}, h("b", { text: "계획도 함께 확인" }), h("span", { text: "기준과 함께 구현 계획도 처음에 확인" })),
       toggle(d.plan_approval === true || d.plan_approval === "true", (v) => save({ plan_approval: v }))) : null,
+    // 프로그램 설명서 — 만드는 모드에서만 고른다 (기획은 기획 패키지, 자유 대화는 만들지 않음). 켜면 인계할 때 툴킷이 작업 폴더에 만든다
+    MANUAL_MODES.includes(run ? run.mode : S.mode) ? h("div", { class: "orow" }, h("div", {}, h("b", { text: "프로그램 설명서" }),
+      h("span", { text: d.manual ? "다 만들어 인계할 때 기능 명세·검증 결과·바뀐 파일을 담은 설명서(HTML)를 작업 폴더에 만듭니다 — PDF 는 인계 카드에서"
+        : "만들지 않습니다 — 켜면 인계할 때 툴킷 기록으로 설명서를 작업 폴더에 만듭니다" })),
+      segmented([["off", "만들지 않음"], ["on", "만들기"]], d.manual ? "on" : "off", (v) => save({ manual: v === "on" }))) : null,
     h("div", { class: "orow" }, h("div", {}, h("b", { text: "격리 실행" }),
       h("span", { text: (S.sandbox || {}).ready ? "에이전트가 실행하는 명령을 운영체제 샌드박스 안에서 — 대상 폴더·임시 폴더·도구 캐시 밖에는 쓰지 못합니다"
         : "이 PC 에 아직 구성되지 않았습니다 — '구성'을 누르면 설치합니다" })),
@@ -818,7 +875,7 @@ async function create() {
   const needLogin = (d.attachments || []).filter((f) => ((S.links || {})[f] || {}).state === "login");
   if (needLogin.length) { toast("로그인이 필요한 링크가 있습니다 — 열린 창에서 로그인하고 가져오거나, 링크를 빼고 시작하세요", 8000); loginLink(needLogin[0]); return; }
   const payload = { mode: S.mode, request: d.request, target_root: d.target_root, context_dir: d.context_dir, source: d.source,
-    feature: d.feature, agent: d.agent, model: d.model, effort: d.effort, confirm_at: d.confirm_at, depth: d.depth || "standard", attachments: d.attachments || [], max_rounds: d.max_rounds, auth: d.auth,
+    feature: d.feature, agent: d.agent, model: d.model, effort: d.effort, confirm_at: d.confirm_at, manual: !!d.manual && MANUAL_MODES.includes(S.mode), depth: d.depth || "standard", attachments: d.attachments || [], max_rounds: d.max_rounds, auth: d.auth,
     plan_approval: d.plan_approval === true || d.plan_approval === "true", policy: d.policy || S.policy, new_branch: d.new_branch !== false,
     sandbox: d.sandbox == null ? null : d.sandbox !== false,  // 정하지 않았으면 이 PC 의 기본값 (Windows 는 끔)
     name: d.name || autoName(d.request || d.feature), auto_name: !d.name };  // 같은 요청으로 새 작업이면 원래 이름
@@ -843,9 +900,9 @@ function renderRun() {
       h("div", { class: "feed", id: "feed" }, h("div", { class: "col", id: "col" })),
       h("div", { class: "composer" }, h("div", { class: "box" },
         h("div", { class: "atts msgatts", id: "msgatts" }),
-        h("textarea", { id: "msg", rows: 1, placeholder: "에이전트에게 지시하거나 고칠 점을 적어 주세요 — 스크린샷은 붙여 넣거나 끌어다 놓아도 됩니다",
+        h("textarea", { id: "msg", rows: 1, placeholder: "에이전트에게 지시하거나 고칠 점을 적어 주세요 — Enter 바로 보내기 · " + (IS_MAC ? "⌘" : "Ctrl") + "+Enter 지금 일이 끝난 뒤 보내기",
           oninput: (e) => { e.target.style.height = "auto"; e.target.style.height = Math.min(180, e.target.scrollHeight) + "px"; },
-          onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMsg(); } },
+          onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMsg(modKey(e)); } },
           onkeyup: () => updateSendMode() }),
         h("div", { class: "bar", id: "cbar" }))));
     drawMsgAtts();  // 불러오는 동안 끌어다 놓은 첨부
@@ -1001,14 +1058,16 @@ async function sendAndGo(text) {
   const id = S.current, r = await call("sendMessage", id, text, "[]");
   if (!r.ok || id !== S.current) return;
   if (!S.detail.running) { const st = await call("start", id); if (st.ok) { S.startedAt = Date.now(); toast("보냈습니다 — 이어서 진행합니다"); } }
-  else toast("다음 라운드에 전달합니다");
+  else toast("보냈습니다 — 에이전트가 다음 단계에서 바로 읽습니다");
   refresh();
 }
-async function sendMsg() {
+// Enter = 바로 보내기(진행 중이면 에이전트의 다음 도구 호출 때 전한다) · Ctrl(⌘)+Enter = 대기열(지금 하는 일이 끝난 뒤 다음 라운드에)
+async function sendMsg(queue) {
   const t = $("#msg"); const text = t.value.trim(), atts = S.msgAtts || [], id = S.current; if ((!text && !atts.length) || S.sending) return;
   S.sending = true;  // 두 번 눌러 두 번 보내지 않게
+  const later = !!queue && S.detail && S.detail.running;
   let r;
-  try { r = await call("sendMessage", id, text, JSON.stringify(atts)); } finally { S.sending = false; }
+  try { r = await call(later ? "queueMessage" : "sendMessage", id, text, JSON.stringify(atts)); } finally { S.sending = false; }
   if (id !== S.current) return;  // 보내는 사이 다른 실행으로 옮겼다 — 그 실행의 입력·첨부는 건드리지 않는다
   if (r.ok) { S.msgAtts = []; drawMsgAtts(); if ((r.data.notes || []).length) toast(r.data.notes.join(" / "), 8000); }
   if (r.ok && !S.detail.running && !S.edit) {  // 멈췄거나 끝난 실행에 보내면 대화처럼 바로 이어서 진행
@@ -1016,7 +1075,9 @@ async function sendMsg() {
     const st = await call("start", S.current); if (st.ok) { S.startedAt = Date.now(); toast("보냈습니다 — 이어서 진행합니다"); refresh(); }
     return;
   }
-  if (r.ok) { t.value = ""; t.style.height = "auto"; updateSendMode(); toast(S.detail.running ? "다음 라운드에 전달합니다" : "보냈습니다. 진행을 누르면 반영합니다"); refresh(); }
+  if (r.ok) { t.value = ""; t.style.height = "auto"; updateSendMode();
+    toast(!S.detail.running ? "보냈습니다. 진행을 누르면 반영합니다" : later ? "대기열에 넣었습니다 — 지금 하는 일이 끝나면 전합니다"
+      : "보냈습니다 — 에이전트가 다음 단계에서 바로 읽습니다"); refresh(); }
 }
 
 function renderFeed() {
@@ -1031,8 +1092,16 @@ function renderFeed() {
   const kept = {}, act = document.activeElement, focusKey = act && col.contains(act) ? act.dataset.keep : null;
   col.querySelectorAll("[data-keep]").forEach((el) => { kept[el.dataset.keep] = el.value; });
   const sel = focusKey && act.selectionStart != null ? [act.selectionStart, act.selectionEnd] : null;
+  // 펼쳐 둔 접기(승인한 내용·작업 과정·케이스 목록 …)는 다시 그려도 펼친 채로 — 닫히면 글 높이가 바뀌어 읽던 자리에서 화면이 튀었다
+  const foldKey = (d, seen) => { const t = (d.dataset.fold || (d.querySelector(":scope > summary") || {}).textContent || "").trim().slice(0, 120);
+    seen[t] = (seen[t] || 0) + 1; return t + "#" + seen[t]; };
+  const openSeen = {}, opened = new Set();
+  col.querySelectorAll("details").forEach((d) => { const k = foldKey(d, openSeen); if (d.open) opened.add(k); });
+  const top = feed.scrollTop;
   col.replaceChildren();
-  for (const it of D.feed) { const el = feedItem(it); if (el) col.append(el); }
+  // 마지막 인계는 아직 카드로 떠 있으면 그 카드가 보여 준다 — 수락한 뒤에는 기록으로 남는다
+  const lastHo = D.handoff && !D.run.accepted ? D.feed.map((x) => !!x.handoff).lastIndexOf(true) : -1;
+  D.feed.forEach((it, i) => { if (i === lastHo) return; const el = feedItem(it); if (el) col.append(el); });
   const cs = cards();
   for (const c of cs) col.append(row(null, "decision", c));
   if (!D.feed.length && !D.running) col.append(h("div", { class: "empty", text: "시작하면 에이전트의 작업이 여기에 시간순으로 쌓입니다.\n결정이 필요할 때만 멈추고 묻습니다." }));
@@ -1040,7 +1109,10 @@ function renderFeed() {
     if (kept[el.dataset.keep] != null && !el.value) { el.value = kept[el.dataset.keep]; el.dispatchEvent(new Event("input")); }
     if (el.dataset.keep === focusKey) { el.focus(); if (sel) el.setSelectionRange(sel[0], sel[1]); }
   });
+  const seen2 = {};
+  col.querySelectorAll("details").forEach((d) => { if (opened.has(foldKey(d, seen2))) d.open = true; });
   if (atBottom || S.sig.first !== D.run.id) { feed.scrollTop = feed.scrollHeight; S.sig.first = D.run.id; }
+  else feed.scrollTop = top;  // 읽던 자리 그대로
 }
 function hhmm(iso) {
   if (!iso) return "";
@@ -1109,21 +1181,28 @@ function feedItem(it) {
       return row(it.at, "", el);
     }
     case "checkpoint": return row(it.at, "", h("div", { class: "cp" }, ico("book"), h("span", { text: `체크포인트 · ${it.label}` }),
-      h("button", { onclick: () => restore(it.id, it.label) }, "이 시점으로 되돌리기")));
+      h("button", { onclick: (e) => restore(it.id, it.label, e.currentTarget) }, "이 시점으로 되돌리기")));
     default: {
       const left = it.until ? Math.max(0, Math.round((new Date(it.until) - Date.now()) / 60000)) : null;
       return row(it.at, it.tone === "ok" ? "ok" : it.tone === "fail" ? "fail" : it.tone === "wait" ? "wait" : "",
         it.list && it.list.length
-          ? h("details", { class: "note notelist " + (it.tone || "") }, h("summary", {}, h("span", { text: it.text }), h("em", { text: "승인한 내용" }), ico("down", "wchev")),
+          ? h("details", { class: "note notelist " + (it.tone || "") }, h("summary", {}, h("span", { text: it.text }), h("em", { text: it.fold || "승인한 내용" }), ico("down", "wchev")),
               h("ul", {}, ...it.list.map((x) => h("li", { text: x }))))
           : h("div", { class: "note " + (it.tone || ""), title: it.detail || "" }, it.tone === "wait" ? ico("clock") : it.tone === "fail" ? ico("alert") : null,
           h("span", { text: it.text }), left != null && left > 0 && S.detail && S.detail.run.status === "waiting_limit" ? h("em", { text: `${left}분 남음` }) : null));
     }
   }
 }
-async function restore(id, label) {
-  if (!confirm(`'${label}' 시점으로 대상 폴더의 파일을 되돌립니다.\n\n그 뒤에 생긴 파일은 지워지고 바뀐 파일은 원래대로 돌아갑니다. 대화 기록과 원장(승인·검증 기록)은 그대로 남습니다. 되돌리기 전 상태도 체크포인트로 남아 다시 되돌릴 수 있습니다.`)) return;
-  const r = await call("restore", S.current, id); if (r.ok) { toast("되돌렸습니다"); refresh(); }
+// 되돌리기 — 얼마나 되돌릴지 고른다: 파일과 진행 상태(계획과 단계 표시·결정)까지, 또는 파일만. 어느 쪽이든 되돌리기 전 상태가 체크포인트로 남는다
+function restore(id, label, anchor) {
+  const go = async (withState) => {
+    const r = await call("restoreTo", S.current, id, label, withState);
+    if (r.ok) { toast((r.data && r.data.note) || (withState ? "파일과 진행 상태를 되돌렸습니다 — 이어서 진행을 누르면 그 시점부터 잇습니다" : "파일을 되돌렸습니다 — 이어서 진행을 누르면 지금 계획대로 다시 맞춥니다")); refresh(); }
+  };
+  popover(anchor, { title: `'${label}' 시점으로`, width: 340, onPick: (it) => go(it.id === "all"), items: [
+    { id: "all", label: "파일과 진행 상태 되돌리기", desc: "파일·계획의 단계 표시·결정을 그 시점으로 (만들 것 목록은 그대로) — 그 뒤에 받은 답은 다시 고를 때 미리 골라 둡니다" },
+    { id: "files", label: "파일만 되돌리기", desc: "파일만 그 시점으로 — 계획·결정·받은 답은 지금 그대로 두고 다시 만듭니다" },
+  ], content: h("div", { class: "pt", text: "대화 기록은 남고, 되돌리기 전 상태도 체크포인트로 남아 다시 되돌릴 수 있습니다." }) });
 }
 function cards() {
   const D = S.detail, out = [];
@@ -1372,6 +1451,13 @@ function layoutList(plan) {  // 새 프로젝트를 정석과 다른 폴더 구�
   if (!plan.layout_basis) return null;
   return h("ul", { class: "looks" }, h("li", { class: "basis" }, h("b", { text: "폴더 구조를 정한 근거 " }), h("span", { text: plan.layout_basis })));
 }
+function structureList(plan) {  // 코드를 짜기 전에 정한 구조 — 파일마다 맡는 일, 함께 쓰는 공통 부품(기존 것을 그대로 쓰는지)
+  const items = plan.structure || [];
+  if (!items.length) return null;
+  return h("ul", { class: "follows" }, ...items.map((x) => h("li", {},
+    h("span", { class: "fr" }, x.role, x.shared || x.existing ? h("span", { class: "dmark", text: x.existing ? (x.shared ? "기존 공통 부품" : "기존 부품") : "공통" }) : null),
+    h("span", { class: "fe" }, h("code", { text: x.path })))));
+}
 function followList(plan) {  // 읽은 규칙 문서와 다른 화면에서 확인한 규칙 — 규칙마다 근거(파일:줄)
   const docs = plan.rules_checked || [], rules = plan.follows || [];
   if (!docs.length && !rules.length) return null;
@@ -1458,27 +1544,58 @@ function hostOf(u) {  // 출처 주소의 사이트 이름만 (www. 뺌)
 }
 function startCard(R, plan, asking) {
   const sec = (title, note, ...kids) => h("div", { class: "ssec" }, h("div", { class: "sh" }, h("b", { text: title }), note ? h("span", { text: note }) : null), ...kids);
-  // '마지막에 한 번 확인' — 이미 다 만든 뒤라 '시작 전'이 아니다
+  // '추천대로 진행' — 이미 다 만든 뒤라 '시작 전'이 아니다
   const atEnd = S.detail && S.detail.run && S.detail.run.confirm_at === "end";
   return h("div", { class: "card start" },
-    h("div", { class: "ch" }, ico("list", "chi"), h("h3", { text: atEnd ? "마지막 확인" : "시작 전 확인" }), h("span", { class: "tag", text: "확인 필요" })),
+    h("div", { class: "ch" }, ico("list", "chi"), h("h3", { text: atEnd ? "완성 후 확인" : "시작 전 확인" }), h("span", { class: "tag", text: "확인 필요" })),
     plan.summary ? h("p", { class: "slead" }, ...inlineMd(plan.summary)) : null,
     asking ? h("div", { class: "callout" }, ico("chat"), h("span", { text: "아래 질문에 먼저 답하면 에이전트가 답을 반영한 뒤 다시 확인을 요청합니다. 지금 승인해도 됩니다." })) : null,
-    // '깊게' 실행의 조사 — 알게 된 것과 실제로 연 출처 (툴킷이 연 기록과 맞춰 본 것만 실린다)
-    (plan.research || []).length ? sec("설계 검토", `출처 ${new Set(plan.research.filter((r) => r.source).map((r) => hostOf(r.source))).size}곳 — 계획과 제안의 근거`,
-      ...researchGroups(plan.research)) : null,
+    // 사용자가 판단할 것만 펼쳐 둔다 — 만들 것 · 정할 것 · 디자인 · 공통 부품 · 순서. 근거·규칙·폴더 구조·개발자용 편집은 '자세히'에
+    // (예전엔 설계 검토·합격 기준·규칙·폴더 구조가 모두 펼쳐져 있어 무엇을 봐야 하는지 몰랐다)
     sec("만들 것", `${R.requirements.length}개 — 다 되면 완료` + (prevPlan(plan) ? " · 앞서 본 계획과 달라진 곳 표시" : ""), reqList(R, plan)),
     (plan.decisions || []).some((d) => !d.settled) ? sec("정할 것", "추천이 골라져 있습니다 — 바꾸려면 누르세요", decisionTable(plan, true, "open")) : null,
-    (plan.decisions || []).some((d) => d.settled) ? sec("앞에서 정한 것", "이미 승인한 결정 — 그대로 따릅니다", decisionTable(plan, true, "settled")) : null,
     lookList(plan) ? sec("디자인 컨셉", "", lookList(plan)) : null,
-    followList(plan) ? sec("기존 규칙 따름", "규칙 문서와 다른 화면들에서 확인한 방식 그대로 만듭니다", followList(plan)) : null,
-    layoutList(plan) ? sec("폴더 구조", "", layoutList(plan)) : null,
     sharedList(plan) ? sec("공통 부품 변경", "다른 화면들이 함께 쓰는 부품을 고칩니다 — 승인하면 고칩니다", sharedList(plan)) : null,
     sec("진행 순서", `${plan.steps.length}단계`, stepList(plan)),
-    h("div", { class: "cf" }, h("span", { class: "hint", text: "고칠 점은 입력창으로 보내면 반영해 다시 보여 줍니다" }),
+    startDetails(plan),
+    startFooter(atEnd));
+}
+// '자세히' — 판단에 꼭 필요하지 않은 근거와 개발자용 편집 (펼친 상태는 다시 그려도 유지된다)
+function startDetails(plan) {
+  const sec = (title, note, ...kids) => h("div", { class: "ssec" }, h("div", { class: "sh" }, h("b", { text: title }), note ? h("span", { text: note }) : null), ...kids);
+  const kids = [
+    (plan.research || []).length ? sec("설계 검토", `출처 ${new Set(plan.research.filter((r) => r.source).map((r) => hostOf(r.source))).size}곳 — 계획과 제안의 근거`,
+      ...researchGroups(plan.research)) : null,
+    (plan.decisions || []).some((d) => d.settled) ? sec("앞에서 정한 것", "이미 승인한 결정 — 그대로 따릅니다", decisionTable(plan, true, "settled")) : null,
+    structureList(plan) ? sec("구조와 공통 부품", "파일마다 맡는 일 — 공통 부품은 먼저 만들어 여러 곳에서 씁니다", structureList(plan)) : null,
+    followList(plan) ? sec("기존 규칙 따름", "규칙 문서와 다른 화면들에서 확인한 방식 그대로 만듭니다", followList(plan)) : null,
+    layoutList(plan) ? sec("폴더 구조", "", layoutList(plan)) : null,
+    h("div", { class: "cf left" }, h("span", { class: "hint", text: "개발자용 — 합격 기준(입력·기대값)과 단계별 파일·명령을 직접 고칩니다" }),
       h("button", { class: "btn quiet", onclick: () => startEdit("spec") }, "기준 고치기"),
-      h("button", { class: "btn quiet", onclick: () => startEdit("plan") }, "계획 고치기"),
-      h("button", { class: "btn primary", onclick: () => approveShown("both") }, atEnd ? "승인" : "승인하고 시작", h("span", { class: "k", text: MOD + " Enter" }))));
+      h("button", { class: "btn quiet", onclick: () => startEdit("plan") }, "계획 고치기")),
+  ].filter(Boolean);
+  return h("details", { class: "sdetails", "data-fold": "start-details" }, h("summary", {}, h("span", { text: "자세히 — 설계 근거·구조와 공통 부품·따르는 규칙·직접 편집" }), ico("down", "wchev")), ...kids);
+}
+// 고칠 점 — 적고 '반영해서 바로 시작'(다시 확인 없음) 또는 '반영해서 다시 보기'. 비어 있으면 그대로 승인
+function startFooter(atEnd) {
+  const box = h("textarea", { class: "fixbox", rows: 2, "data-keep": "start-fix:" + S.current,
+    placeholder: "고칠 점이 있으면 적으세요 (Enter 반영, Shift+Enter 줄바꿈) — 예) 맥에서도 되게, PPT 는 목록에서 빼기" });
+  const go = h("button", { class: "btn primary" }, atEnd ? "승인" : "승인하고 시작", h("span", { class: "k", text: MOD + " Enter" }));
+  const again = h("button", { class: "btn quiet", hidden: true }, "반영해서 다시 보기");
+  const sync = () => { const t = box.value.trim(); go.firstChild.textContent = t ? "반영해서 바로 시작" : (atEnd ? "승인" : "승인하고 시작"); again.hidden = !t; };
+  box.addEventListener("input", sync);
+  box.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !modKey(e)) { e.preventDefault(); go.click(); } });  // Enter = 기본 단추, Shift+Enter 줄바꿈
+  go.onclick = () => box.value.trim() ? sendAndApprove(box.value.trim()) : approveShown("both");
+  again.onclick = () => { const t = box.value.trim(); if (!t) return; call("sendMessage", S.current, t, "[]").then(() => { box.value = ""; toast("고칠 점을 보냈습니다 — 바뀐 곳만 고쳐 다시 보여 줍니다"); refresh(); }); };
+  return h("div", { class: "startfix" }, box, h("div", { class: "cf" },
+    h("span", { class: "hint", text: "바로 시작 — 지금 내용을 승인하고 고칠 점은 만들며 반영 (다시 묻지 않음)" }), again, go));
+}
+async function sendAndApprove(text) {
+  const D = S.detail, picks = S.picks && S.picks.sig === D.plan_sig ? S.picks.v : {};
+  const r = await call("sendAndApprove", S.current, text, D.review_sig || "", D.plan_sig || "", JSON.stringify(picks));
+  if (r.ok) toast("승인했습니다 — 고칠 점을 반영하며 만듭니다");
+  if (r.ok && !S.detail.running) await call("start", S.current);
+  refresh();
 }
 function planCard(plan, asking) {
   if (S.edit && S.edit.kind === "plan") return planEditCard();
@@ -1488,14 +1605,15 @@ function planCard(plan, asking) {
     decisionTable(plan),
     lookList(plan) ? h("div", { class: "ssec" }, h("div", { class: "sh" }, h("b", { text: "디자인 컨셉" })), lookList(plan)) : null,
     followList(plan) ? h("div", { class: "ssec" }, h("div", { class: "sh" }, h("b", { text: "기존 규칙 따름" })), followList(plan)) : null,
+    structureList(plan) ? h("div", { class: "ssec" }, h("div", { class: "sh" }, h("b", { text: "구조와 공통 부품" })), structureList(plan)) : null,
     layoutList(plan) ? h("div", { class: "ssec" }, h("div", { class: "sh" }, h("b", { text: "폴더 구조" })), layoutList(plan)) : null,
     sharedList(plan) ? h("div", { class: "ssec" }, h("div", { class: "sh" }, h("b", { text: "공통 부품 변경" })), sharedList(plan)) : null,
     h("div", { class: "sub", text: `진행 순서 · ${plan.steps.length}단계` }),
     stepList(plan),
-    h("div", { class: "cf" }, h("span", { class: "hint", text: "직접 고치거나, 바꿀 점을 입력창으로 보내세요" }),
-      h("button", { class: "btn", onclick: () => startEdit("plan") }, "고치기"),
-      h("button", { class: "btn primary", onclick: () => approveShown(bothPending() ? "both" : "plan") },
-        bothPending() ? "기준과 계획 승인" : "승인하고 구현 시작", h("span", { class: "k", text: MOD + " Enter" }))));
+    // 시작 카드와 같은 고칠 점 칸 — 레퍼런스 모드·계획만 확인하는 카드에서도 '반영해서 바로 시작'을 고를 수 있다
+    h("div", { class: "cf left" }, h("span", { class: "hint", text: "단계별 파일·명령을 직접 고치려면" }),
+      h("button", { class: "btn quiet", onclick: () => startEdit("plan") }, "계획 고치기")),
+    startFooter(false));
 }
 // 사전 설계 결정 — 추천이 골라져 있고, 대안을 누르면 바꿔서 승인한다 (승인 전 계획에서만 고를 수 있다)
 function decisionTable(plan, bare, only) {
@@ -1566,6 +1684,7 @@ function askCard(a) {
   // 글로 묻는 질문에는 '추천대로' 단추를 두지 않는다 — 글에 '추천'이란 낱말이 있는지로 짐작하지 않고, 추천은 고르는 질문(questions)의 구조로만 받는다
   const q = String(a.question || "");
   if ((a.questions || []).length) return askForm(a, send);
+  if (a.step) return stepCard(a, send);
   if (a.final) input.placeholder = "바꿀 것이 있으면 적어 주세요 (예: 2번은 100자로) — Enter 로 보내기";
   return h("div", { class: "card ask" },
     h("div", { class: "ch" }, ico(a.final ? "check" : "chat", "chi"), h("h3", { text: a.final ? "최종 확인" : "질문" }), h("span", { class: "tag", text: a.final ? "확인해 주세요" : "답해 주세요" })),
@@ -1575,13 +1694,38 @@ function askCard(a) {
     h("div", { class: "qreply" },
       input, h("button", { class: "btn primary", onclick: () => input.value.trim() && send({ text: input.value.trim() }) }, "보내기")));
 }
+// 사람만 할 수 있는 단계(계정·로그인·키·인증 파일) — 할 일을 보여 주고 '했어요'(키·파일과 함께) 또는 '나중에 할게'.
+// 키는 비밀번호 칸으로 받아 앱이 작업 폴더 .env 에 바로 쓴다 — 에이전트와 기록에는 '넣었다'만 간다
+function stepCard(a, send) {
+  const st = a.step || {};
+  const secret = st.provides === "secret", file = st.provides === "file";
+  const keyIn = secret ? h("input", { class: "input", type: "password", autocomplete: "off", placeholder: st.name + " 값을 붙여 넣기" }) : null;
+  let picked = "";
+  const fileLabel = h("span", { class: "muted", text: "" });
+  const pick = file ? h("button", { class: "btn", onclick: async () => {
+    const r = await call("pickAnyFile"); if (!r.ok || !r.data.file) return;
+    picked = r.data.file; fileLabel.textContent = picked; } }, "파일 고르기") : null;
+  const done = h("button", { class: "btn primary", onclick: () => {
+    if (secret && !keyIn.value.trim()) { keyIn.focus(); return; }
+    if (file && !picked) { pick.focus(); return; }
+    send({ choice: "했어요", ...(secret ? { secret: keyIn.value.trim() } : {}), ...(file ? { file: picked } : {}) });
+  } }, "했어요");
+  const later = h("button", { class: "btn", onclick: () => send({ choice: "나중에 할게", later: true }) }, "나중에 할게");
+  return h("div", { class: "card ask" },
+    h("div", { class: "ch" }, ico("key", "chi"), h("h3", { text: "직접 해 주실 단계" }), h("span", { class: "tag", text: st.title || "" })),
+    h("div", { class: "qbody" }, renderMd(String(a.question || ""))),
+    keyIn ? h("div", { class: "qreply" }, keyIn) : null,
+    pick ? h("div", { class: "qreply" }, pick, fileLabel) : null,
+    h("div", { class: "qreply" }, done, later));
+}
 // 고르는 질문 카드 — 질문마다 동그라미(하나)·네모(여럿) 단추, 추천이 미리 골라져 있고 '직접 입력'으로 바꿀 수 있다. 한 번에 보낸다.
 // 고른 것은 S.askPick 에 둔다 — 작업 흐름이 다시 그려져도 사용자가 바꾼 단추가 추천으로 되돌아가지 않게
 function askForm(a, send) {
   const qs = a.questions;
   S.askPick = S.askPick || {};
-  const st = S.askPick[a.id] = S.askPick[a.id] || qs.map((x) => [...(x.recommended || [])]);
-  const other = qs.map(() => "");
+  const prevPick = (x) => x.prev && (x.prev.picked || []).length && x.prev.picked.every((o) => x.options.includes(o)) ? [...x.prev.picked] : null;
+  const st = S.askPick[a.id] = S.askPick[a.id] || qs.map((x) => prevPick(x) || (x.prev && x.prev.other ? [] : [...(x.recommended || [])]));
+  const other = qs.map((x) => (x.prev && x.prev.other) || "");
   const sendBtn = h("button", { class: "btn primary" }, a.part && a.part[0] < a.part[1] ? "다음 질문" : "보내기");
   const ready = () => qs.every((x, i) => st[i].length || other[i].trim());
   const sync = () => { sendBtn.disabled = !ready(); };
@@ -1606,10 +1750,11 @@ function askForm(a, send) {
         if (!x.multi) { st[i] = []; if (otherIn.value) { otherIn.value = ""; other[i] = ""; } }
         st[i] = inp.checked ? [...new Set([...st[i], op])] : st[i].filter((o) => o !== op); sync();
       };
-      const rec = (x.recommended || []).includes(op);
-      return h("label", { class: "qo" + (rec ? " rec" : "") }, inp, h("span", { class: "qo-t", text: op }), rec ? h("em", { text: "추천" }) : null);
+      const rec = (x.recommended || []).includes(op), was = !!(x.prev && (x.prev.picked || []).includes(op));
+      return h("label", { class: "qo" + (rec ? " rec" : "") }, inp, h("span", { class: "qo-t", text: op }), rec ? h("em", { text: "추천" }) : null,
+        was ? h("em", { text: "지난번 답" }) : null);
     });
-    otherIn = h("input", { class: "qo-in", type: "text", placeholder: x.multi ? "더 적을 것이 있으면" : "다른 답이면 여기에 적어 주세요",
+    otherIn = h("input", { class: "qo-in", type: "text", value: other[i], placeholder: x.multi ? "더 적을 것이 있으면" : "다른 답이면 여기에 적어 주세요",
       oninput: (e) => {
         other[i] = e.target.value;
         if (!x.multi && other[i].trim()) { st[i] = []; rows.forEach((r) => { r.querySelector("input").checked = false; }); }
@@ -1621,6 +1766,7 @@ function askForm(a, send) {
       h("legend", {}, qs.length > 1 || a.start ? h("span", { class: "qs-n", text: String((a.start || 0) + i + 1) }) : null, h("span", { class: "qs-q", text: x.question }),
         h("small", { text: x.multi ? "여럿 고를 수 있음" : "하나 고르기" })),
       x.why ? h("p", { class: "qs-why", text: "추천 까닭 — " + x.why }) : null,
+      x.prev ? h("p", { class: "qs-why", text: "전에 같은 질문에 답한 것을 골라 두었습니다 — 바꾸려면 다시 고르세요" }) : null,
       h("div", { class: "qs-opts" }, ...rows, h("label", { class: "qo other" }, h("span", { class: "qo-t", text: "직접 입력" }), otherIn)));
   });
   sendBtn.onclick = go; sync();
@@ -1665,27 +1811,94 @@ function hoItem(x, copy) {
   return h("li", {}, m ? h("span", { class: "ho-k", text: m[1] }) : null, h("span", { class: "ho-t" }, ...inlineMd(m ? m[2] : t)),
     copy && code ? h("button", { class: "ho-copy", title: "명령 복사", onclick: (e) => { e.stopPropagation(); copy(code); } }, "복사") : null);
 }
+// 이어서 할 일 — 항목마다 이 작업에서 이어서 하거나(추가 요청으로 보냄) 같은 설정의 새 작업으로 시작한다
+function followSec(list, accepted) {
+  if (!list.length) return null;
+  return h("details", { class: "ho-sec" }, h("summary", {}, h("span", { text: "이어서 할 일" }), h("em", { text: String(list.length) }), ico("down", "ho-chev")),
+    h("ol", { class: "ho-list num" }, ...list.map((x) => h("li", {}, h("span", { class: "ho-t" }, ...inlineMd(String(x))),
+      accepted ? null : h("button", { class: "ho-copy", title: "이 작업에 추가 요청으로 보내 이어서 만듭니다", onclick: (e) => { e.stopPropagation(); sendAndGo(String(x)); } }, "이어서 하기"),
+      h("button", { class: "ho-copy", title: "같은 설정으로 새 작업을 열고 이 내용을 요청에 채웁니다", onclick: (e) => { e.stopPropagation(); newTaskFrom(String(x)); } }, "새 작업으로")))));
+}
+async function newTaskFrom(text) {
+  const id = S.current;
+  await retryRun(id);
+  S.draft.request = String(text).replace(/`/g, ""); S.draft.name = "";
+  renderHome();
+  toast("이어서 할 일로 새 작업을 채웠습니다 — 폴더·에이전트를 확인하고 시작하세요", 6000);
+}
 // 고를 것 — 같은 사항에 방안이 여럿인 열린 질문. 누르면 그 방안으로 정했다고 보내고 실행이 관련 문서·코드를 모두 맞춘다
 function choicesBox(list) {
   const items = (list || []).filter((c) => c && c.question && (c.options || []).length >= 2);
   if (!items.length) return null;
-  const sent = new Set(); try { JSON.parse(localStorage.getItem("wb.choice." + S.current) || "[]").forEach((k) => sent.add(k)); } catch (e) { /* 기억 못 해도 고를 수는 있다 */ }
-  // 방안마다 고르면 어떻게 되는지(desc)와 추천 까닭(why)까지 — 이름만 늘어놓으면 무엇을 골라야 할지 몰랐다 (예전 인계의 문자열 방안도 그린다)
+  // 고를 것이 여럿이면 모두 고른 뒤 한 번에 보낸다 — 예전엔 하나를 누르는 순간 메시지가 가서 나머지를 고르기 전에 다시 기획이 시작됐다.
+  // 질문 카드와 같은 선택 줄(동그라미·추천 표시·고르면 어떻게 되는지)로 — 긴 설명을 둥근 알약 단추에 넣어 모양이 이상했다
   const opt = (o) => (typeof o === "string" ? { name: o, desc: "" } : o);
-  return h("div", { class: "ho-choices" }, h("div", { class: "hc-h" }, h("b", { text: "고를 것" }), h("span", { text: "기획에서 아직 정하지 않은 것입니다 — 고르면 그 방안으로 정하고 관련 문서를 모두 맞춰 고칩니다" })),
-    ...items.map((c) => h("div", { class: "hc" }, h("div", { class: "hc-q" }, c.id ? h("span", { class: "hc-id", text: c.id }) : null, h("span", { text: c.question })),
+  const keyOf = (c) => c.id || c.question;
+  let sent = null; try { sent = JSON.parse(localStorage.getItem("wb.choices." + S.current) || "null"); } catch (e) { /* 기억 못 해도 고를 수 있다 */ }
+  S.hcPick = S.hcPick || {};
+  const pick = S.hcPick[S.current] = S.hcPick[S.current] || Object.fromEntries(items.map((c) => [keyOf(c), sent && sent[keyOf(c)] || c.recommended || opt(c.options[0]).name]));
+  const done = !!sent;
+  const OTHER = "__other__";  // '직접 입력'을 고른 표시 — 적은 글은 S.hcPick[실행]["<키>#text"] 에
+  const answerOf = (c) => pick[keyOf(c)] === OTHER ? (pick[keyOf(c) + "#text"] || "").trim() : pick[keyOf(c)];
+  const go = h("button", { class: "btn primary", disabled: done }, done ? "보냈습니다" : `고른 대로 정하고 문서 고치기 (${items.length}개)`);
+  const sync = () => { if (!done) go.disabled = items.some((c) => !answerOf(c)); };
+  go.onclick = () => {
+    if (items.some((c) => !answerOf(c))) return;
+    const lines = items.map((c) => `- ${c.id ? c.id + " " : ""}'${c.question}' → '${answerOf(c)}'` + (pick[keyOf(c)] === OTHER ? " (직접 적은 방안)"
+      : answerOf(c) === c.recommended ? " (추천 그대로)" : " (추천과 다르게 고름)"));
+    try { localStorage.setItem("wb.choices." + S.current, JSON.stringify(pick)); } catch (e) { /* 무시 */ }
+    go.disabled = true; go.textContent = "보냈습니다";
+    // 추천 그대로인 것은 문서가 이미 그 안으로 쓰여 있다 — 확정 표시만 바꾸고, 다르게 고른 것만 관련 문서를 고친다 (실제 기획: 추천을 확인한
+    // 질문마다 한 라운드씩 돌며 '이미 추천안이었다'고 표시만 바꿨다)
+    sendAndGo("다음과 같이 정합니다. '추천 그대로'는 문서의 열린 질문을 확정으로만 바꾸고, '추천과 다르게 고름'·'직접 적은 방안'만 관련 문서(와 코드)를 "
+      + "모두 고친 뒤 다시 점검해 주세요:\n" + lines.join("\n"));
+  };
+  return h("div", { class: "ho-choices" },
+    h("div", { class: "hc-h" }, h("b", { text: "고를 것" }), h("span", { text: `기획에서 아직 정하지 않은 것 ${items.length}개 — 추천이 골라져 있습니다. 모두 고른 뒤 한 번에 보내면 그 방안으로 문서를 고칩니다` })),
+    ...items.map((c) => h("div", { class: "hc" },
+      h("div", { class: "hc-q" }, c.id ? h("span", { class: "hc-id", text: c.id }) : null, h("span", { text: c.question })),
       c.context ? h("p", { class: "hc-ctx", text: c.context }) : null,
-      h("div", { class: "hc-opts" }, ...c.options.map(opt).map((o) => {
-        const key = (c.id || c.question) + "=" + o.name, rec = o.name === c.recommended;
-        return h("button", { class: "opt" + (rec ? " rec" : "") + (sent.has(key) ? " on" : ""), disabled: [...sent].some((k) => k.startsWith((c.id || c.question) + "=")),
-          onclick: (e) => {
-            sent.add(key); try { localStorage.setItem("wb.choice." + S.current, JSON.stringify([...sent])); } catch (er) { /* 무시 */ }
-            e.currentTarget.parentElement.querySelectorAll("button").forEach((b) => { b.disabled = true; }); e.currentTarget.classList.add("on");
-            sendAndGo(`${c.id ? c.id + " " : ""}'${c.question}' — '${o.name}'(으)로 정합니다. 이 결정에 맞춰 관련 문서(와 코드)를 모두 고치고 다시 점검해 주세요.`);
-          } }, h("span", { class: "op-n" }, h("b", { text: o.name }), rec ? h("em", { text: "추천" }) : null), o.desc ? h("span", { class: "op-d", text: o.desc }) : null);
-      })),
-      c.why ? h("p", { class: "hc-why", text: "추천 까닭 — " + c.why }) : null)));
+      h("div", { class: "hc-list" }, ...c.options.map(opt).map((o) => {
+        const rec = o.name === c.recommended;
+        const inp = h("input", { type: "radio", name: "hc-" + S.current + "-" + keyOf(c), disabled: done });
+        inp.checked = pick[keyOf(c)] === o.name;
+        inp.onchange = () => { pick[keyOf(c)] = o.name; sync(); };
+        return h("label", { class: "qo" + (rec ? " rec" : "") }, inp,
+          h("span", { class: "qo-t" }, h("b", { text: o.name }), rec ? h("em", { text: "추천" }) : null, o.desc ? h("span", { class: "qo-d", text: o.desc }) : null));
+      }), (() => {  // 직접 입력 — 선택지에 없는 방안
+        const k = keyOf(c);
+        const r = h("input", { type: "radio", name: "hc-" + S.current + "-" + k, disabled: done });
+        r.checked = pick[k] === OTHER;
+        const t = h("input", { class: "qo-in", type: "text", placeholder: "직접 입력 — 선택지에 없는 방안", disabled: done, "data-keep": "hc-" + S.current + "-" + k });
+        t.value = pick[k + "#text"] || "";
+        r.onchange = () => { pick[k] = OTHER; sync(); t.focus(); };
+        t.addEventListener("focus", () => { r.checked = true; pick[k] = OTHER; sync(); });
+        t.addEventListener("input", () => { pick[k + "#text"] = t.value; sync(); });
+        return h("label", { class: "qo other" }, r, t);
+      })()),
+      c.why ? h("p", { class: "hc-why", text: "추천 까닭 — " + c.why }) : null)),
+    h("div", { class: "cf" }, h("span", { class: "hint", text: "다른 방안이 필요하면 입력창에 적어 보내세요" }), go));
 }
+// 만든 결과 — 툴킷이 실제로 연 결과 파일(영상·소리 등): 잰 사실 한 줄, 장면 그림, '열기'(기본 플레이어로 보고 듣기)
+function outputsBox(list) {
+  const items = (list || []).filter((x) => x && x.path);
+  if (!items.length) return null;
+  return h("details", { class: "ho-sec", open: true },
+    h("summary", {}, h("span", { text: "만든 결과 (툴킷이 열어 봄 — 직접 보고 들어 보세요)" }), h("em", { text: String(items.length) }), ico("down", "ho-chev")),
+    h("div", { class: "ho-outs" }, ...items.map((x) => {
+      const pics = (x.frames || []).map((p) => {
+        const img = h("img", { class: "lookimg", alt: x.path });
+        call("runImage", S.current, p).then((r) => { if (r.ok) img.src = r.data.url; });
+        return img;
+      });
+      return h("div", { class: "ho-out" },
+        h("div", { class: "ho-out-h" }, h("code", { text: x.path }), h("span", { class: "muted", text: x.summary || "" }),
+          h("button", { class: "btn sm", onclick: () => call("openRunFile", S.current, x.path).then((r) => { if (!r.ok) toast(r.error || "열지 못했습니다"); }) },
+            ico("play"), "열기")),
+        pics.length ? h("div", { class: "ho-out-pics" }, ...pics) : null);
+    })));
+}
+
 function handoffCard(o) {
   const D = S.detail, run = D.run, plan = run.mode === "plan";
   const B = D.brief || {};
@@ -1704,7 +1917,9 @@ function handoffCard(o) {
   const di = o.design_issues || {}, oldFix = asItems(di.existing), newFix = asItems(di.new), layoutFix = asItems(di.layout);
   // 독립 리뷰어(이 대화를 모르는 같은 에이전트)가 diff 만 읽고 남긴 지적 — 에이전트의 말과 따로
   const rvw = o.review || null, sevKo = { high: "중요", medium: "보통", low: "낮음" };
-  const reviewed = rvw ? (rvw.findings || []).map((f) => `**${sevKo[f.severity] || f.severity}** ${f.file}${f.line ? ":" + f.line : ""} — ${f.problem}${f.fix ? ` (고치는 법: ${f.fix})` : ""}`) : [];
+  const stKo = { fixed: "고침 — 리뷰 뒤에 그 파일을 바꿈", explained: "고치지 않음 — 까닭을 남김(남은 위험)", open: "아직 그대로" };
+  const reviewed = rvw ? (rvw.findings || []).map((f) => `**${sevKo[f.severity] || f.severity}** ${f.file}${f.line ? ":" + f.line : ""} — ${f.problem}${f.fix ? ` (고치는 법: ${f.fix})` : ""}`
+    + (f.state ? ` · **${stKo[f.state] || f.state}**` : "")) : [];
   // 계획에서 정한 값 — 사용자가 승인한 결정을 출처와 함께 (추천을 그대로 승인했는지, 직접 바꿨는지). 에이전트의 말이 아니라 승인 기록
   const P = D.plan || {};
   const decided = P.approved ? (P.decisions || []).map((d) => `**${d.topic}** — ${d.choice} (${d.changed_by_user ? "직접 고름" : "추천안을 승인함"})`) : [];
@@ -1727,6 +1942,11 @@ function handoffCard(o) {
       h("span", { class: "tag" + (run.accepted ? " ok" : ""), text: run.accepted ? "수락함" : "검토 후 수락" })),
     head ? h("p", { class: "ho-lead" }, ...inlineMd(head)) : null,
     metrics.length ? h("div", { class: "ho-ms" }, ...metrics) : null,
+    // 요청이 내라고 한 결과 — 실제로 돌린 파일·규모·숫자 (툴킷이 파일과 숫자가 맞는지 확인함). 못 잰 것은 까닭과 함께 경고로
+    sec("측정한 결과 (실제로 돌린 파일에서 — 규모를 보고 판단하세요)", (Array.isArray(o.results) ? o.results : []).map((x) => x.not_run
+      ? `**${x.req} 측정하지 못함** — ${x.measure} · 까닭: ${x.not_run}`
+      : `**${x.req}** ${x.measure} — **${x.numbers}** · 규모: ${x.size}${x.ran ? ` · 돌린 것: ${x.ran}` : ""} · 파일: \`${x.file}\``), "", true),
+    outputsBox(o.outputs),
     plan ? null : sec("실행 방법", steps, "num", true, true),  // 기획은 아래 '기획 패키지 보기' 단추가 그 역할
     sec(plan ? "핵심 결정" : "바뀐 것", changes, "", true),
     plan ? null : sec("계획에서 정한 값 (승인 기록)", decided, ""),
@@ -1734,10 +1954,10 @@ function handoffCard(o) {
     (P.research || []).length ? h("details", { class: "ho-sec" }, h("summary", {}, h("span", { text: "설계 검토 (계획 때 조사한 것)" }),
       h("em", { text: String(P.research.length) }), ico("down", "ho-chev")), h("div", { class: "ho-research" }, ...researchGroups(P.research))) : null,
     rvw && !reviewed.length ? h("p", { class: "hint", text: rvw.error ? `독립 리뷰를 돌리지 못했습니다 (${rvw.error})` : "독립 리뷰어가 이번 변경에서 확실한 결함을 찾지 못했습니다" }) : null,
-    sec("독립 리뷰어의 지적 (이 대화를 모르는 리뷰어가 변경만 읽음)", reviewed, "warn"),
+    sec("독립 리뷰어의 지적 (요구사항·계획은 알고 만든 과정은 모르는 리뷰어가 변경을 읽음)", reviewed, "warn"),
     choicesBox(o.choices),
     sec(plan ? "열린 질문·확인할 가정" : "남은 위험·확인 못 한 것", risks, "warn"),
-    sec("이어서 할 일", next, "num"),
+    followSec(next, !!run.accepted),
     sec("새 화면에서만 나온 디자인 문제", newFix, "warn", true),
     sec("기존 화면에도 있는 고칠거리 (툴킷이 기존 화면에서도 잼)", oldFix, ""),
     // 공통 스타일에서 온 문제 — 에이전트는 공통 부품을 함부로 고치지 않으니, 고칠지는 사용자가 여기서 한 번에 정한다 (실험 141: 사용자가
@@ -1750,6 +1970,7 @@ function handoffCard(o) {
     h("div", { class: "cf" }, h("span", { class: "hint", text: "고칠 점은 입력창으로 보내면 이어서 고칩니다" }),
       plan ? h("button", { class: "btn quiet", onclick: () => { S.tab = "brief"; S.sig.right = ""; renderRight(); } }, "기획 패키지 보기")
         : h("button", { class: "btn quiet", onclick: () => { S.tab = "changes"; S.sig.right = ""; loadChanges(); renderRight(); } }, "변경 사항"),
+      run.manual && MANUAL_MODES.includes(run.mode) ? h("button", { class: "btn quiet", title: "만든 결과를 기능 명세·검증 결과·바뀐 파일까지 한 파일로 — 작업 폴더에 있습니다", onclick: (e) => { e.stopPropagation(); manualMenu(e.currentTarget, run); } }, ico("download"), "설명서") : null,
       run.accepted ? null : h("button", { class: "btn", onclick: () => call("accept", S.current).then((r) => r.ok && (toast("수락했습니다"), refresh())) }, "수락"),
       plan ? h("button", { class: "btn primary", onclick: () => call("briefFiles", S.current).then((r) => r.ok && r.data.docs.length && buildFromPlan(r.data.folder + "/기획서.md", r.data)) }, "이 기획으로 만들기")
         : h("button", { class: "btn primary", onclick: () => call("openFolder", run.target_root) }, ico("folder"), "폴더 열기")));
@@ -1778,6 +1999,21 @@ function inlineMd(text) {
   if (last < text.length) out.push(document.createTextNode(text.slice(last)));
   return out;
 }
+// 표 칸 안의 긴 경로·주소(코드·링크)에 줄바꿈 자리(<wbr>)를 넣는다 — '/'·'.' 뒤에서만 접혀 칸 안에 들어간다. 칸 전체를 아무 데서나
+// 끊게 하면(줄바꿈 속성 anywhere) 칸이 한 글자 폭까지 줄어 첫 칸이 한 글자씩 꺾였고, 그대로 두면 100자 넘는 경로 때문에 표가 옆으로 밀렸다
+function softBreaks(cell) {
+  for (const el of cell.querySelectorAll("code, a")) {
+    for (const node of [...el.childNodes]) {
+      if (node.nodeType !== 3 || node.textContent.length < 24) continue;
+      const parts = node.textContent.split(/(?<=[\/._?&=#-])/);
+      if (parts.length < 2) continue;
+      const frag = document.createDocumentFragment();
+      parts.forEach((p, k) => { if (k) frag.append(document.createElement("wbr")); frag.append(p); });
+      node.replaceWith(frag);
+    }
+  }
+  return cell;
+}
 function renderMd(md) {
   const root = h("div", { class: "md" }); const lines = md.replace(/<!--[\s\S]*?-->/g, "").split(/\r?\n/);
   let i = 0;
@@ -1795,7 +2031,8 @@ function renderMd(md) {
       const rows = []; while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(lines[i++]);
       const cells = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
       const body = rows.filter((r) => !/^\s*\|[\s:|-]+\|\s*$/.test(r));
-      root.append(h("table", {}, ...body.map((r, k) => h("tr", {}, ...cells(r).map((c) => h(k === 0 ? "th" : "td", {}, ...inlineMd(c)))))));
+      // 표는 가로를 가득 채우고, 칸이 많아 넘칠 때만 감싼 상자 안에서 옆으로 넘긴다 (표에 display:block 을 주면 칸이 내용 폭으로 줄어 좁게 보였다)
+      root.append(h("div", { class: "tblwrap" }, h("table", {}, ...body.map((r, k) => h("tr", {}, ...cells(r).map((c) => softBreaks(h(k === 0 ? "th" : "td", {}, ...inlineMd(c)))))))));
       continue;
     }
     if (/^\s*([-*]|\d+\.)\s+/.test(l)) {
@@ -1950,7 +2187,46 @@ function docBody(B, name, text) {
     });
     return { el: box, ready };
   }
-  return name === "화면설계.md" && (B.shots || []).length ? screenDesign(text, B.shots) : { el: renderMd(text), ready: Promise.resolve() };
+  return name === "화면설계.md" && (B.shots || []).length ? screenDesign(text, B.shots) : { el: withScreens(B, name, renderMd(text)), ready: Promise.resolve() };
+}
+// 요구사항이 적용되는 화면 — 기획서 요구사항·정책서·시나리오의 R 옆에 화면 이름을 붙인다. 화면설계 화면 목록의 '관련 R' 에서 툴킷이
+// 모은 것(briefFiles.rmap)이라 문서마다 따로 쓰지 않아도 되고 어긋나지 않는다. 화면설계는 화면마다 맡는 요구사항을 이미 보여 준다
+function withScreens(B, name, el) {
+  const map = B && B.rmap;
+  if (!map || !Object.keys(map).length || name === "화면설계.md" || name === "__checklist__.md") return el;  // 체크리스트는 R 마다 화면 칸이 이미 있다
+  const ids = (t) => [...new Set([...String(t).matchAll(/(?<![A-Za-z0-9])R(\d{1,3})(?:\s*[~–-]\s*R?(\d{1,3}))?(?![0-9])/g)].flatMap((m) => {
+    const a = +m[1], b = m[2] ? +m[2] : a; return b >= a && b - a < 40 ? Array.from({ length: b - a + 1 }, (_, k) => "R" + (a + k)) : ["R" + a]; }))];
+  const tag = (rids) => {
+    const seen = new Map();
+    for (const r of rids) for (const [s, n] of map[r] || []) if (!seen.has(s)) seen.set(s, n);
+    if (!seen.size) return null;
+    const list = [...seen].sort((a, b) => +a[0].slice(1) - +b[0].slice(1));
+    return h("span", { class: "scr-of", title: "적용되는 화면 (화면설계의 화면 목록에서)" }, "화면 " + list.map(([s, n]) => n ? `${s} ${n}` : s).join(" · "));
+  };
+  // 요구사항 목록 — '- R1 …' 줄
+  for (const li of el.querySelectorAll("li")) {
+    const m = li.textContent.trim().match(/^R(\d{1,3})(?![0-9])/);
+    const t = m && tag(["R" + (+m[1])]);
+    if (t) li.append(" ", t);
+  }
+  // 표 — 첫 칸이 R 번호인 줄(요구사항 표), 또는 '관련 R'·'R' 칸이 있는 표(정책서 규칙·시나리오·API)
+  for (const table of el.querySelectorAll("table")) {
+    const head = [...(table.querySelector("tr") || { children: [] }).children].map((c) => c.textContent.trim());
+    let col = head.findIndex((x) => /^(관련\s*)?R(\s*번호)?$/.test(x) || /관련\s*요구/.test(x));
+    for (const tr of [...table.querySelectorAll("tr")].slice(1)) {
+      const cells = [...tr.children];
+      const k = col >= 0 ? col : /^R\d{1,3}$/.test((cells[0] || {}).textContent ? cells[0].textContent.trim() : "") ? 0 : -1;
+      if (k < 0 || !cells[k]) continue;
+      const t = tag(ids(cells[k].textContent));
+      if (t) cells[k].append(t);
+    }
+  }
+  // 절 제목 — '## 4. 품질 점수 (R11)'
+  for (const hd of el.querySelectorAll("h2, h3, h4")) {
+    const t = /R\d/.test(hd.textContent) && tag(ids(hd.textContent));
+    if (t) hd.append(" ", t);
+  }
+  return el;
 }
 // 내보내기 — 지금 보는 모습 그대로 한 파일(HTML, 그림 포함)로. PDF 는 그 HTML 을 인쇄해 만든다. 공유는 이 파일 하나면 된다
 const EXPORT_CSS = `
@@ -1973,8 +2249,8 @@ section.doc{padding-top:28px}
 .md p{margin:6px 0}.md ul,.md ol{margin:4px 0 10px;padding-left:22px}.md li{margin:3px 0}
 .md table{border-collapse:separate;border-spacing:0;width:100%;margin:10px 0;font-size:14.5px;border:1px solid var(--l);border-radius:10px;overflow:hidden}
 .md th,.md td{padding:7px 10px;text-align:left;vertical-align:top;border-top:1px solid var(--l);min-width:3.4em;overflow-wrap:break-word;word-break:keep-all}
-.md td:first-child,.md th:first-child{white-space:nowrap}.md td:first-child{font-weight:600}
-.md table{display:block;overflow-x:auto}.md table>tbody,.md table>thead{display:table;width:100%}.md tr:first-child th,.md tr:first-child td{border-top:none}.md th{background:var(--s);font-weight:650}
+.md td:first-child,.md th:first-child{min-width:6em}.md td:first-child{font-weight:600}
+.md .tblwrap{max-width:100%;overflow-x:auto;margin:10px 0}.md .tblwrap>table{margin:0}.md table{display:table}.md tr:first-child th,.md tr:first-child td{border-top:none}.md th{background:var(--s);font-weight:650}
 .md code{font-family:"Cascadia Mono",Consolas,monospace;font-size:12px;background:var(--s);border:1px solid var(--l);border-radius:5px;padding:1px 5px}
 .md pre{font-family:"Cascadia Mono",Consolas,monospace;font-size:12px;background:var(--s);border:1px solid var(--l);border-radius:10px;padding:12px 14px;white-space:pre-wrap}
 .md blockquote{margin:10px 0;padding:2px 0 2px 14px;border-left:2px solid var(--l);color:var(--m)}
@@ -1982,7 +2258,7 @@ section.doc{padding-top:28px}
 .scr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:28px;padding:26px 0;border-top:1px solid var(--l);align-items:start}
 .scr-fig{display:flex;flex-direction:column;gap:14px;position:sticky;top:16px}.scr figure,.wfgrid figure{margin:0}
 .scr img,.wfgrid img{width:100%;height:auto;border:1px solid var(--l);border-radius:12px;background:#fff;display:block}
-figcaption{font-size:12px;color:var(--f);margin-top:4px}.scr-txt .md h2{margin-top:0;border:none;padding:0}
+figcaption{font-size:12px;color:var(--f);margin-top:4px}.scr-of{display:block;font-size:12.5px;font-weight:500;color:var(--m);margin-top:2px}.md li .scr-of,.md h2 .scr-of,.md h3 .scr-of,.md h4 .scr-of{display:inline;margin-left:4px}.scr-txt .md h2{margin-top:0;border:none;padding:0}
 .wfgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px}
 .flowfig{margin:12px 0;padding:14px;border:1px solid var(--l);border-radius:12px;background:#fff;overflow-x:auto;text-align:center}
 @media print{.tabbed section.doc{display:block!important}.static-only{display:block}.proto-mount{display:none}.wrap{padding:0;max-width:none}section.doc{break-before:page;padding-top:0}.cover+section.doc{break-before:auto}.scr{break-inside:avoid}.scr-fig{position:static}
@@ -1997,7 +2273,7 @@ async function exportBrief(B, fmt) {
     // 화면 설계: 화면에서는 눌러 보는 프로토타입, 인쇄(PDF)에서는 화면 그림 + 설명
     const isScr = d.name === "화면설계.md";
     if (isScr && (B.wireframes || []).length) proto = await protoData(r.data.text);
-    const b = isScr && (B.shots || []).length ? screenDesign(r.data.text, B.shots) : { el: renderMd(r.data.text), ready: Promise.resolve() };
+    const b = isScr && (B.shots || []).length ? screenDesign(r.data.text, B.shots) : { el: withScreens(B, d.name, renderMd(r.data.text)), ready: Promise.resolve() };
     await b.ready;
     for (const a of b.el.querySelectorAll("a.doclink[data-doc]")) { const k = docs.findIndex((x) => x.name === a.dataset.doc); a.setAttribute("href", k >= 0 ? "#doc-" + k : "#"); }
     for (const img of b.el.querySelectorAll("img")) img.removeAttribute("title");
@@ -2075,6 +2351,21 @@ function flowSvg(src) {
   return svg + "</svg>";
 }
 function esc(t) { return String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
+// 프로그램 설명서 — 만든 결과를 툴킷 기록(요구사항·구현 위치·결정·검증·리뷰·바뀐 파일)으로 한 파일에. 기획 패키지 내보내기와 같은 모양
+// 인계할 때 툴킷이 작업 폴더에 만들어 둔다 — 여기서는 지금 기록으로 새로 만들어 연다 (그 뒤의 수락·리뷰 처리까지 담기게)
+const MANUAL_MODES = ["request", "reference"];
+function manualMenu(anchor, run) {
+  popover(anchor, { title: "프로그램 설명서 — 작업 폴더에 있습니다", width: 340, items: [
+    { id: "html", label: "열기", desc: "개요·실행 방법·기능 명세·정한 것·화면·검증 결과·남은 것·바뀐 파일 — 그림까지 들어간 HTML 한 파일" },
+    { id: "pdf", label: "PDF 로 저장", desc: "A4 로 인쇄한 모양 — 같은 폴더에 저장합니다" },
+    { id: "folder", label: "폴더에서 보기", desc: shortPath(run.target_root) }],
+    onPick: async (it) => {
+      if (it.id === "folder") { call("openFolder", run.target_root); return; }
+      toast(it.id === "pdf" ? "PDF 를 만드는 중입니다…" : "설명서를 새로 만드는 중입니다…", 2500);
+      const r = await call("exportManual", S.current, it.id, EXPORT_CSS);
+      if (r.ok && it.id !== "pdf") call("openManual", S.current, "html");
+    } });
+}
 function exportMenu(anchor, B) {
   popover(anchor, { title: "내보내기 — 공유용", width: 300, items: [
     { id: "html", label: "HTML 한 파일", desc: "그림까지 들어간 파일 하나 — 브라우저로 열고, 메일·메신저로 그대로 보내면 됩니다" },
@@ -2145,6 +2436,9 @@ function renderRight() {
   if (m === "free" && S.tab !== "changes") S.tab = "changes";
   const tabs = m === "plan" ? [tab("brief", "기획 패키지"), tab("changes", "변경", nfiles)] : m === "free" ? [tab("changes", "변경", nfiles)]
     : [tab("progress", "현황"), D.spec ? tab("spec", "기준") : null, tab("checks", "검증", D.checks && D.checks.cases ? `${D.checks.passed}/${D.checks.cases}` : null), tab("changes", "변경", nfiles)];
+  // 고른 탭은 앱에 하나라 기획 실행의 '기획 패키지'가 요청사항 실행에도 남아 '이 기획으로 만들기'가 보였다 — 이 모드에 없는 탭이면 첫 탭으로
+  const ids = { plan: ["brief", "changes"], free: ["changes"] }[m] || ["progress", ...(D.spec ? ["spec"] : []), "checks", "changes"];
+  if (!ids.includes(S.tab)) { S.tab = ids[0]; return renderRight(); }
   right.replaceChildren(h("div", { class: "tabs" }, h("div", { class: "seg2" }, ...tabs.filter(Boolean))), pane);
   if (S.tab === "brief") briefPane(pane);
   else if (S.tab === "progress") progressPane(pane);
@@ -2204,7 +2498,7 @@ function changesPane(p) {
   }
   p.append(h("div", { class: "sec", style: "margin-top:20px" }, h("h4", { text: "체크포인트" }),
     ...(S.detail.checkpoints || []).map((c) => h("div", { class: "cpl" }, h("span", { text: c.label }), h("span", { class: "t", text: ago(c.at) }),
-      h("button", { class: "btn quiet", style: "padding:2px 8px;font-size:12px", onclick: () => restore(c.id, c.label) }, "되돌리기")))));
+      h("button", { class: "btn quiet", style: "padding:2px 8px;font-size:12px", onclick: (e) => restore(c.id, c.label, e.currentTarget) }, "되돌리기")))));
 }
 function diffView(diff, file) {
   const out = h("div", { class: "diff" });
@@ -2277,7 +2571,7 @@ function checksPane(p) {
 // ---------------------------------------------------------------- 갱신·단축키
 // 화면에 보이는 내용의 지문을 함께 보낸다 — 그 사이 에이전트가 바꿨으면 승인되지 않고 새 내용을 다시 보여 준다
 async function approveShown(what) {
-  // 처음에 한 번 확인: 기준과 계획이 함께 떠 있으면 한 번에 승인한다 (각각 보인 내용 그대로)
+  // 계획 확인 후 개발: 기준과 계획이 함께 떠 있으면 한 번에 승인한다 (각각 보인 내용 그대로)
   const D = S.detail;
   const reviews = D.reviews && D.reviews.count, plan = D.plan && D.plan.steps && D.plan.steps.length && !D.plan.approved;
   let ok = true;
@@ -2290,6 +2584,8 @@ async function approveShown(what) {
   }
   if (ok) toast((reviews && plan && what === "both" ? "기준과 계획을 승인했습니다 — 끝날 때까지 진행합니다" : "승인했습니다")
     + (changed.length ? ` · 결정 ${changed.length}개를 바꿔 전달했습니다` : ""));
+  // 실행기가 떠 있지 않은 실행(앱을 다시 켰거나 도중에 멈춤)에서 승인하면 이어서 진행한다 — 승인만 하고 아무 일도 없어 다시 진행하라고 적어야 했다
+  if (ok && !S.detail.running) await call("start", S.current);
   refresh();
 }
 // 에이전트가 실제로 일하는 중인가 — 실행기가 살아 있어도 사용자를 기다리면(내 차례) 일하는 중이 아니다
@@ -2351,7 +2647,7 @@ new QWebChannel(qt.webChannelTransport, async (ch) => {
   if (b.ok) { S.agents = b.data.agents; S.runs = b.data.runs; S.kinds = b.data.kinds; S.policy = b.data.default_policy; S.permModes = b.data.permission_modes || []; S.sandbox = b.data.sandbox || { ready: false }; $("#ver").textContent = "v" + b.data.version;
     const def = b.data.defaults || {};  // 지난번 새 작업의 선택
     S.defaults = def;
-    for (const k of ["agent", "model", "effort", "max_rounds", "plan_approval", "confirm_at", "auth", "depth"]) if (def[k] != null && def[k] !== "") S.draft[k] = def[k];
+    for (const k of ["agent", "model", "effort", "max_rounds", "plan_approval", "confirm_at", "auth", "depth", "manual"]) if (def[k] != null && def[k] !== "") S.draft[k] = def[k];
     if (def.policy) S.draft.policy = { ...def.policy };
     pickReadyAgent(); }
   const sc = await call("shortcutStatus"); if (sc.ok) S.shortcut = sc.data;
@@ -2392,11 +2688,14 @@ new QWebChannel(qt.webChannelTransport, async (ch) => {
   };
   setTimeout(tick, 1500);
   // 에이전트 상태는 창으로 돌아왔을 때와 5분마다만 (확인할 때마다 CLI 를 띄운다 — 실행기는 5분 안이면 마지막 값을 준다)
-  const agentsNow = () => Promise.all([call("agentStatus"), call("sandboxStatus"), call("engineStatus")]).then(([r, s, e]) => {
-    if (r.ok) S.agents = r.data; if (s.ok) S.sandbox = s.data; if (e.ok && e.data) S.engines = e.data; renderSide(); });
+  const agentsNow = () => Promise.all([call("agentStatus"), call("sandboxStatus"), call("engineStatus"), call("toolsCatalog")]).then(([r, s, e, tc]) => {
+    if (r.ok) S.agents = r.data; if (s.ok) S.sandbox = s.data; if (e.ok && e.data) S.engines = e.data; if (tc.ok && tc.data) S.tools = tc.data; renderSide(); });
   // 분석 엔진 확인은 뒤에서 (프로그램을 띄워 본다) — 값이 나올 때까지 몇 번 다시 묻는다
   const engines = (n) => call("engineStatus").then((e) => { if (e.ok && e.data) { S.engines = e.data; renderSide(); } else if (n > 0) setTimeout(() => engines(n - 1), 2000); });
   setTimeout(() => engines(10), 1500);
+  // 도구 목록도 뒤에서 확인한다 — 값이 나올 때까지 몇 번 다시 묻는다
+  const toolsCat = (n) => call("toolsCatalog").then((e) => { if (e.ok && e.data) { S.tools = e.data; renderSide(); } else if (n > 0) setTimeout(() => toolsCat(n - 1), 3000); });
+  setTimeout(() => toolsCat(15), 2500);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { refresh(); agentsNow(); } });
   setInterval(() => { if (!document.hidden) agentsNow(); }, 300000);
   window.addEventListener("focus", agentsNow);  // 로그인 터미널 등 다른 창에서 돌아왔을 때

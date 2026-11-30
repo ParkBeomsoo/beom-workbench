@@ -29,6 +29,8 @@ TOOLS = {
     "go": ("Go", "go.mod 저장소 빌드", "winget install -e --id GoLang.Go", "brew install go", "sudo apt-get install -y golang-go"),
     "mvn": ("Maven", "pom.xml 프로젝트 빌드·테스트 (mvnw 래퍼가 없을 때)", None, None, None),
     "gradle": ("Gradle", "build.gradle 프로젝트 빌드·테스트 (gradlew 래퍼가 없을 때)", None, None, None),
+    "ffmpeg": ("FFmpeg", "프로그램 코드가 부르는 영상·소리 도구 (ffmpeg·ffprobe)", "winget install -e --id Gyan.FFmpeg",
+               "brew install ffmpeg", "sudo apt-get install -y ffmpeg"),
     "dotnet": (".NET SDK", ".NET 프로젝트 빌드·테스트 (런타임만으로는 안 된다)", "winget install -e --id Microsoft.DotNet.SDK.10",
                "brew install --cask dotnet-sdk", "sudo apt-get install -y dotnet-sdk-10.0"),
 }
@@ -163,7 +165,10 @@ def install(tool: str, timeout: float = 1800, version: str | None = None, java: 
             if "--cask" in cmd:  # .pkg 설치는 관리자 암호를 묻는다 — 창 없이 돌리면 30분 동안 멈춰 있었다
                 return {"ok": False, "how": how, "error": f"관리자 암호가 필요한 설치라 터미널에서 직접 실행해 주세요: {cmd}"}
             import shlex
-            r = subprocess.run(shlex.split(cmd), capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
+            # 파이프가 든 설치 명령(rustup 의 curl … | sh)은 셸로 — 글자로 나누면 '|'·'sh' 가 curl 의 인자가 됐다 (맥 점검)
+            # 파이프로 이은 설치(curl … | sh) — 앞 명령이 실패하면 실패로 (pipefail 이 없으면 빈 스크립트가 성공으로 끝난다)
+            argv = (["bash", "-o", "pipefail", "-c", cmd] if shutil.which("bash") else ["sh", "-c", cmd]) if "|" in cmd else shlex.split(cmd)
+            r = subprocess.run(argv, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
             if r.returncode != 0:
                 return {"ok": False, "how": how, "error": (r.stdout + r.stderr).decode("utf-8", "replace")[-400:]}
             from beom_workbench.core.agents import refresh_path as _rp
@@ -271,6 +276,62 @@ def _openssl_dir() -> str | None:
     return next((str(c) for c in cands if (c / "include" / "openssl" / "ssl.h").is_file()), None)
 
 
+# 설치 목록의 도구가 주는 실행 파일 — 프로그램 코드가 이 이름을 직접 띄우면 그 도구가 있어야 한다 (사실)
+EXECUTABLES = {"node": {"node", "npm", "npx"}, "java": {"java", "javac"}, "go": {"go"}, "cargo": {"cargo", "rustc"},
+               "dotnet": {"dotnet"}, "ffmpeg": {"ffmpeg", "ffprobe"}, "mvn": {"mvn"}, "gradle": {"gradle"}}
+_BY_EXE = {exe: tool for tool, exes in EXECUTABLES.items() for exe in exes}
+# 실행 파일을 띄우는 자리 — 언어마다의 실행 호출에 글자로 준 첫 이름, 명령 목록의 첫 원소, 스크립트 줄의 첫 낱말 (찾아보기만 하는
+# shutil.which 는 띄우기가 아니다 — 없으면 패키지가 준 실행 파일로 넘어가는 코드가 흔하다)
+_SPAWN_CALL = re.compile(r"""(?:subprocess\.(?:run|call|Popen|check_output|check_call)|os\.(?:system|popen|exec\w*)|"""
+                         r"""\bspawn(?:Sync)?|\bexecFile(?:Sync)?|\bexecSync|\bexeca|\bexec\.Command(?:Context)?|Command::new|"""
+                         r"""new\s+ProcessBuilder|Process\.Start|getRuntime\(\)\.exec)\s*\(\s*(?:ctx\s*,\s*)?\[?\s*["'`]([A-Za-z0-9_.+-]+)""")
+_LIST_HEAD = re.compile(r"""[\[(]\s*["'`]([A-Za-z0-9_.+-]+?)(?:\.exe)?["'`]\s*,""")
+_SCRIPT_LINE = re.compile(r"^\s*(?:&\s*)?([A-Za-z0-9_.+-]+?)(?:\.exe)?\b", re.M)
+_CODE_EXTS = (".py", ".js", ".mjs", ".cjs", ".ts", ".go", ".rs", ".java", ".kt", ".cs", ".rb", ".php", ".sh", ".ps1")
+_SCRIPT_EXTS = (".sh", ".ps1")
+_TOOL_MEMO: dict = {}  # 파일마다 (수정 시각, 크기) → 찾은 도구 — 라운드마다 같은 파일을 다시 읽지 않게
+
+
+def _file_tools(path: Path) -> set[str]:
+    try:
+        st = path.stat()
+    except OSError:
+        return set()
+    key = str(path)
+    hit = _TOOL_MEMO.get(key)
+    if hit and hit[0] == (st.st_mtime, st.st_size):
+        return hit[1]
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")[:200_000]
+    except OSError:
+        return set()
+    names = {m.group(1).lower().removesuffix(".exe") for m in _SPAWN_CALL.finditer(text)}
+    names |= {m.group(1).lower() for m in _LIST_HEAD.finditer(text) if m.group(1).lower() in _BY_EXE}
+    if path.suffix.lower() in _SCRIPT_EXTS:
+        names |= {m.group(1).lower() for m in _SCRIPT_LINE.finditer(text) if m.group(1).lower() in _BY_EXE}
+    found = {_BY_EXE[n] for n in names if n in _BY_EXE}
+    _TOOL_MEMO[key] = ((st.st_mtime, st.st_size), found)
+    return found
+
+
+def program_tools(root: str | Path, limit: int = 400) -> set[str]:
+    """프로그램 코드가 직접 실행하는 외부 도구 (설치 목록의 id) — 코드가 그 실행 파일을 띄운다(사실): 실행 호출에 글자로 준 이름, 명령
+    목록의 첫 원소, 스크립트 줄의 첫 낱말. 영상·소리 프로그램이 부르는 도구가 PC 에 없어 결과를 하나도 만들지 못한 일이 있었다.
+    패키지가 함께 주는 실행 파일(경로를 함수로 받아 띄우는 것)은 이름이 글자로 없어 잡히지 않는다."""
+    found: set[str] = set()
+    seen = 0
+    for dirpath, dirs, files in os.walk(Path(root)):
+        dirs[:] = [d for d in dirs if d not in _SKIP and not d.startswith(".")]
+        for n in files:
+            if not n.endswith(_CODE_EXTS):
+                continue
+            seen += 1
+            found |= _file_tools(Path(dirpath) / n)
+            if seen >= limit:
+                return found
+    return found
+
+
 def needs(target_root: str | Path) -> list[dict]:
     """대상 폴더에 필요한데 이 PC 에 없는 빌드 도구 — [{id, name, why, install, repos}]. 다 있으면 빈 목록."""
     root = Path(target_root)
@@ -310,6 +371,8 @@ def needs(target_root: str | Path) -> list[dict]:
             add("go", repo)
         if any(f.endswith((".csproj", ".fsproj", ".sln", ".slnx")) for f in files) and "dotnet" in TOOLS:
             add("dotnet", repo)
+    for tool in program_tools(root):  # 프로그램 코드가 띄우는 실행 파일의 도구
+        add(tool, root)
     from beom_workbench.core import toolchains
     out = []
     for tool, repos in want.items():

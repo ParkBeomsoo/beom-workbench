@@ -23,7 +23,7 @@ TOOL_TEXT = {
     "wb_make_requirements": "요구사항 정리", "wb_port_capture": "합격 기준 저장", "wb_port_verify": "검증 실행",
     "wb_port_map": "구현 위치 기록", "wb_port_status": "진행 상태 확인", "wb_plan_set": "계획 작성",
     "wb_plan_progress": "계획 진행 표시", "wb_handoff": "인수인계 작성", "wb_port_slice": "옮길 범위 계산",
-    "wb_port_create": "원장 만들기", "wb_features": "기능 목록 확인", "wb_person_ask": "질문",
+    "wb_port_create": "원장 만들기", "wb_features": "기능 목록 확인", "wb_person_ask": "질문", "wb_scope": "작업 범위 알림", "wb_machine": "PC 사양 확인", "wb_person_step": "사용자에게 할 단계 요청", "wb_media_look": "만든 결과 보기", "wb_model_fetch": "모델 내려받기", "wb_job": "긴 작업",
     "wb_port_accept": "차이 허용 제안", "wb_port_finish": "완료 판정", "wb_inventory_build": "저장소 분석",
     "wb_activity": "진행 상황 알림", "wb_fetch_doc": "공식 문서 받기", "wb_brief_check": "기획 패키지 점검", "wb_brief_screens": "화면 그림 만들기",
     "wb_screen_shot": "화면 찍기", "wb_design_refs": "참고 화면 찍기", "wb_design_check": "디자인 점검", "wb_review": "독립 리뷰", "wb_ui_conventions": "기존 화면 규칙 확인", "wb_run": "격리 밖 실행", "wb_license_scan": "라이선스 확인", "wb_capabilities": "쓸 수 있는 기능 확인",
@@ -60,7 +60,7 @@ def sig(value) -> str:
 
 def plan_core(plan: dict) -> dict:
     return {"steps": [{k: s.get(k) for k in ("title", "files", "commands", "requirements")} for s in plan.get("steps") or []],
-            "summary": plan.get("summary"), "design": plan.get("design"), "decisions": plan.get("decisions"), "look": plan.get("look"), "previews": plan.get("previews"), "at": plan.get("at"),
+            "summary": plan.get("summary"), "design": plan.get("design"), "structure": plan.get("structure"), "decisions": plan.get("decisions"), "look": plan.get("look"), "previews": plan.get("previews"), "at": plan.get("at"),
             **({"research": plan["research"]} if plan.get("research") else {})}
 
 
@@ -143,6 +143,15 @@ def plan_docs(run: dict) -> list[dict]:
     # 지금 쓰는 문서는 '가장 멀리 간' 문서 — 가장 최근에 바뀐 문서로 하면 뒤 문서를 쓰다 앞 문서를 고칠 때 단계가 뒤로 튀었다
     # (전체 기능 시험 165: 시나리오 → 화면). 네 문서가 다 있으면 쓰는 문서는 없다 — 앞 문서를 고치는 것은 '점검·인계'다
     now = fresh[-1] if busy and fresh and len(fresh) < len(rows) and _t.time() - max(r["mtime"] for r in fresh) < 600 else None
+    # 사용자가 보낸 고칠 점을 반영하는 한 바퀴 — 이번 바퀴에 고친 문서 중 가장 최근 것이 '지금' (다 쓴 뒤라도 그 문서로 돌아가 보인다)
+    revising = busy and bool(run.get("revision_round")) and run.get("revision_round") == run.get("round")
+    if revising and now is None:
+        try:
+            since = datetime.fromisoformat(str((run.get("revision_at") or ""))).timestamp() if run.get("revision_at") else None
+        except ValueError:
+            since = None
+        touched = [r for r in rows if r["mtime"] and since is not None and r["mtime"] > since]
+        now = max(touched, key=lambda r: r["mtime"]) if touched else None
     for r in rows:
         if not r["mtime"]:
             r["state"] = "none"
@@ -163,7 +172,9 @@ def _plan_marks(run: dict) -> list[str]:
     docs = plan_docs(run)
     marks = ["done" if any(r["state"] != "none" for r in docs) else "now"]
     marks += ["now" if r["state"] == "writing" else "done" if r["state"] in ("written", "checked") else "" for r in docs] + [""]
-    if run.get("handoff") or (docs and all(r["state"] in ("written", "checked") for r in docs)):
+    if "now" in marks[1:-1] and not run.get("handoff"):
+        pass  # 고칠 점을 반영하며 그 문서를 고치는 중 — 그 단계를 보인다 (plan_docs 가 바퀴 안에서만 '지금'을 준다)
+    elif run.get("handoff") or (docs and all(r["state"] in ("written", "checked") for r in docs)):
         marks[-1] = "now"  # 네 문서를 다 썼다 — 점검·인계 (앞 문서를 다시 고쳐도 단계는 뒤로 가지 않는다)
     elif "now" not in marks:
         first = next((i for i, m in enumerate(marks[1:-1], 1) if not m), None)
@@ -186,39 +197,44 @@ def _stage(run: dict, st: dict | None) -> int:
         return last
     if st is None:
         return 0
-    if run.get("revision_round") and run.get("revision_round") == run.get("round") and not run.get("revision_touched") \
-            and run.get("status") == "running":
-        return 0  # 추가 요청을 받은 새 한 바퀴 — 손대기 전에는 처음 단계부터 (기준을 고치면 0→1→…, 바로 고치면 0→3 으로 앞으로만)
     g, plan = st["gates"], run.get("plan") or {}
+    # 사용자 메시지를 받은 한 바퀴(추가 요청·도중에 보낸 말). 메시지를 받았다는 것만으로 단계를 바꾸지 않는다 — 질문이면 답만 하고
+    # 하던 일을 잇는다. 단계는 실제로 바뀐 것(기준·계획·구현 기록, 코드)을 따라간다. 예전에는 손대기 전까지 '처음 단계'로 보여서
+    # 구현 중 질문 하나에 라운드 내내 '기준·계획'이 떴다 (흐름 시험 174)
+    in_pass = bool(run.get("revision_round")) and run.get("revision_round") == run.get("round")
+    code_changed = g.get(port.GATE_DIFF) is False  # 마지막 검증 뒤 대상 코드가 바뀌었다 (지금 코드 기준으로 재는 관문)
+    if run.get("handoff_before") and not run.get("revision_touched") and not code_changed:
+        return last  # 끝난 작업에 온 메시지 — 기준·계획·코드 어느 것도 바꾸기 전에는(질문에 답하는 중일 수도) 인수인계에 둔다
+    end_mode = run.get("confirm_at", "start") == "end"
     if mode == "request":  # 기준·계획(함께 세움) → 확인(한 번에) → 구현 → 검증 → 인수인계
         req = st.get("requirements") or {}
-        if run.get("revision_round") and run.get("revision_round") == run.get("round") and run.get("revision_touched")                 and st["approvals"].get("criteria", st["approvals"]["pending"]):
-            # 추가 요청 라운드에서 기준을 고쳐 확인을 기다린다 — 고친 기준의 케이스를 다시 맞추는 동안(게이트가 잠시 비어도) '기준'으로
-            # 되돌아가 보이지 않게 먼저 본다 (전체 기능 시험 164: 같은 라운드에서 3 → 0 으로 뒤로 튐)
+        criteria_pending = st["approvals"].get("criteria", st["approvals"]["pending"])
+        if in_pass and run.get("revision_touched") and criteria_pending and not end_mode:
+            # 메시지를 받아 기준을 고쳐 확인을 기다린다 — 고친 기준의 케이스를 다시 맞추는 동안(게이트가 잠시 비어도) '기준'으로
+            # 튀지 않고, 예전 승인·매핑을 보고 검증으로 건너뛰지도 않는다 (전체 기능 시험 164). '추천대로 진행'은 확인이 끝에 있다
             return 1
         if not req.get("total") or not g.get(port.GATE_REQ_CASES) or not plan.get("steps"):
             return 0
-        # 확인 단계 — 승인을 기다리는 실행은 계획 승인 전, 계획 승인만 끈 실행은 기준 승인 전. 끝까지 맡김은 마지막에 확인하니 없다.
+        # 확인 단계 — 승인을 기다리는 실행은 계획 승인 전, 계획 승인만 끈 실행은 기준 승인 전. '추천대로 진행'은 다 만든 뒤 확인하니 없다.
         # 승인한 뒤 구현하면서 케이스를 고쳐 생긴 확인 카드는 구현 단계 안의 카드다 (단계를 뒤로 돌리지 않는다)
-        criteria_open = st["approvals"].get("criteria", st["approvals"]["pending"]) and not req.get("implemented")
-        if run.get("revision_round") and run.get("revision_round") == run.get("round") and run.get("revision_touched") \
-                and st["approvals"].get("criteria", st["approvals"]["pending"]):
-            return 1  # 추가 요청 라운드에서 기준을 고쳐 확인을 기다린다 — 예전 승인·매핑을 보고 검증 단계로 건너뛰지 않는다
-        if run.get("confirm_at", "start") != "end":
+        criteria_open = criteria_pending and not req.get("implemented")
+        if not end_mode:
             if run.get("plan_approval", True) and not plan.get("approved"):
                 return 1
             if not run.get("plan_approval", True) and criteria_open:
                 return 1
         if not g[port.GATE_MAPPED]:
             return 2
+        if in_pass and code_changed:
+            return 2  # 앞 바퀴의 구현 기록은 그대로인데 코드를 고치는 중 — 다시 검증하기 전까지는 구현
         return 3
     if st["counts"].get("pending"):
         return 1
     if st.get("last_check") is None and "capture" in st["next_step"]:
         return 2
-    if not plan.get("approved"):
-        return 3
-    if not g[port.GATE_MAPPED] or st.get("last_check") is None:
+    if not plan.get("steps") or (not plan.get("approved") and not end_mode and run.get("plan_approval", True)):
+        return 3  # '추천대로 진행'·계획 승인 끔은 승인 없이 구현한다 — 승인 전이라고 '계획'에 묶어 두지 않는다
+    if not g[port.GATE_MAPPED] or st.get("last_check") is None or (in_pass and code_changed):
         return 4
     return 5
 
@@ -376,6 +392,7 @@ def feed(settings, run: dict, live: bool = False) -> list[dict]:
     if taught:  # 같은 폴더의 앞 작업에서 사용자가 가르친 것 — 에이전트가 처음부터 읽는다
         out.append({"type": "note", "tone": "", "text": f"이 폴더의 앞 작업에서 사용자가 남긴 것 {len(taught)}개를 처음부터 따릅니다",
                     "list": [ln[2:] for ln in taught][:20]})
+    changed_decisions: list[str] = []  # 마지막 계획 승인에서 사용자가 바꾼 결정 — 그 뒤 자동 승인된 기준 변경이 무엇 때문인지 보여 준다
     for e in evs:
         k = e.get("kind")
         before = len(out)
@@ -408,9 +425,20 @@ def feed(settings, run: dict, live: bool = False) -> list[dict]:
         elif k == "checkpoint":
             out.append({"type": "checkpoint", "id": e.get("id"), "label": e.get("label")})
         elif k == "approved":
-            n = len(e.get("items") or [])
-            out.append({"type": "note", "tone": "ok", "text": f"바꾼 결정에 맞춘 기준 변경 {n}건 — 사용자 결정이라 자동 승인" if e.get("auto")
-                        else f"기준 승인함 · {n}건"})
+            items = [str(x) for x in e.get("items") or []]
+            cases = [x.split(":", 1)[1] for x in items if x.startswith("expect:")]
+            what = "·".join(w for w in ("요구사항" if "requirements" in items else "", f"합격 기준 {len(cases)}개" if cases else "") if w) or f"{len(items)}건"
+            if e.get("auto"):
+                # 승인 카드에서 바꾼 결정의 결과 — 무엇 때문에 무엇을 고쳤는지 보이게 (전엔 '기준 변경 8건'만 보여 왜 나오는지 몰랐다)
+                why = "; ".join(changed_decisions) or "승인할 때 바꾼 결정"
+                out.append({"type": "note", "tone": "ok", "text": f"승인할 때 바꾼 결정에 맞춰 고쳤습니다 ({what}) — 직접 고른 결정의 결과라 다시 묻지 않습니다",
+                            "list": [f"바꾼 결정: {why}"] + ([f"고친 합격 기준: {', '.join(cases[:30])}"] if cases else [])
+                            + ((["지금 요구사항:"] + [str(x) for x in e["reqs"]]) if "requirements" in items and e.get("reqs")
+                               else (["요구사항 목록을 그 결정에 맞게 다시 저장"] if "requirements" in items else [])),
+                            "fold": "고친 내용"})
+            else:
+                lst = [str(x) for x in e.get("reqs") or []] + ([f"합격 기준 {len(cases)}개: {', '.join(cases[:40])}"] if cases else [])
+                out.append({"type": "note", "tone": "ok", "text": f"기준 승인함 · {what}", **({"list": lst} if lst else {}), "fold": "승인한 내용"})
         elif k == "ask":
             item = {"type": "qa" if e.get("ask_kind") == "question" else "perm", "id": e.get("id"),
                     "question": str(e.get("summary") or ""), "answer": None}
@@ -427,9 +455,20 @@ def feed(settings, run: dict, live: bool = False) -> list[dict]:
                 out.append({"type": "note", "tone": "" if a.get("allow") else "warn",
                             "text": f"권한 확인 — {'허용' if a.get('allow') else '거절'}{' (앞으로 항상)' if a.get('always') else ''} · {item['question'][:140]}"})
         elif k == "plan_approved":
+            changed_decisions = [str(x) for x in e.get("changed") or []]
             # 승인한 카드는 사라져도 무엇을 승인했는지 펼쳐 볼 수 있게 남긴다
             out.append({"type": "note", "text": "계획 승인함" + (f" — 결정 바꿈: {', '.join(e['changed'])}" if e.get("changed") else ""),
                         **({"list": e["summary"]} if e.get("summary") else {})})
+        elif k == "handoff" and e.get("summary"):
+            lines = []
+            for key, label in (("how_to_run", "여는 방법"), ("checked", "확인한 것"), ("changes", "바뀐 것"), ("risks", "남은 위험"), ("follow_ups", "이어서 할 일")):
+                v = e.get(key)
+                for x in (v if isinstance(v, list) else [v] if v else []):
+                    lines.append(f"{label}: {x}")
+            out.append({"type": "note", "tone": "ok", "text": "인수인계 — " + str(e["summary"])[:300], **({"list": lines} if lines else {}),
+                        "fold": "인계 내용", "handoff": True})
+        elif k == "accepted":
+            out.append({"type": "note", "tone": "ok", "text": "인수인계 수락함"})
         elif k == "restored":
             out.append({"type": "note", "text": f"체크포인트로 되돌림 · {e.get('label', '')}"})
         elif k == "merged":
@@ -443,7 +482,7 @@ def feed(settings, run: dict, live: bool = False) -> list[dict]:
             continue  # 원인은 바로 뒤 round_error 가 사람이 읽는 말로 보여 준다
         elif k == "round_error":
             if e.get("cause") not in ("limit", "transient", "auth", "context"):
-                out.append({"type": "note", "tone": "fail", "text": f"라운드가 오류로 끝남 · {e.get('text') or e.get('subtype') or ''}"[:300]})
+                out.append({"type": "note", "tone": "fail", "text": f"라운드가 오류로 끝남 · {e.get('text') or e.get('subtype') or ''}"[:300], "crash": True})
         elif k == "limit_wait":
             when = _clock(e.get("until"))
             out.append({"type": "note", "tone": "wait", "until": e.get("until"),
@@ -455,13 +494,21 @@ def feed(settings, run: dict, live: bool = False) -> list[dict]:
         elif k == "auth_needed":
             out.append({"type": "note", "tone": "fail", "text": f"{e.get('agent') or '에이전트'} 로그인이 필요합니다 — {e.get('hint') or '터미널에서 로그인한 뒤'} 이어서 진행을 누르세요"[:300],
                         "detail": e.get("text")})
+        elif k == "agent_crash_continue":
+            # 바로 앞 agent_error 줄을 이 줄로 바꾼다 — 툴킷이 이어 갔는데 '로그인을 확인하라'가 마지막 말로 남아 멈춘 것처럼 보였다
+            while out and out[-1].get("crash"):  # 꺼짐 알림·라운드 오류 줄 (둘 다 이 한 줄로)
+                out.pop()
+            pct = e.get("context_pct")
+            out.append({"type": "note", "tone": "warn",
+                        "text": f"에이전트가 일하던 중에 꺼졌습니다 (종료 코드 {e.get('exit_code')}"
+                                + (f", 대화가 기억 한도의 {pct}%" if pct is not None else "") + ") — 한 일은 저장했고 새 대화로 이어 갑니다"})
         elif k in ("agent_error", "error"):
             msg = (e.get("message") or e.get("stderr") or "").strip()
             if not msg and k == "agent_error":  # 에이전트가 까닭을 남기지 않고 끝났다 — '오류' 한 단어로는 무엇을 해야 할지 모른다
                 msg = (f"에이전트가 까닭을 남기지 않고 끝났습니다 (종료 코드 {e.get('exit_code')})"
                        + (f" — 마지막 출력: {str(e.get('last_output'))[-200:]}" if e.get("last_output") else "")
                        + " · 이어서 진행을 누르거나, 터미널에서 claude/codex 를 한 번 실행해 로그인·업데이트 상태를 확인하세요")
-            out.append({"type": "note", "tone": "fail", "text": (msg or "오류")[-600:]})
+            out.append({"type": "note", "tone": "fail", "text": (msg or "오류")[-600:], **({"crash": True} if k == "agent_error" else {})})
         elif k == "finished":
             out.append({"type": "note", "tone": "ok", "text": "완료 조건을 모두 채웠습니다 — 완료 판정 기록"})
         elif k == "max_rounds":
@@ -709,10 +756,10 @@ def _memo(key, stamp, fn, max_age: float | None = None):
 
 def summary(settings, run: dict) -> dict:
     alive = runner.lock_owner(settings, run["id"]) is not None
-    return dict(_memo(("summary", run["id"]), (_run_stamp(settings, run), alive), lambda: _summary(settings, run)))
+    return dict(_memo(("summary", run["id"]), (_run_stamp(settings, run), alive), lambda: _summary(settings, run, alive)))
 
 
-def _summary(settings, run: dict) -> dict:
+def _summary(settings, run: dict, alive: bool = True) -> dict:
     asks = len(inbox.pending(settings, run["id"]))
     reviews = 0
     if run.get("port_id") and run.get("status") not in ("done",):
@@ -720,7 +767,7 @@ def _summary(settings, run: dict) -> dict:
             reviews = len(port.pending_reviews(project.load(settings, run["project_id"])[0], run["port_id"]))
         except ToolError:
             reviews = 0
-    label, tone = _status(run, asks, reviews, runner.lock_owner(settings, run["id"]) is not None)
+    label, tone = _status(run, asks, reviews, alive)
     return {"id": run["id"], "name": run.get("name"), "mode": run["mode"], "mode_text": MODE_TEXT[run["mode"]], "archived": bool(run.get("archived")),
             "status": label, "tone": tone, "state": run.get("status"), "created_at": run.get("created_at"), "agent": run.get("agent", "claude"),
             "target_root": run.get("target_root") or ""}  # 작업 목록 찾기 (폴더 이름으로도)
@@ -742,6 +789,9 @@ def detail(settings, run_id: str) -> dict:
 
 
 def _detail(settings, run_id: str) -> dict:
+    # 실행기가 살아 있는지는 기록을 읽기 바로 전에 본다 — 아래 상태 계산이 몇 초 걸려 그사이 실행이 끝나면 '진행 중' 기록과 '실행기
+    # 없음'이 섞여 끝나기 직전 한 번 '중단됨'이 떴다 (흐름 시험 174). 실행기는 '끝남'을 쓴 뒤 잠금을 푸니 이 순서면 섞이지 않는다
+    alive = runner.lock_owner(settings, run_id) is not None
     run = inbox.load_run(settings, run_id)
     try:
         st = runner.status(settings, run, fp_max_age=15)  # 화면 표시 — 큰 폴더를 매번 다 걷지 않게
@@ -750,15 +800,15 @@ def _detail(settings, run_id: str) -> dict:
     conn = project.load(settings, run["project_id"])[0] if st else None
     reviews = port.pending_reviews(conn, run["port_id"]) if conn is not None else []
     asks = inbox.pending(settings, run_id)
-    label, tone = _status(run, len(asks), len(reviews), runner.lock_owner(settings, run_id) is not None)
+    label, tone = _status(run, len(asks), len(reviews), alive)
     mode = run["mode"]
     out = {"run": {k: run.get(k) for k in ("id", "name", "mode", "status", "round", "max_rounds", "target_root", "request",
                                            "feature", "agent", "model", "effort", "accepted", "cost_usd", "created_at",
-                                           "limit_until", "error", "streaming", "work_branch", "tampered", "sandbox", "tokens", "cmd_rules", "depth", "auth")},
+                                           "limit_until", "error", "streaming", "work_branch", "tampered", "sandbox", "tokens", "cmd_rules", "depth", "auth", "manual")},
            "mode_text": MODE_TEXT[mode], "status": label, "tone": tone, "stages": STAGES[mode], "stage": _stage(run, st),
            **({"stage_marks": _plan_marks(run), "plan_docs": plan_docs(run)} if mode == "plan" else {}),
            "activity": _activity(run, asks, len(reviews), bool(st and (st.get("license") or {}).get("acked") is False)), "plan": run.get("plan"), "handoff": run.get("handoff"), "asks": asks,
-           "feed": feed(settings, run, live=run.get("status") == "running" and runner.lock_owner(settings, run_id) is not None),
+           "feed": feed(settings, run, live=run.get("status") == "running" and alive),
            "messages": run.get("messages") or [],
            "lessons": _lessons(settings, run),
            "plan_sig": sig(plan_core(run["plan"])) if (run.get("plan") or {}).get("steps") else None,
@@ -807,7 +857,7 @@ def _detail(settings, run_id: str) -> dict:
     if st_ and st_.get("tool"):  # '기획서.md 수정 — 쓰는 중' 처럼 사람 말로 (도구 이름은 그대로 보이지 않게)
         out["run"]["streaming"] = {**st_, "label": _tool_label(st_["tool"], None).replace(" 수정", " 작성")}
     if mode == "plan":
-        out["brief"] = brief.check(run["target_root"])
+        out["brief"] = brief.check(run["target_root"], bases=[run["base_dir"]] if run.get("base_dir") else None)
     cps = Checkpoints(inbox.run_dir(settings, run_id), run["target_root"])
     out["checkpoints"] = cps.list()[:30]
     out["folder_missing"] = not Path(run["target_root"]).is_dir()  # 사용자가 작업 폴더를 지웠거나 옮겼다 — 기록은 보이고, 머리줄이 알린다
@@ -848,7 +898,7 @@ def _activity(run: dict, asks: list, reviews: int = 0, license_open: bool = Fals
         return {"text": "확인할 것을 모두 처리했습니다 — 곧 이어서 진행합니다 (멈춰 있으면 '이어서'를 누르세요)"}
     if s in ("waiting_approval", "waiting_plan"):
         if run.get("confirm_at") == "end":  # 다 만든 뒤 한 번 받는 확인
-            return {"text": "마지막 확인을 기다리는 중 — 아래 카드를 보고 승인하거나 고칠 점을 보내 주세요"}
+            return {"text": "완성 후 확인을 기다리는 중 — 다 만든 결과를 아래 카드에서 보고 보고 승인하거나 고칠 점을 보내 주세요"}
         if (run.get("plan") or {}).get("approved"):  # 시작한 뒤의 확인 (추가 요청으로 바뀐 기준 등) — '시작 전 확인' 카드가 아니다
             return {"text": "확인을 기다리는 중 — 아래 카드를 보고 승인하거나 고칠 점을 보내 주세요"}
         return {"text": "확인을 기다리는 중 — 아래 '시작 전 확인'을 보고 승인하거나 고칠 점을 보내 주세요"}
@@ -857,5 +907,5 @@ def _activity(run: dict, asks: list, reviews: int = 0, license_open: bool = Fals
     if _holds_for_plan(run, reviews):  # 화면도 이 두 모드에서만 기준을 계획과 함께 띄운다
         return {"text": "기준을 정리했습니다 — 계획까지 세우면 한 번에 확인하도록 보여 드립니다"}
     if s == "running" and reviews and run.get("confirm_at") == "end" and not run.get("activity"):
-        return {"text": "기준을 정리했습니다 — 멈추지 않고 만든 뒤 마지막에 한 번에 확인을 요청합니다"}
+        return {"text": "기준을 정리했습니다 — 추천안대로 만든 뒤 한 번에 확인을 요청합니다"}
     return run.get("activity")

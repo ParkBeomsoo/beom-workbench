@@ -12,13 +12,17 @@ from pathlib import Path
 
 from beom_workbench.common.response import ToolError
 
+# 프로그램 설명서 — 툴킷이 작업 폴더 맨 위에 만드는 공유용 문서(app/manual.py). 프로그램이 아니라서 스냅샷·변경 탭·작업 브랜치 커밋에서
+# 뺀다 (그림이 든 큰 파일이 저장소에 커밋되거나, 설명서가 자기 '바뀐 파일' 목록에 오르지 않게)
+MANUAL_TAG = "프로그램 설명서"
+MANUAL_GLOBS = (f"*{MANUAL_TAG}.html", f"*{MANUAL_TAG}.pdf")
 # 스냅샷에 넣지 않는 것 — 빌드 결과·의존성·캐시, 그리고 툴킷의 임시 폴더(명령 스크립트·내보내기). 라운드마다 쌓여 숨은 저장소가 불지 않게.
 EXCLUDE = [".git/", ".beom-workbench/", "node_modules/", "target/", "__pycache__/", ".venv/", "venv/", "dist/", "build/",
-           ".beom/tmp/", ".next/", ".nuxt/", ".turbo/", ".gradle/", ".pytest_cache/", "coverage/", ".cache/"]
+           ".beom/tmp/", ".next/", ".nuxt/", ".turbo/", ".gradle/", ".pytest_cache/", "coverage/", ".cache/", *MANUAL_GLOBS]
 # 변경 탭·파일 되돌리기에서 빼는 것 — 프로그램이 아닌 툴킷 작업 파일(.beom/: 합격 케이스·첨부)과 검증이 남기는 커버리지 데이터.
 # 작업 브랜치 커밋과 같은 기준이다 (프로그램만). 예전 실행의 숨은 저장소가 이미 추적하는 파일도 여기서 걸러진다.
-HIDDEN = [":(exclude).beom", ":(exclude,glob)**/.coverage", ":(exclude,glob)**/.coverage.*", ":(exclude,glob)**/htmlcov/**",
-          ":(exclude,glob)**/.nyc_output/**"]
+HIDDEN = [":(exclude).beom", ":(exclude,glob)**/.beom/**", ":(exclude,glob)**/.coverage", ":(exclude,glob)**/.coverage.*", ":(exclude,glob)**/htmlcov/**",
+          ":(exclude,glob)**/.nyc_output/**", *(f":(exclude,glob)**/{g}" for g in MANUAL_GLOBS)]
 MAX_DIFF = 400_000
 
 
@@ -28,8 +32,8 @@ def hidden(path: str) -> bool:
     while p.startswith("./"):
         p = p[2:]
     name = p.rsplit("/", 1)[-1]
-    return p == ".beom" or p.startswith(".beom/") or name == ".coverage" or name.startswith(".coverage.") \
-        or "/htmlcov/" in "/" + p or "/.nyc_output/" in "/" + p
+    return p == ".beom" or p.startswith(".beom/") or "/.beom/" in "/" + p or name == ".coverage" or name.startswith(".coverage.") \
+        or "/htmlcov/" in "/" + p or "/.nyc_output/" in "/" + p or name.endswith((f"{MANUAL_TAG}.html", f"{MANUAL_TAG}.pdf"))
 
 
 _LIST_CACHE: dict[str, tuple] = {}
@@ -141,6 +145,17 @@ class Checkpoints:
                               "status": status.get(path, "M")})
         diff = _git(self.shadow, self.root, "diff", "--cached", "--no-renames", base, *spec, check=False, index=idx).stdout
         return {"files": files, "diff": diff[:MAX_DIFF], "truncated": len(diff) > MAX_DIFF, "base": base}
+
+    def found_at(self, base: str, needles: list[str]) -> set[str]:
+        """그 체크포인트의 파일들에 있던 글자 — 찾는 글 중 어느 것이 그때 이미 있었나 (git grep 한 번)."""
+        needles = [n for n in dict.fromkeys(needles) if n]
+        if not needles or not (self.shadow / "HEAD").exists():
+            return set()
+        args = ["grep", "-h", "-o", "-F", "-I"]
+        for n in needles[:200]:
+            args += ["-e", n]
+        out = _git(self.shadow, self.root, *args, base, "--", ".", *HIDDEN, check=False).stdout
+        return {ln.split(":", 1)[-1] if ln.startswith(base + ":") else ln for ln in out.splitlines()} & set(needles)
 
     def revert_paths(self, base: str, paths: list[str]) -> list[str]:
         """파일 몇 개만 그 체크포인트 상태로 — 그때 없던 파일은 지운다. 툴킷 작업 파일(.beom)은 건드리지 않는다."""

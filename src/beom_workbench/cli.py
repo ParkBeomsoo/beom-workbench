@@ -254,7 +254,9 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--feature", help="옮길 기능 (reference 모드)")
     p.add_argument("--max-rounds", type=int, default=0, help="0 = 제한 없음 (완료 조건을 채울 때까지, 헛돌면 멈춤)")
     p.add_argument("--confirm-at", choices=["start", "end"], default=None,
-                   help="start: 처음에 기준·계획을 한 번에 확인하고 끝까지 / end: 멈추지 않고 만든 뒤 마지막에 한 번 확인")
+                   help="start: 계획 확인 후 개발 (기준·계획을 먼저 확인) / end: 추천대로 진행 (자잘한 결정은 추천으로, 다 만든 뒤 한 번 확인)")
+    p.add_argument("--manual", action="store_true", default=None,
+                   help="프로그램 설명서 — 다 만들어 인계할 때 툴킷 기록으로 설명서(HTML)를 작업 폴더에 만든다 (request·reference 모드)")
     p.add_argument("--model")
     p.add_argument("--auth", choices=["subscription", "api_key"], default=None, help="기본 subscription")
     p.add_argument("--agent", choices=["claude", "codex", "gemini"], default=None, help="기본 claude")
@@ -421,20 +423,32 @@ def _run(args: argparse.Namespace) -> Any:
     if args.cmd == "run":
         from beom_workbench.core import runner
 
+        from beom_workbench.core import terminal
+        # 답할 곳을 먼저 확인한다 — 실행·작업 브랜치를 만든 뒤에 거절하면 빈 실행과 빈 브랜치가 남았다
+        if args.answer == "terminal" and not args.create_only and not terminal.interactive():
+            raise ToolError("human_required", "터미널에서 답하려면 사람이 직접 터미널에서 실행해야 합니다 (지금 입력이 터미널이 아님)",
+                            recovery="--answer app 으로 앱에서 답하거나, 터미널에서 직접 실행")
         if args.resume:
             run_id = args.resume
         elif not (args.mode and args.target_root):
             raise ToolError("invalid_request", "새 실행에는 --mode 와 --target-root 가 필요함 (이어서 할 때는 --resume RUN_ID)")
         else:
             perm = args.permission or "edits"
+            # 앱의 새 작업과 같은 준비 — 공용 폴더(바탕 화면·문서 등)면 그 안에 작업 폴더, 레퍼런스면 원본 분석까지 먼저
+            args.target_root = runner.work_folder(args.target_root, args.name, args.mode)
+            if args.mode == "reference":
+                if not (args.source or "").strip():
+                    raise ToolError("invalid_request", "원본 저장소를 입력해 주세요", recovery="--source <경로 또는 저장소 주소>")
+                sys.stderr.write(_t("원본을 분석하는 중…", _lang()) + "\n")
+                runner.prepare_source(settings, args.source, args.name)
             run_id = runner.create(settings, mode=args.mode, target_root=args.target_root, request=args.request,
                                    name=args.name, source=args.source, feature=args.feature, max_rounds=args.max_rounds,
                                    model=args.model, auth=args.auth or "subscription", agent=args.agent or "claude",
-                                   confirm_at=args.confirm_at or "start", effort=args.effort,
+                                   confirm_at=args.confirm_at or "start", effort=args.effort, manual=bool(args.manual),
                                    policy=dict(runner.inbox.PERMISSION_MODES[perm]["policy"]))["id"]
             # 앱의 새 작업 창 기본값은 명령줄에서 직접 고른 것만 바꾼다 — 안 준 옵션(기본값)으로 앱 설정을 덮지 않게
             given = {k: v for k, v in {"agent": args.agent, "model": args.model, "effort": args.effort,
-                                       "confirm_at": args.confirm_at, "auth": args.auth}.items() if v}
+                                       "confirm_at": args.confirm_at, "auth": args.auth, "manual": args.manual}.items() if v}
             if args.permission:
                 given["policy"] = dict(runner.inbox.PERMISSION_MODES[perm]["policy"])
             if given:
@@ -445,12 +459,8 @@ def _run(args: argparse.Namespace) -> Any:
                     pass
             if args.create_only:
                 return {"run_id": run_id}
-        from beom_workbench.core import terminal
         lang = _lang()
         here = terminal.interactive() and args.answer != "app"
-        if args.answer == "terminal" and not terminal.interactive():
-            raise ToolError("human_required", "터미널에서 답하려면 사람이 직접 터미널에서 실행해야 합니다 (지금 입력이 터미널이 아님)",
-                            recovery="--answer app 으로 앱에서 답하거나, 터미널에서 직접 실행")
         if not here:
             sys.stderr.write(_t("실행 {0} — 승인·질문은 데스크톱 앱(beom-workbench)에서 답한다", lang).replace("{0}", run_id) + "\n")
             return runner.Runner(settings, run_id).run()

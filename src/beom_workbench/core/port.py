@@ -943,6 +943,26 @@ def _last_check(conn, port_id: str, kind: str) -> dict | None:
     return ledger.row_to_dict(row) if row else None
 
 
+def untouched_controls(conn, port_id: str) -> list[str]:
+    """마지막 검증의 화면 케이스들에 보였지만 어느 케이스도 누르지 않은 단추의 글 — 화면 케이스가 하나도 없으면 빈 목록.
+    단추마다 동작하는지는 그 단추를 누르는 케이스가 있어야 안다 (실험: 저장 뒤 알림의 '열기'를 누른 케이스가 없어 고장이 검증을 지났다)."""
+    last = _last_check(conn, port_id, "differential:%")
+    seen: dict[str, str] = {}
+    used: set[str] = set()
+    for r in ((last or {}).get("detail") or {}).get("rows") or []:
+        c = r.get("controls") if isinstance(r, dict) else None
+        if isinstance(c, dict):
+            seen.update(c.get("seen") or {})
+            used.update(c.get("used") or [])
+    names = []
+    for k, text in seen.items():
+        where = k.split("|", 1)[0]
+        label = f"{text} ({where})" if "#" in where and not text.startswith("#") else text  # 같은 글의 다른 단추를 가르게
+        if k not in used and label not in names:
+            names.append(label)
+    return names
+
+
 def list_(conn) -> dict:
     return {"items": [{**status_(conn, r["id"], brief=True)} for r in conn.execute("SELECT id FROM port ORDER BY created_at").fetchall()]}
 
@@ -1936,7 +1956,8 @@ def _get_any(body, path: str):
     return cur
 
 
-EXPECT_KEYS = {"status", "body", "equals", "match", "visible", "selectors", "no_errors"}
+# absent: 없어야 하는 요소의 선택자 · files: 케이스가 만든 결과 파일의 사실 (core/mediafacts.py)
+EXPECT_KEYS = {"status", "body", "equals", "match", "visible", "selectors", "no_errors", "absent", "files"}
 # 케이스 파일에서 읽는 키 — 모르는 키는 거절한다 (오타·다른 형식의 키가 조용히 무시되면 엉뚱한 입력으로 검증된다)
 CASE_KEYS = {"name", "argv", "stdin", "method", "path", "json", "body", "headers", "call", "args", "kwargs", "runtime", "screen",
              "expect", "invariant", "req", "new", "compare", "ignore", "match", "explore", "concurrent", "generated",
@@ -1992,15 +2013,25 @@ def check_expect(dst: dict, case: dict) -> list[str]:
         got = _get_any(body, p)
         if got is _MISSING or not re.fullmatch(rx, str(got)):
             diffs.append(f"{p}: {None if got is _MISSING else got!r} 가 기대 /{rx}/ 와 맞지 않음")
-    if "visible" in e or "selectors" in e or e.get("no_errors"):  # 화면 케이스
+    if "visible" in e or "selectors" in e or e.get("no_errors") or e.get("absent"):  # 화면 케이스
         shown = body if isinstance(body, dict) else {}
         missing = [t for t in e.get("visible") or [] if t not in (shown.get("visible") or [])]
         if missing:
             diffs.append(f"화면에 없음: {', '.join(missing)[:300]}")
-        if e.get("selectors") and shown.get("selectors_missing"):
-            diffs.append(f"요소 없음: {', '.join(shown['selectors_missing'])[:300]}")
+        gone = set(shown.get("selectors_missing") or [])
+        want = [x for x in e.get("selectors") or [] if x in gone]
+        if want:
+            diffs.append(f"요소 없음: {', '.join(want)[:300]}")
+        there = [x for x in e.get("absent") or [] if x not in gone]
+        if there:  # 없어야 하는 요소가 있다 (예: 배송중 주문의 취소 단추)
+            diffs.append(f"없어야 하는 요소가 있음: {', '.join(there)[:300]}")
         if e.get("no_errors") and shown.get("errors"):
             diffs.append(f"스크립트 오류: {shown['errors'][0][:200]}")
+    if e.get("files"):
+        from beom_workbench.core import mediafacts
+        got = dst.get("files") or {}
+        for f in e["files"]:
+            diffs += mediafacts.check(f, got.get(str(f.get("path"))) or {"exists": False}, float(dst.get("started") or 0))
     return diffs
 
 
@@ -2248,7 +2279,13 @@ def commands_in_cases(settings: Settings, proj_id: str, port_id: str, cases_file
 
 
 def _load_cases(path: Path) -> tuple[dict, list[dict]]:
-    data = json.loads(path.read_text(encoding="utf-8-sig"))  # Windows PowerShell 은 BOM 을 붙여 쓴다
+    text = path.read_text(encoding="utf-8-sig")  # Windows PowerShell 은 BOM 을 붙여 쓴다
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as e:  # 깨진 케이스 파일은 툴킷 오류가 아니다 — 어디가 깨졌는지 그 줄을 보여 준다 (실험 197: 'internal' 로 돌아갔다)
+        line = text.splitlines()[e.lineno - 1] if 0 < e.lineno <= len(text.splitlines()) else ""
+        raise ToolError("invalid_request", f"{path.name} 의 JSON 이 깨졌다 — {e.lineno}줄 {e.colno}칸: {e.msg} (그 줄: {line.strip()[:120]!r}). "
+                                           "앞 줄 끝의 쉼표·따옴표·괄호를 확인해 고친다") from e
     defaults = data.get("defaults", {}) if isinstance(data, dict) else {}
     cases = data["cases"] if isinstance(data, dict) else data
     if not cases:
@@ -2287,6 +2324,16 @@ def _load_cases(path: Path) -> tuple[dict, list[dict]]:
         if isinstance(c.get("expect"), dict) and set(c["expect"]) - EXPECT_KEYS:
             raise ToolError("invalid_request", f"케이스 {name}: expect 의 모르는 키 {sorted(set(c['expect']) - EXPECT_KEYS)} — "
                             f"쓸 수 있는 키는 {sorted(EXPECT_KEYS)}")
+        files = c["expect"].get("files") if isinstance(c.get("expect"), dict) else None
+        if files is not None:
+            if "screen" in c or not isinstance(files, list) or not files or \
+                    not all(isinstance(f, dict) and str(f.get("path") or "").strip() for f in files):
+                raise ToolError("invalid_request", f"케이스 {name}: expect.files 는 [{{\"path\": \"대상 폴더 기준 결과 파일\", \"min_bytes\"?, "
+                                "\"seconds\": [최소, 최대]?, \"audio\"?, \"video\"?, \"not_silent\"?}] — CLI·함수·HTTP 케이스에서 쓴다 "
+                                "(케이스가 실제로 그 파일을 새로 만들어야 한다)")
+            bad = [f["path"] for f in files if Path(str(f["path"])).is_absolute() or ".." in Path(str(f["path"])).parts]
+            if bad:
+                raise ToolError("invalid_request", f"케이스 {name}: expect.files 의 path 는 대상 폴더 안의 상대 경로 — {bad[0]}")
         # 함수 케이스의 status 는 'ok'(정상 반환)·'raised'(예외) — 숫자를 쓰면 승인된 뒤 검증에서 늘 어긋나 케이스를 다시 고치게 된다
         if "call" in c and isinstance(c.get("expect"), dict) and "status" in c["expect"] and c["expect"]["status"] not in ("ok", "raised"):
             raise ToolError("invalid_request", f"케이스 {name}: 함수 호출 케이스의 expect.status 는 \"ok\"(정상 반환) 또는 \"raised\"(예외) — "
@@ -2385,6 +2432,7 @@ def explore(cases: list[dict], n: int, seed: int = 0) -> list[dict]:
 
 def _one(side: _Side, case: dict, *, url: str | None, cli: str | None, timeout: float) -> dict:
     t0 = time.perf_counter()
+    wall0 = time.time()
     try:
         if "call" in case:
             res = _call(side, case, timeout)
@@ -2401,6 +2449,11 @@ def _one(side: _Side, case: dict, *, url: str | None, cli: str | None, timeout: 
     except (OSError, subprocess.TimeoutExpired) as e:
         res = {"status": None, "body": None, "error": f"{type(e).__name__}: {e}"}
     res["ms"] = round((time.perf_counter() - t0) * 1000, 1)
+    want = (case.get("expect") or {}).get("files") if isinstance(case.get("expect"), dict) else None
+    if want and not side.image:  # 케이스가 만든 결과 파일을 툴킷이 잰다 (모의로만 확인하고 넘기지 않게)
+        from beom_workbench.core import mediafacts
+        res["files"] = {str(f["path"]): mediafacts.facts(Path(side.cwd) / str(f["path"])) for f in want}
+        res["started"] = wall0
     return res
 
 
@@ -2468,7 +2521,7 @@ def _screens_for(cases: list[dict], side: _Side, url: str | None) -> dict[int, d
         name = re.sub(r"[^\w-]+", "_", c.get("name") or f"case{i + 1}")
         try:
             r = native.capture(c["screen"], Path(side.cwd), str(folder / f"{name}.png"),
-                               visible=e.get("visible") or [], selectors=e.get("selectors") or [])
+                               visible=e.get("visible") or [], selectors=[*(e.get("selectors") or []), *(e.get("absent") or [])])
             out[i] = native.to_result(r)
         except ToolError as err:
             out[i] = {"status": None, "body": None, "error": err.message}
@@ -2488,7 +2541,8 @@ def _screens_for(cases: list[dict], side: _Side, url: str | None) -> dict[int, d
                 out[i] = {"status": None, "body": None, "error": e.message}
                 continue
             e = c.get("expect") or {}
-            pages.append((i, {**spec, "visible": e.get("visible") or [], "selectors": e.get("selectors") or []}))
+            # 없어야 하는 요소(absent)도 같은 선택자 확인으로 잰다 — '찾지 못한 선택자'에 들어 있어야 통과다
+            pages.append((i, {**spec, "visible": e.get("visible") or [], "selectors": [*(e.get("selectors") or []), *(e.get("absent") or [])]}))
         try:
             cc = getattr(side, "casecov", None)
             got = screens.capture([p for _, p in pages], coverage_dir=(cc.dir / "browser") if cc is not None else None)
@@ -2669,6 +2723,7 @@ def capture(conn, proj: dict, settings: Settings, port_id: str, cases_file: str,
     errors = [r for r in results if r.get("error")]
     rules = guard.case_rules(cases)
     rules_legacy = guard.case_rules(cases, legacy=True)
+    rules_v2 = guard.case_rules(cases, v=2)
     prev = _last_check(conn, port_id, "capture")
     if prev is None:
         baseline = rules
@@ -2679,6 +2734,10 @@ def capture(conn, proj: dict, settings: Settings, port_id: str, cases_file: str,
         baseline = pd["rules"] if prev_ok else pd.get("baseline", pd["rules"])
         if pd.get("rules_v") == guard.RULES_V:
             change = guard.case_change(baseline, rules)
+        elif pd.get("rules_v") == 2:  # 부르는 함수를 넣던 기록 — 그 방식으로 견주고, 그대로인 케이스는 새 방식 지문으로 옮긴다
+            change = guard.case_change(baseline, rules_v2)
+            moved = set((change or {}).get("changed") or []) | set((change or {}).get("removed") or [])
+            baseline = {n: ("v2:" + h if n in moved else rules.get(n, "v2:" + h)) for n, h in baseline.items()}
         else:  # 예전 방식의 기록 — 예전 방식으로 견주고, 바뀐 것은 다음에도 바뀐 것으로 남게 기준을 새 방식으로 옮긴다
             change = guard.case_change(baseline, rules_legacy)
             moved = set((change or {}).get("changed") or []) | set((change or {}).get("removed") or [])
@@ -2693,7 +2752,7 @@ def capture(conn, proj: dict, settings: Settings, port_id: str, cases_file: str,
                     for i, (c, r) in enumerate(zip(cases, results)) if c.get("expect")}
     detail = {"golden": str(golden), "golden_sha": hashlib.sha256(golden.read_bytes()).hexdigest(), "rules": rules,
               "baseline": baseline, "change": change, "adequacy_check": adq_id, "expectations": expectations,
-              "rules_legacy": rules_legacy, "rules_v": guard.RULES_V}
+              "rules_legacy": rules_legacy, "rules_v2": rules_v2, "rules_v": guard.RULES_V}
     if request_mode:
         detail["req_cover"] = make_mod.coverage_of(cases, [r["id"] for r in make_mod.requirements(conn, port_id)])
     with ledger.tx(conn):
@@ -2875,6 +2934,7 @@ def verify(conn, proj: dict, settings: Settings, port_id: str, *, target_url: st
         excused = [a["diffs_full"] for a in accepted if a["name"] == s["name"]] if why and not diffs else []
         rows.append({"name": s["name"], "ok": not diffs, "diffs": diffs, **({"generated": True} if c.get("generated") else {}),
                      **({"screenshot": d["screenshot"]} if d.get("screenshot") else {}),
+                     **({"controls": d["controls"]} if d.get("controls") else {}),
                      "actual": {"status": d.get("status"), "body": json.dumps(d.get("body"), ensure_ascii=False)[:300] if d.get("body") is not None else None,
                                 **({"error": str(d["error"])[:300]} if d.get("error") else {})},
                      **({"expected": "new" if c.get("new") else "changed"} if c.get("expect") else {}),
@@ -2928,7 +2988,8 @@ def verify(conn, proj: dict, settings: Settings, port_id: str, *, target_url: st
                      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                      (cid, port_id, f"differential:{source_kind}", len(rows), passed, failed,
                       ledger.dumps({"rows": rows, "concurrency": conc, "rules": guard.case_rules(cases),
-                                    "rules_legacy": guard.case_rules(cases, legacy=True), "rules_v": guard.RULES_V, "target_fp": fp}),
+                                    "rules_legacy": guard.case_rules(cases, legacy=True), "rules_v2": guard.case_rules(cases, v=2),
+                                    "rules_v": guard.RULES_V, "target_fp": fp}),
                       ev_id, _now()))
         pcid = None
         if project:
@@ -3208,6 +3269,17 @@ def _target_adequacy(conn, port: dict, report, fp: str, base: Path | None = None
             if not os.path.isabs(k):  # 측정한 자리 기준 상대 경로 → 절대 경로로도 찾게
                 norm.setdefault(str((base / k).resolve()).replace("\\", "/").lower(), v)
     browser = set(browser or ())
+    bundled: set[str] | None = None
+
+    def bundled_by_view(rel: str) -> bool:
+        nonlocal bundled
+        if bundled is None:
+            from beom_workbench.core import layout as _layout
+            try:
+                bundled = _layout.bundled_files(root)
+            except OSError:
+                bundled = set()
+        return rel in bundled
 
     def unmeasured_why(path: str) -> str | None:
         """케이스 실행을 직접 쟀는데 이 파일 기록이 없을 때 — 툴킷이 잴 수 없었던 이유 (없으면 케이스가 안 거친 것)."""
@@ -3216,6 +3288,9 @@ def _target_adequacy(conn, port: dict, report, fp: str, base: Path | None = None
         if VIEW_CODE.search(path) and not (rel in browser and state.get("browser_mapped")):
             # 개발 서버가 소스맵을 주면 원래 줄로 잰다 — 이 프로젝트에서 한 파일도 맵으로 못 쟀으면 못 잰 것
             return "빌드 도구가 바꿔서 브라우저에 보내는 화면 코드 — 개발 서버가 소스맵을 주지 않아 툴킷이 실행 범위를 재지 못함 (화면 케이스로 확인)"
+        if ext in NODE_RUN_EXTS and bundled_by_view(rel) and rel not in set(state.get("browser_mapped") or ()):
+            return ("화면 코드가 불러와 빌드 도구가 묶어 브라우저에 보내는 모듈 — 개발 서버의 소스맵으로 이 파일을 재지 못해 툴킷이 실행 범위를 "
+                    "재지 못함 (화면 케이스로 확인)")
         if rel in browser:
             if rel in (state.get("browser_transformed") or ()):
                 return "브라우저가 받은 코드가 이 파일과 다름 (빌드·변환됨) — 툴킷이 실행 범위를 재지 못함 (화면 케이스로 확인)"

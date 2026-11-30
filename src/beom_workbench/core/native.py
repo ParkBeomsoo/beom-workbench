@@ -133,9 +133,26 @@ def capture(spec: dict, cwd: Path, out: str, *, visible=(), selectors=(), timeou
         return any(c.get("type", "").lower() == kind.strip().lower() and
                    (not name or name.strip() in (c.get("name") or "") or name.strip() == c.get("id")) for c in controls)
 
+    # 누를 수 있는 컨트롤과 이 케이스가 누른 것 — 웹 화면처럼 어느 케이스도 누르지 않은 단추를 툴킷이 알린다
+    def key(c: dict) -> str:
+        return f"{c.get('type')}|{c.get('name') or c.get('id') or ''}"
+    pressable = [c for c in controls if str(c.get("type") or "") in PRESSABLE and (c.get("name") or c.get("id"))]
+    clicked = [str(a.get("click")) for a in spec.get("actions") or [] if isinstance(a, dict) and a.get("click")]
+    used = sorted({key(c) for c in pressable for sel in clicked if _matches(c, sel)})
+    buttons = {"seen": {key(c): str(c.get("name") or c.get("id")) for c in pressable[:200]}, "used": used}
     return {"ok": bool(got.get("ok")), "title": got.get("title"), "found": [v for v in visible if v in hay],
             "missing": [v for v in visible if v not in hay], "selectors_missing": [s for s in selectors if not has(s)],
-            "errors": errors[:5], "out": got.get("out") if got.get("ok") else None, "controls": len(controls)}
+            "errors": errors[:5], "out": got.get("out") if got.get("ok") else None, "controls": len(controls),
+            **({"buttons": buttons} if pressable else {})}
+
+
+PRESSABLE = {"Button", "SplitButton", "MenuItem", "Hyperlink", "TabItem", "CheckBox", "RadioButton"}
+
+
+def _matches(c: dict, sel: str) -> bool:
+    kind, _, name = str(sel).partition(":")
+    return str(c.get("type", "")).lower() == kind.strip().lower() and (
+        not name or name.strip() in (c.get("name") or "") or name.strip() == c.get("id"))
 
 
 def to_result(r: dict) -> dict:
@@ -144,4 +161,5 @@ def to_result(r: dict) -> dict:
             "body": {"title": r.get("title"), "visible": r.get("found", []), "missing": r.get("missing", []),
                      "selectors_missing": r.get("selectors_missing", []), "errors": (r.get("errors") or [])[:5], "native": True},
             "screenshot": r.get("out") if loaded else None,
+            **({"controls": r["buttons"]} if loaded and r.get("buttons") else {}),
             **({} if loaded else {"error": "; ".join(r.get("errors") or ["앱 창을 찾지 못함"])[:300]})}

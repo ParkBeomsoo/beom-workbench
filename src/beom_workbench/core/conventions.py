@@ -20,6 +20,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
+from beom_workbench.core.checkpoints import hidden  # 툴킷이 만든 파일 — 변경 탭·커밋과 같은 판단
 from beom_workbench.core import layout
 
 UI_EXTS = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".html", ".htm", ".jsp", ".ejs", ".hbs",
@@ -134,6 +135,59 @@ JS_WORDS = {"if", "for", "while", "switch", "catch", "function", "return", "type
 # ---------------------------------------------------------------- 파일 읽기
 
 
+_SCRIPT_SRC = re.compile(r"<script\b[^>]*\bsrc\s*=\s*[\"']([^\"'?#]+)", re.I)
+_ES_IMPORT = re.compile(r"""(?:^|[;\s])(?:import\b[^'"]*?from\s*|import\s*\(?\s*)['"](\.{1,2}/[^'"]+)['"]""", re.M)
+_PAGE_SKIP = {"node_modules", ".git", ".beom", "dist", "build", ".next", "coverage", "vendor"}
+_PAGE_CACHE: dict[str, tuple] = {}
+
+
+def page_scripts(root: Path, limit: int = 300) -> set[str]:
+    """HTML 화면이 불러오는 스크립트(대상 폴더 기준 경로) — <script src> 와, 그 스크립트가 상대 경로로 import 하는 모듈 한 단계.
+    .js 는 서버·CLI 에도 쓰여 확장자만으로는 화면 파일인지 모른다 — 화면이 실제로 불러오는지(사실)로 가른다 (실험 189: 목록에 취소
+    단추·사유 창을 그리는 orders.js 만 고치자 화면 변경이 아닌 것으로 보여 화면 확인·디자인 점검 없이 인계됐다)."""
+    import os
+    import time
+    root = Path(root)
+    hit = _PAGE_CACHE.get(str(root))
+    if hit and time.monotonic() - hit[0] < 20:  # 한 번의 인계 점검에서 여러 번 부른다 — 폴더를 매번 다시 돌지 않게
+        return set(hit[1])
+    out: set[str] = set()
+    pages = []
+    for d, dirs, names in os.walk(root):
+        dirs[:] = [x for x in dirs if x not in _PAGE_SKIP and not x.startswith(".")]  # 의존성·빌드 폴더는 들어가지 않는다
+        pages += [Path(d) / n for n in names if n.lower().endswith((".html", ".htm"))]
+        if len(pages) >= limit:
+            break
+    def rel(base: Path, ref: str) -> str | None:
+        if ref.startswith(("http:", "https:", "//", "data:")):
+            return None
+        q = (root / ref.lstrip("/")) if ref.startswith("/") else (base.parent / ref)
+        try:
+            return q.resolve().relative_to(root.resolve()).as_posix()
+        except (ValueError, OSError):
+            return None
+    for page in pages:
+        try:
+            text = page.read_text(encoding="utf-8", errors="replace")[:FILE_MAX]
+        except OSError:
+            continue
+        for ref in _SCRIPT_SRC.findall(text):
+            r = rel(page, ref)
+            if not r:
+                continue
+            out.add(r)
+            try:
+                body = (root / r).read_text(encoding="utf-8", errors="replace")[:FILE_MAX]
+            except OSError:
+                continue
+            for imp in _ES_IMPORT.findall(body):
+                m = rel(root / r, imp if Path(imp).suffix else imp + ".js")
+                if m:
+                    out.add(m)
+    _PAGE_CACHE[str(root)] = (time.monotonic(), frozenset(out))
+    return out
+
+
 def ui_files(target: Path, limit: int = COUNT_MAX) -> tuple[Path, list[Path]]:
     """대상 폴더가 속한 프로젝트(가장 바깥 자리)의 화면 코드 파일 — 테스트·의존성·작업 폴더는 빼고."""
     t = Path(target).resolve()
@@ -150,7 +204,7 @@ def ui_files(target: Path, limit: int = COUNT_MAX) -> tuple[Path, list[Path]]:
             if not n.lower().endswith(UI_EXTS) or ".test." in n or ".spec." in n or n.endswith((".d.ts", ".min.js")):
                 continue
             p = Path(dirpath) / n  # base 가 이미 resolve 됨 — 파일마다 resolve 하면 큰 저장소에서 느리다
-            if str(p) in tests:
+            if str(p) in tests or hidden(n):  # 툴킷이 만든 파일(프로그램 설명서)은 이 제품의 화면이 아니다
                 continue
             try:
                 if p.stat().st_size > FILE_MAX:
@@ -161,6 +215,97 @@ def ui_files(target: Path, limit: int = COUNT_MAX) -> tuple[Path, list[Path]]:
             if len(out) >= limit:
                 return base, out
     return base, out
+
+
+def workspace_packages(base: Path) -> list[Path]:
+    """JS 작업 공간(모노레포)의 패키지 — package.json 의 workspaces 나 pnpm-workspace.yaml 의 'apps/*' 같은 자리 (한 단계 * 만 푼다)."""
+    import json as _json
+    base = Path(base)
+    pats: list[str] = []
+    try:
+        ws = _json.loads((base / "package.json").read_text(encoding="utf-8", errors="replace")).get("workspaces")
+        pats += list(ws.get("packages") or []) if isinstance(ws, dict) else list(ws or [])
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        for ln in (base / "pnpm-workspace.yaml").read_text(encoding="utf-8", errors="replace").splitlines():
+            m = re.match(r"\s*-\s*['\"]?([^'\"#]+?)['\"]?\s*(?:#.*)?$", ln)
+            if m:
+                pats.append(m.group(1))
+    except OSError:
+        pass
+    out: list[Path] = []
+    for pat in pats:
+        pat = str(pat).strip().rstrip("/")
+        if not pat or pat.startswith("!"):
+            continue
+        for d in (sorted(base.glob(pat)) if "*" in pat else [base / pat]):
+            if d.is_dir() and (d / "package.json").is_file() and d not in out and d.name not in layout.SKIP_DIRS:
+                out.append(d)
+    return out
+
+
+def ui_projects(base: Path) -> list[Path]:
+    """기준 폴더(또는 그 바로 아래 폴더들) 중 화면 코드가 있는 프로젝트 — 기준 폴더 자체가 프로젝트면 그것 하나.
+    JS 작업 공간(모노레포 — 맨 위 package.json 에 workspaces)이면 그 안의 화면 패키지들 (관리자 앱·고객 앱을 한 프로젝트로 섞지 않는다)."""
+    base = Path(base)
+    pkgs = workspace_packages(base) if (base / "package.json").is_file() else []
+    if pkgs:
+        return [p for p in pkgs if ui_files(p, limit=5)[1]]
+    if (base / "package.json").is_file() or layout.projects(base):
+        return [base] if ui_files(base, limit=5)[1] else []
+    out = []
+    for child in sorted(base.iterdir()) if base.is_dir() else []:
+        if child.is_dir() and not child.name.startswith(".") and child.name not in layout.SKIP_DIRS                 and (child / "package.json").is_file() and ui_files(child, limit=5)[1]:
+            out.append(child)
+    return out
+
+
+_FW = (("next", "Next"), ("nuxt", "Nuxt"), ("react", "React"), ("vue", "Vue"), ("svelte", "Svelte"), ("@angular/core", "Angular"))
+SCREEN_COUNT_MAX = 3000
+
+
+def project_facts(p: Path) -> dict:
+    """화면 프로젝트를 사람이 알아보게 — 이름·프레임워크·화면 파일 수·README 첫 줄·저장소 주소(있으면). 뜻은 짐작하지 않는다
+    (기준 폴더에 외부에서 들여온 다른 시스템의 화면이 섞여 있어도, 사용자가 이 사실을 보고 고른다)."""
+    import json as _json
+    facts: dict = {"name": p.name}
+    try:
+        pkg = _json.loads((p / "package.json").read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        pkg = {}
+    deps = {**(pkg.get("dependencies") or {}), **(pkg.get("devDependencies") or {})} if isinstance(pkg, dict) else {}
+    fw = next((label for k, label in _FW if k in deps), "")
+    if fw:
+        facts["framework"] = fw
+    repo = pkg.get("repository") if isinstance(pkg, dict) else None
+    repo = repo.get("url") if isinstance(repo, dict) else repo
+    if isinstance(repo, str) and repo.strip():
+        facts["repository"] = repo.strip()[:120]
+    n = len(ui_files(p, limit=SCREEN_COUNT_MAX)[1])
+    facts["screens"] = f"{n}+" if n >= SCREEN_COUNT_MAX else n
+    for name in ("README.md", "readme.md", "README.ko.md", "README"):
+        f = p / name
+        if f.is_file():
+            got: list[str] = []  # 제목과 첫 설명 줄 — 제목만으로는 무슨 시스템인지 모르는 README 가 많다 ('umami')
+            fence = False
+            for ln in f.read_text(encoding="utf-8", errors="replace").splitlines()[:60]:
+                if ln.lstrip().startswith(("```", "~~~")):
+                    fence = not fence
+                    continue
+                if fence:
+                    continue  # 코드 블록 안 (설치 명령 등)
+                t = re.sub(r"[#>*`\[\]!|]|<[^>]+>|\(http[^)]*\)", "", ln).strip()
+                if got and (ln.lstrip().startswith("#") or re.match(r"\s*(\d+[.)]|[-*+])\s", ln)):
+                    continue  # 설명 줄은 절 제목·목록이 아닌 글에서 ('프로젝트 개요'·'1. Install' 은 무슨 시스템인지 말하지 않는다)
+                if len(t) >= 3 and not t.lower().startswith(("http", "badge")) and t not in got:
+                    got.append(t)
+                    if len(got) == 2 or (len(got) == 1 and len(t) > 40):
+                        break
+            if got:
+                facts["readme"] = " — ".join(got)[:140]
+            break
+    return facts
 
 
 REGEX_BEFORE = set("(,=:[!&|?{};+-*%<>~^")
@@ -728,7 +873,8 @@ def _local_function_uses(parsed: dict[str, dict]) -> dict[str, str]:
     libs = {name for name, us in lib_users.items() if len(us) >= 2}
     for rel, p in parsed.items():
         text, starts = p["text"], p["starts"]
-        for name in libs & set(p["call_at"]):
+        # 이 파일이 그 라이브러리에서 불러온 이름만 — 다른 파일이 불러온 이름(next 의 headers)과 같은 지역 이름을 부른 파일에서 죽었다 (실제 저장소)
+        for name in libs & set(p["call_at"]) & set(p["imports"]):
             for pos in p["call_at"][name]:
                 open_paren = text.find("(", pos)
                 ln = _line_of(starts, pos)
@@ -755,8 +901,11 @@ def _local_function_uses(parsed: dict[str, dict]) -> dict[str, str]:
     return {name: defined[name] for name in shared}
 
 
+SCAN_MAX = COUNT_MAX * 3  # 규칙 추출은 프로젝트 전체를 본다 — 3000 개에서 자르면 큰 백오피스의 공통 그리드 폴더가 통째로 빠졌다
+
+
 def collect(target: Path, files: list[Path] | None = None) -> tuple[Path, dict[str, dict]]:
-    base, all_files = ui_files(target)
+    base, all_files = ui_files(target, limit=SCAN_MAX) if files is None else ui_files(target)
     t = Path(target).resolve()
     parsed = {os.path.relpath(p, t).replace("\\", "/"): parse(p, os.path.relpath(p, t).replace("\\", "/"))
               for p in (files if files is not None else all_files)}
@@ -812,9 +961,129 @@ def _ex(u: dict, key: str | None = None) -> str:
     return f"{u['file']}:{u['line']} {u['code']}"
 
 
+# ---------------------------------------------------------------- 필드별 동작 — 같은 필드는 화면마다 같은 동작을 한다
+# 그리드 열 정의(field: 'itemNo')와 그 열의 클릭·더블클릭 처리, 그리드 이벤트 안의 field 조건(params.field === 'itemNo')에서
+# '무엇을 누르면 무엇이 열리나'를 모은다. 실험: 번호 열 더블클릭 → 상세 팝업, 이름 열 더블클릭 → 미리보기 팝업이 26개
+# 그리드에 같았는데, 이벤트 이름(celldoubleclick 79곳)만 세어 기획이 이름 열을 새 화면으로 잇는 엉뚱한 동작을 정했다.
+_FIELD_DEF = re.compile(r"""\b(?:field|dataField|accessorKey|dataIndex|binding|fieldName)\s*:\s*['"]([A-Za-z_][\w.]*)['"]""")
+_FIELD_COND = re.compile(r"""\bfield\s*===?\s*['"]([A-Za-z_][\w.]*)['"]|\bcase\s+['"]([A-Za-z_][\w.]*)['"]\s*:""")
+_ACT_EVENT = re.compile(r"\bon(?:Cell|Row)?(Double|Dbl)?Click\b|\b(dbl)?click\b(?=['\"])", re.I)
+_TARGETS = (
+    re.compile(r"\b([A-Z][A-Z0-9_]{2,}\.[A-Z][A-Z0-9_]{2,})\b"),                                   # ITEM_POPUP.ITEM_DETAIL
+    re.compile(r"""['"]([A-Z][A-Z0-9_]{3,}_(?:POPUP|PAGE|MODAL|DETAIL|VIEW))['"]"""),                # 'ITEM_PREVIEW_POPUP'
+    re.compile(r"""(?:router\.push|navigate|window\.open|openPopup|openWindow)\s*\(\s*[`'"]([^`'"]{2,80})"""),
+)
+
+
+def _block(text: str, pos: int, limit: int = 4000) -> tuple[int, int]:
+    """pos 를 품은 가장 안쪽 객체 리터럴 {…} 의 범위 (못 찾으면 pos 둘레)."""
+    depth, i = 0, pos
+    while i > max(0, pos - limit):
+        i -= 1
+        ch = text[i]
+        if ch == "}":
+            depth += 1
+        elif ch == "{":
+            if depth == 0:
+                break
+            depth -= 1
+    start, depth, j = i, 0, i
+    while j < min(len(text), i + limit):
+        ch = text[j]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return start, j + 1
+        j += 1
+    return max(0, pos - 300), min(len(text), pos + 600)
+
+
+def _target(chunk: str) -> str:
+    for rx in _TARGETS:
+        m = rx.search(chunk)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def field_actions(files: dict[str, str], limit: int = 30) -> list[dict]:
+    """필드마다 누르면 일어나는 일 — [{field, event: 더블클릭|클릭, target, files, examples: [파일:줄 …]}] (여러 곳에 있는 것 먼저)."""
+    found: dict[tuple, dict] = {}
+
+    def add(field: str, ev: str, tgt: str, rel: str, ln: int) -> None:
+        if not tgt:
+            return
+        ent = found.setdefault((field, ev, tgt), {"field": field, "event": ev, "target": tgt, "files": set(), "examples": []})
+        if rel not in ent["files"]:
+            ent["files"].add(rel)
+            if len(ent["examples"]) < 3:
+                ent["examples"].append(f"{rel}:{ln}")
+
+    for rel, text in files.items():
+        if not text or ("field" not in text and "case" not in text) or len(text) > FILE_MAX:
+            continue
+        starts = [0] + [i + 1 for i, ch in enumerate(text) if ch == "\n"]
+
+        def line(pos: int) -> int:
+            import bisect
+            return bisect.bisect_right(starts, pos)
+        for m in _FIELD_DEF.finditer(text):  # 열 정의 안의 처리
+            a, b = _block(text, m.start())
+            chunk = text[a:b]
+            ev = _ACT_EVENT.search(chunk)
+            if ev:
+                kind = "더블클릭" if (ev.group(1) or ev.group(2)) else "클릭"
+                add(m.group(1), kind, _target(chunk[ev.start():]), rel, line(m.start()))
+        for m in _FIELD_COND.finditer(text):  # 그리드 이벤트 안의 field 조건
+            back = text[max(0, m.start() - 800):m.start()]
+            evs = list(_ACT_EVENT.finditer(back))
+            if not evs:
+                continue
+            kind = "더블클릭" if (evs[-1].group(1) or evs[-1].group(2)) else "클릭"
+            add(m.group(1) or m.group(2), kind, _target(text[m.end():m.end() + 500]), rel, line(m.start()))
+    rows = sorted(found.values(), key=lambda e: (-len(e["files"]), e["field"]))
+    return [{**{k: v for k, v in e.items() if k != "files"}, "files": len(e["files"])} for e in rows[:limit]]
+
+
+_SCAN_CACHE: dict[str, tuple] = {}
+_SAMPLE_RX = re.compile(r"/(?:samples?|guides?|ui-guide|examples?|demos?|storybook|stories)(?:/|[-_.])")
+
+
+def _tree_sig(t: Path) -> tuple:
+    """프로젝트 파일이 그대로인지 — 훑는 파일의 수·크기 합·가장 늦은 수정 시각 (읽지 않고 stat 만)."""
+    n = size = 0
+    latest = 0.0
+    for p in src_files(t).values():
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        n += 1
+        size += st.st_size
+        latest = max(latest, st.st_mtime)
+    return n, size, latest
+
+
 def scan(target: Path, near: list[str] | None = None, like: str = "") -> dict:
-    """이 프로젝트의 화면 규칙 — 여러 화면이 함께 쓰는 부품과 그 쓰는 방식(팝업 안/밖), 이벤트 이름, 비슷한 기존 화면."""
+    """이 프로젝트의 화면 규칙 — 여러 화면이 함께 쓰는 부품과 그 쓰는 방식(팝업 안/밖), 이벤트 이름, 비슷한 기존 화면.
+    프로젝트 전체를 읽는 부분은 파일이 그대로면 다시 하지 않는다 (같은 실행에서 near·like 만 바꿔 다시 부른다)."""
     t = Path(target).resolve()
+    sig = _tree_sig(t)
+    hit = _SCAN_CACHE.get(str(t))
+    if hit and hit[0] == sig:
+        whole = hit[1]
+    else:
+        whole = _scan_whole(t)
+        _SCAN_CACHE.clear()  # 한 실행에 한 프로젝트 — 큰 결과를 여러 개 들고 있지 않는다
+        _SCAN_CACHE[str(t)] = (sig, whole)
+    out = {k: v for k, v in whole["result"].items()}
+    out["similar"] = similar(t, whole["parsed"], whole["shared"], near or [], like, part_names=whole["part_names"])
+    return out
+
+
+def _scan_whole(t: Path) -> dict:
     base, parsed = collect(t)
     shared = _shared(parsed)
     items = []
@@ -848,9 +1117,13 @@ def scan(target: Path, near: list[str] | None = None, like: str = "") -> dict:
     lib = library(parsed)
     files = {rel: _read(p) for rel, p in src_files(t).items()}
     uns = unstyled(files, {x["file"] for x in part_list} | {x["file"] for x in lib})
-    return {"root": str(base), "files": len(parsed), "shared": items, "events": events, "library": lib,
-            **({"parts": part_list} if part_list else {}), **({"unstyled": uns} if uns else {}), **_inventory(files),
-            "similar": similar(t, parsed, shared, near or [], like, part_names=_part_names(parsed, part_list))}
+    acts = field_actions(files)
+    result = {"root": str(base), "files": len(parsed), **({"truncated": f"화면 파일이 {SCAN_MAX}개를 넘어 앞의 {SCAN_MAX}개만 봤다 — "
+                                                                      "root 로 하위 폴더를 좁혀 다시 부른다"} if len(parsed) >= SCAN_MAX else {}),
+              "shared": items, "events": events, "library": lib,
+              **({"field_actions": acts} if acts else {}),
+              **({"parts": part_list} if part_list else {}), **({"unstyled": uns} if uns else {}), **_inventory(files)}
+    return {"result": result, "parsed": parsed, "shared": shared, "part_names": _part_names(parsed, part_list)}
 
 
 def _option(a: str, c: int, pr: dict) -> str:
@@ -964,14 +1237,22 @@ def similar(t: Path, parsed: dict[str, dict], shared: dict[str, dict], near: lis
             near_parts |= {u["name"] for u in parsed[n]["uses"] if u["name"] in shared}
     groups = _like_groups(like)
     near_exts = {Path(n).suffix.lower() for n in near_rel}
+    # 그리드 열 정의의 필드 — 같은 필드를 보이는 목록이 가장 닮은 화면이다 (공통 부품만 견주면 가이드 페이지가 앞에 왔다)
+    near_fields: set[str] = set()
+    for n in near_rel:
+        txt = parsed[n]["text"] if n in parsed else _read(t / n) if (t / n).is_file() else ""
+        near_fields |= {m.group(1) for m in _FIELD_DEF.finditer(txt or "")}
     rows = []
     for rel, p in parsed.items():
-        if rel in near_rel or PART_DIR_RX.search("/" + rel) or _is_catalog(rel) or _data_module(rel):
+        if _SAMPLE_RX.search("/" + rel.lower()) and not any(_SAMPLE_RX.search("/" + n.lower()) for n in near_rel):
+            continue  # 샘플·가이드·데모는 실제 화면이 아니다 (실제 저장소: 주문 그리드의 '비슷한 화면' 1순위가 샘플 그리드였다)
+        same = near_fields & {m.group(1) for m in _FIELD_DEF.finditer(p["text"])} if near_fields else set()
+        if rel in near_rel or ((PART_DIR_RX.search("/" + rel) or _is_catalog(rel) or _data_module(rel)) and len(same) < 2):
             continue
         parts = sorted({u["name"] for u in p["uses"] if u["name"] in shared or u["name"] in part_names}
                        | {c + "()" for c in p["calls"] if c + "()" in part_names})
         low = rel.lower()
-        score = max((_near_fit(rel, n) for n in near_rel), default=0) + 2 * len(near_parts & set(parts))
+        score = max((_near_fit(rel, n) for n in near_rel), default=0) + 2 * len(near_parts & set(parts)) + 3 * min(len(same), 6)
         score += sum(4 for g in groups if any(w in low for w in g)) + sum(1 for g in groups if any(_word_in(w, p["text"]) for w in g))
         if score > 0:  # 같은 확장자, 그리고 (만들 파일이 아직 없으면) 공통 부품을 많이 쓰는 화면이 앞에
             score += (Path(rel).suffix.lower() in near_exts) + (0 if near_parts else len(parts))
@@ -980,7 +1261,7 @@ def similar(t: Path, parsed: dict[str, dict], shared: dict[str, dict], near: lis
         if score <= 0:
             continue
         ev = sorted({e for u in p["uses"] if u["name"] in shared for e in u["events"]})
-        rows.append({"file": rel, "score": score, "uses": parts[:8], "events": ev[:10]})
+        rows.append({"file": rel, "score": score, "uses": parts[:8], "events": ev[:10], **({"same_fields": sorted(same)[:8]} if same else {})})
     if not rows and (near or groups):  # 아무것도 닮지 않았으면 공통 부품을 가장 많이 쓰는 화면
         return similar(t, parsed, shared, [], "", top, part_names)
     rows.sort(key=lambda r: (-r["score"], r["file"]))
@@ -1295,7 +1576,11 @@ def differences(target: Path, base: dict, min_refs: int = 3, since: float | None
     # 원래 내용을 기록하지 못한(큰) 파일은 원래부터 있던 차이와 이번 작업의 차이를 가를 수 없다 — 탓하지 않는다
     unknown_old = {rel for rel in changed if rel in base and "text" not in base[rel]}
     _, parsed = collect(t)
-    refs = _shared(parsed, exclude=changed, min_files=1)
+    # 화면 프로젝트 여럿을 담은 저장소면 같은 프로젝트의 화면끼리만 견준다 — 외부에서 들여온 다른 시스템의 쓰임은 이 제품의 규칙이 아니다
+    scopes = [x.resolve().relative_to(t).as_posix() + "/" for x in ui_projects(t) if x.resolve() != t] if not layout.projects(t) else []
+    scope_of = lambda rel: next((sc for sc in scopes if rel.startswith(sc)), "")  # noqa: E731
+    refs_by = {sc: _shared({k: v for k, v in parsed.items() if scope_of(k) == sc}, exclude=changed, min_files=1)
+               for sc in {scope_of(rel) for rel in changed}}
     old_uses: dict[str, set] = {}
     for rel in changed:  # 고친 파일의 원래 쓰임 — 원래부터 있던 차이는 이번 작업 탓이 아니다
         ent = base.get(rel) or {}
@@ -1311,7 +1596,7 @@ def differences(target: Path, base: dict, min_refs: int = 3, since: float | None
             sig = (u["name"], tuple(u["events"]), tuple(sorted(u["attrs"].items(), key=str)))
             if sig in old_uses.get(rel, set()):
                 continue
-            ref = refs.get(u["name"])
+            ref = refs_by[scope_of(rel)].get(u["name"])
             if not ref:
                 continue
             # 같은 자리(화면/팝업 안)끼리만 — 팝업 안 그리드를 화면 그리드와 견주면 '다르다'가 규칙이 아니라 자리 차이다.
@@ -1350,11 +1635,11 @@ def differences(target: Path, base: dict, min_refs: int = 3, since: float | None
             hits = [m for m in raw_rx.finditer(p["text"])]
             if not hits or (old_text and len(raw_rx.findall(old_text)) >= len(hits)):
                 continue
-            cands = [(k, v) for k, v in refs.items() if name_rx.search(k) and len(v["files"]) >= min_refs and k not in names]
+            cands = [(k, v) for k, v in refs_by[scope_of(rel)].items() if name_rx.search(k) and len(v["files"]) >= min_refs and k not in names]
             if not cands:
                 continue
             k, v = max(cands, key=lambda kv: len(kv[1]["files"]))
-            raw_files = sum(1 for r2, q in parsed.items() if r2 not in changed and raw_rx.search(q["text"]))
+            raw_files = sum(1 for r2, q in parsed.items() if r2 not in changed and scope_of(r2) == scope_of(rel) and raw_rx.search(q["text"]))
             if raw_files >= len(v["files"]):
                 continue  # 직접 만드는 곳도 많은 프로젝트 — 규칙이라 보기 어렵다
             ln = p["text"].count("\n", 0, hits[0].start()) + 1
@@ -1812,7 +2097,7 @@ def src_files(target: Path, limit: int = COUNT_MAX * 2) -> dict[str, Path]:
                 continue
             p = Path(dirpath) / n
             rel = os.path.relpath(p, t).replace("\\", "/")
-            if str(p) in tests or TEST_PATH.search(rel) or "/.beom/" in "/" + rel:
+            if str(p) in tests or TEST_PATH.search(rel) or "/.beom/" in "/" + rel or hidden(rel):
                 continue
             if low.endswith((".json", ".yml", ".yaml", ".properties")) and not _is_catalog(rel):
                 continue
@@ -2751,13 +3036,18 @@ def _dup_classes(t: Path, now: dict, before: dict, touched: set) -> list[dict]:
     globals_files = sorted(r for r, tx in now.items() if any(s == "global" for s, _, _ in style_sources(r, tx)) and r.lower().endswith(STYLE_EXTS))
     out = []
     for rel in sorted(touched):
-        if not rel.lower().endswith(SCREEN_EXTS):
+        low = rel.lower()
+        script = low.endswith(UI_EXTS) and not low.endswith(SCREEN_EXTS)  # 화면을 그리는 스크립트 — classList.add·className 으로 붙이는 클래스
+        if not (low.endswith(SCREEN_EXTS) or (script and own_rules)):
             continue
         text = now[rel]
-        old = Counter(c for c, _ in _template_classes(before[rel])) if rel in before else Counter()
+        pick = _emitted if script else _template_classes
+        old = Counter(c for c, _ in pick(before[rel])) if rel in before else Counter()
         seen: Counter = Counter()
         bare = []
-        for c, pos in _template_classes(text):
+        for c, pos in pick(text):
+            if script and re.search(r"['\"`][^'\"`\n]*\." + re.escape(c) + r"(?![\w-])", text):
+                continue  # querySelector('.x') 처럼 고르는 데 쓰는 표지
             seen[c] += 1
             if seen[c] <= old[c] or seen[c] > 1 + old[c] or c in glob or c in local.get(rel, ()):
                 continue
@@ -2777,12 +3067,43 @@ def _dup_classes(t: Path, now: dict, before: dict, touched: set) -> list[dict]:
 
 INLINE_STYLE_RX = re.compile(r"(?<![:\w-])style\s*=\s*([\"'])(.*?)\1", re.S)
 DYNAMIC_RX = re.compile(r"\{\{|\$\{|<%|#\{|\{%|\[\[")
+# JSX 의 style={{ minHeight: 28, color: 'red' }} — 값이 모두 글자 그대로(숫자·따옴표 글)면 정해진 인라인 style 이다 (변수·식이면 아니다)
+JSX_STYLE_RX = re.compile(r"(?<![:\w-])style\s*=\s*\{\{(.*?)\}\}", re.S)
+JSX_LITERAL_RX = re.compile(r"\s*(?:[\w$]+|'[^']*'|\"[^\"]*\")\s*:\s*(?:-?\d+(?:\.\d+)?|'[^']*'|\"[^\"]*\")\s*")
+
+
+def static_styles(text: str) -> list[int]:
+    """정해진 값의 인라인 style 자리(글자 위치) — HTML 의 style="…"(틀 문법이 없는 것)과 JSX 의 style={{…}}(값이 모두 글자 그대로)."""
+    out = [m.start() for m in INLINE_STYLE_RX.finditer(text) if not DYNAMIC_RX.search(m.group(2))]
+    for m in JSX_STYLE_RX.finditer(text):
+        parts = [x for x in m.group(1).split(",") if x.strip()]
+        if parts and all(JSX_LITERAL_RX.fullmatch(x) for x in parts):
+            out.append(m.start())
+    return sorted(out)
+
+
+def _dup_css_rules(now: dict, before: dict, touched: set) -> list[dict]:
+    """이번 변경이 같은 선택자 규칙을 한 파일에 두 번 이상 두게 한 곳 — 나눠 쓴 규칙은 한쪽만 고쳐지고 어느 값이 이기는지 헷갈린다
+    (실험 176: .cncl-na 를 두 줄에 나눠 정의). 원래부터 여러 번이던 선택자는 보지 않는다."""
+    out = []
+    for rel in sorted(touched):
+        if not rel.lower().endswith(STYLE_EXTS):
+            continue
+        new = Counter(sel for sel, _ in _css_rules(now[rel]) if sel)
+        old = Counter(sel for sel, _ in _css_rules(before.get(rel) or "") if sel)
+        twice = [sel for sel, n in new.items() if n >= 2 and n > old[sel]]
+        if twice:
+            text = now[rel]
+            ln = _lineno(text, max(0, text.find(twice[0].split()[-1])))
+            out.append(_f(f"{rel}:{ln}", f"같은 선택자의 규칙을 이 파일에 두 번 이상 두었다: {', '.join(twice[:5])} — 한 규칙으로 모은다",
+                          [f"{rel} {sel}" for sel in twice[:3]]))
+    return out
 
 
 def _dup_inline_style(now: dict, before: dict, touched: set) -> list[dict]:
     """기존 화면 틀에 (값이 정해진) 인라인 style 이 하나도 없는데 새로 씀."""
     screens = [r for r in before if r not in touched and r.lower().endswith(SCREEN_EXTS)]
-    if len(screens) < 2 or any(not DYNAMIC_RX.search(m.group(2)) for r in screens for m in INLINE_STYLE_RX.finditer(before[r])):
+    if len(screens) < 2 or any(static_styles(before[r]) for r in screens):
         return []
     sheets = sorted(r for r in now if r.lower().endswith(STYLE_EXTS))
     out = []
@@ -2791,7 +3112,7 @@ def _dup_inline_style(now: dict, before: dict, touched: set) -> list[dict]:
             continue
         text = now[rel]
         added = _added_lines(before.get(rel), text)
-        hits = [_lineno(text, m.start()) for m in INLINE_STYLE_RX.finditer(text) if not DYNAMIC_RX.search(m.group(2))]
+        hits = [_lineno(text, pos) for pos in static_styles(text)]
         hits = [ln for ln in hits if ln in added]
         if hits:
             out.append(_f(f"{rel}:{hits[0]}", f"인라인 style 속성 {len(hits)}개 — 이 프로젝트의 기존 화면에는 인라인 style 이 없다 "
@@ -2936,6 +3257,7 @@ def duplicates(target: Path, base: dict, since: float | None = None, git_base: s
     for fn in (lambda: _dup_catalog(now, before, touched), lambda: _dup_namespace(now, before, touched),
                lambda: _dup_functions(now, before, touched), lambda: _dup_classes(t, now, before, touched),
                lambda: _dup_inline_style(now, before, touched), lambda: _dup_lists(now, before, touched),
+               lambda: _dup_css_rules(now, before, touched),
                lambda: _dup_whitespace(now, before, changed), lambda: _page_overrides(now, before, touched)):
         out += fn()
     seen, uniq = set(), []
