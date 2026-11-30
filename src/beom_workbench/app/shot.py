@@ -46,6 +46,45 @@ AUDIT_JS = r"""(() => {
         return { ...r, width: r.right - r.left, height: r.bottom - r.top };
       };
       const scrolledOut = (el) => !shownRect(el, el.getBoundingClientRect());
+      // 넘침을 숨기는(hidden·clip — 스크롤 상자는 아님) 조상에 일부가 가려진 글자 — 높이가 모자란 칸에서 아래 줄이 반쯤 잘린 것.
+      // 가로 넘침(scrollWidth)만 보던 때 시간표 칸의 두 번째 줄(예약자 이름)이 잘린 목업이 그대로 인계됐다
+      const hiddenCut = (el) => {
+        const r = el.getBoundingClientRect();
+        if (r.width <= 2 || r.height <= 2) return false;  // 화면 읽기 전용(1px) 글
+        for (let e = el.parentElement; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
+          const st = getComputedStyle(e);
+          if (!/(hidden|clip)/.test(st.overflowX + st.overflowY) || /(auto|scroll)/.test(st.overflowX + st.overflowY)) continue;
+          const c = e.getBoundingClientRect();
+          if (c.width <= 2 || c.height <= 2) return false;
+          if (r.bottom > c.bottom + 2 || r.top < c.top - 2 || r.right > c.right + 2 || r.left < c.left - 2) return true;
+        }
+        return false;
+      };
+      // 뒤에 그려진 칸에 덮여 안 보이는 글자 — 칸보다 긴 블록(두 칸에 걸친 예약 등)이 다음 칸 바탕 아래에 깔린 것. 글 줄마다 가운데에서
+      // 맨 위에 그려진 요소를 본다. 누르지 못하게(pointer-events:none) 한 칸도 그려지기는 하므로 재는 동안만 누를 수 있게 둔다
+      let pe = null;
+      const COVER_OK = "[role=dialog],[role=alertdialog],[aria-modal=true],dialog,[role=menu],[role=listbox],[role=tooltip],[popover],"
+        + "[class*=modal],[class*=popup],[class*=popover],[class*=dropdown],[class*=tooltip],[class*=toast],[class*=menu]";
+      const ancestry = function* (e) { for (; e && e.nodeType === 1 && e !== document.body; e = e.parentElement) yield e; };
+      const covered = (el) => {
+        if (!pe) { pe = document.createElement("style"); pe.textContent = "*{pointer-events:auto!important}"; document.head.appendChild(pe); }
+        const rg = document.createRange(); rg.selectNodeContents(el);
+        for (const rr of rg.getClientRects()) {
+          if (rr.width < 4 || rr.height < 4) continue;
+          // 줄의 위·가운데·아래 — 칸 경계에 걸친 줄은 가운데는 보이고 아래 절반만 덮인다 (시간표의 둘째 줄)
+          for (const fy of [0.25, 0.5, 0.8]) {
+            const x = rr.left + rr.width / 2, y = rr.top + rr.height * fy;
+            if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
+            const top = document.elementFromPoint(x, y);
+            if (!top || top === el || el.contains(top) || top.contains(el)) continue;
+            // 일부러 위에 띄운 것(열린 메뉴·대화 상자·툴팁·고정 띠)이 덮은 것은 잘림이 아니다
+            if (top.closest(COVER_OK) || [...ancestry(top)].some((e) => /fixed|sticky/.test(getComputedStyle(e).position))) continue;
+            const c = parse(getComputedStyle(top).backgroundColor);
+            if (c && c.a > 0.5) return true;
+          }
+        }
+        return false;
+      };
       const name = (el) => el.id ? "#" + el.id : el.tagName.toLowerCase() + (el.classList.length ? "." + [...el.classList].slice(0, 2).join(".") : "");
       // 글자 단위로 자른다 — UTF-16 단위로 자르면 이모지가 반쪽(외톨이 서로게이트)이 되어 결과 JSON 전체를 쓰지 못했다
       const txt = (el) => [...(el.innerText || el.value || el.getAttribute("aria-label") || "").trim().replace(/\s+/g, " ")].slice(0, 30).join("");
@@ -245,7 +284,11 @@ AUDIT_JS = r"""(() => {
           }
           if (fs < 12) out.small_text.push({ el: name(el), text: txt(el), size: fs });
           // 말줄임(…)으로 줄이고 전체 글을 title 로 보여 주면 잘린 것이 아니다 (좁은 목록의 긴 이름)
-          if (/(hidden|clip)/.test(s.overflow + s.overflowX) && el.scrollWidth > el.clientWidth + 1 && !(s.textOverflow === "ellipsis" && (el.title || "").trim())) out.clipped.push({ el: name(el), text: txt(el) });
+          // 여러 줄 말줄임(line-clamp)도 전체 글을 title 로 보여 주면 잘린 것이 아니다
+          const clamp = s.webkitLineClamp && s.webkitLineClamp !== "none" && (el.title || "").trim();
+          if ((/(hidden|clip)/.test(s.overflow + s.overflowX) && el.scrollWidth > el.clientWidth + 1 && !(s.textOverflow === "ellipsis" && (el.title || "").trim()))
+              || (/(hidden|clip)/.test(s.overflow + s.overflowY) && !/(auto|scroll)/.test(s.overflowY) && el.scrollHeight > el.clientHeight + 2 && !clamp)
+              || hiddenCut(el) || (!behind(el) && covered(el))) out.clipped.push({ el: name(el), text: txt(el) });
           // 한두 글자씩 줄이 바뀜 (칸이 좁아 '꽃다/발'처럼 낱말이 쪼개짐) — 글 줄 상자를 실제로 센다
           for (const n of el.childNodes) {
             if (n.nodeType !== 3) continue;
@@ -495,6 +538,7 @@ AUDIT_JS = r"""(() => {
       }
       out.tells = tells;
       for (const k of Object.keys(out)) if (Array.isArray(out[k])) out[k] = cap(out[k]);
+      if (pe) pe.remove();
       return JSON.stringify({ issues: out, variety: { fonts: [...fonts], sizes: [...sizes].sort((a, b) => a - b), text_colors: colors.size },
                               ms: Math.round(performance.now() - t0) });
     })()"""

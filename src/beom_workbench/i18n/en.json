@@ -1688,5 +1688,10 @@
 "설명서 파일이 아직 없습니다": "There is no manual file yet",
 "검증한 결과를 승인하거나 고칠 점을 보내세요": "Approve the verified result or send corrections",
 "반영해서 다시 검증": "Apply and verify again",
-"변경 목록에 없는 파일입니다": "This file isn't in the changes list"
+"변경 목록에 없는 파일입니다": "This file isn't in the changes list",
+"응용 프로그램에 추가했습니다 — Launchpad·Spotlight 에서 beom 으로 찾을 수 있어요": "Added to Applications — find it by searching beom in Launchpad or Spotlight",
+"Launchpad·Spotlight 에서 바로 열 수 있게 할까요?": "Make it openable directly from Launchpad or Spotlight?",
+"응용 프로그램 폴더(~/Applications)에 앱을 추가합니다. Dock 에 끌어 두면 한 번에 열 수 있고, 언제든 지울 수 있습니다.": "Adds the app to your Applications folder (~/Applications). Drag it to the Dock to open it in one click; you can remove it anytime.",
+"응용 프로그램에 추가": "Add to Applications",
+"원본을 분석하는 중…": "Analyzing the source…"
 }

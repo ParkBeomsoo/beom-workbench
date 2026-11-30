@@ -2971,6 +2971,7 @@ def wb_handoff(summary: str, how_to_run: str | list[str], risks: str | list[str]
         # 확인했다는 주장은 한 일을 적는 칸(summary·changes·checked)에서만 본다 — risks 의 '비교하지 못했다'·how_to_run 의 '화면에서
         # 확인합니다'는 주장이 아니다 (리뷰)
         problems += _handoff_problems(run, words)
+        problems += _missing_commands(_as_list(_items(how_to_run)))
         problems += [x for x in (_design_unchecked(run, follow_ups), _ui_without_screen(run), _reqs_off_decisions(run), _reqs_off_plan(run),
                                  _review_missing(run, risks), _db_files_changed(run), _sibling_imports(run),
                                  _carried_source_values(run, words)) if x]
@@ -3754,6 +3755,23 @@ _TEST_FILE = re.compile(r"(?:^|/)(?:tests?|__tests__|spec)/|(?:^|/)test_[^/]+\.p
                         r"(?:Tests?|Spec)\.(?:java|kt|cs|scala)$|(?:^|/)src/test/", re.I)
 _NOT_PRODUCT = re.compile(r"(?:^|/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|poetry\.lock|uv\.lock|Cargo\.lock|"
                           r"go\.sum|Pipfile\.lock|packages\.lock\.json)$|^\.gitignore$")  # .gitignore — 툴킷이 고치기도 한다
+
+
+_PY_CMD = re.compile(r"(?:^|[`$\s(;&|])(python3?)(?=\s)")
+
+
+def _missing_commands(lines: list[str]) -> list[str]:
+    """실행 안내가 이 PC 에 없는 파이썬 명령을 쓰나 — macOS 에는 python 이, 일부 Windows 에는 python3 가 없다. 사용자는 이 PC 에서
+    안내를 그대로 친다 (실험: 'python temp.py' 안내가 macOS 에서 'command not found')."""
+    from beom_workbench.core import machine
+    # 가상 환경을 켠 뒤·uv·poetry 등으로 부르면 그 환경의 python 이 있다 — 그 줄은 보지 않는다
+    env = re.compile(r"activate|\b(?:uv|poetry|pipenv|pdm|hatch|rye) run\b|\bconda\b|\bpyenv\b")
+    used = {m.group(1) for ln in lines if not env.search(str(ln)) for m in _PY_CMD.finditer(str(ln))}
+    out = []
+    for name, other in (("python", "python3"), ("python3", "python")):
+        if name in used and not machine._python_cmd(name) and machine._python_cmd(other):
+            out.append(f"실행 안내의 `{name} …` 는 이 PC 에서 돌지 않는다 (`{name}` 명령 없음) — `{other} …` 로 쓴다")
+    return out
 
 
 def _handoff_problems(run: dict, words: list[str]) -> list[str]:

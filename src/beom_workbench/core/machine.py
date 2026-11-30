@@ -139,6 +139,26 @@ def _apple_stub(tool: str, path: str) -> bool:
     return False
 
 
+def _python_cmd(name: str) -> bool:
+    """이 이름의 파이썬 명령을 사용자가 터미널에서 칠 수 있나 — Windows 스토어 바로가기·macOS 껍데기는 없는 것으로 본다."""
+    path = shutil.which(name)
+    if not path or _apple_stub(name, path):
+        return False
+    return not (sys.platform == "win32" and "windowsapps" in path.lower())
+
+
+def python_note() -> str:
+    """이 PC 에서 파이썬을 부르는 이름 — 한쪽만 있을 때만 알린다 (둘 다 있거나 둘 다 없으면 빈 글).
+    macOS 에는 기본으로 python 명령이 없다: 인계의 실행 안내가 'python temp.py' 라 사용자가 그대로 치면 돌지 않았고, 에이전트의 검증도
+    처음엔 python 으로 돌리다 실패했다."""
+    py, py3 = _python_cmd("python"), _python_cmd("python3")
+    if py3 and not py:
+        return "파이썬은 `python3` 로 부른다 — 이 PC 에는 `python` 명령이 없다 (실행 안내·검증 명령 모두)"
+    if py and not py3:
+        return "파이썬은 `python` 으로 부른다 — 이 PC 에는 `python3` 명령이 없다 (실행 안내·검증 명령 모두)"
+    return ""
+
+
 def disk_free_gb(path: str | Path) -> float | None:
     try:
         return round(shutil.disk_usage(Path(path)).free / 1024 ** 3, 1)

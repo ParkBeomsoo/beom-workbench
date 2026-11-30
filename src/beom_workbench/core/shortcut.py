@@ -124,7 +124,8 @@ def _mac_app(dst: Path, exe: Path, icon: Path | None) -> None:
     launcher.chmod(0o755)
     info = {"CFBundleName": NAME, "CFBundleDisplayName": NAME, "CFBundleIdentifier": "beom.workbench.app",
             "CFBundleExecutable": NAME, "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0",
-            "LSMinimumSystemVersion": "11.0", "NSHighResolutionCapable": True}
+            "LSMinimumSystemVersion": "11.0", "NSHighResolutionCapable": True,
+            "LSArchitecturePriority": _mac_archs()}
     if icon and icon.is_file():
         icns = res / "app.icns"
         try:
@@ -138,6 +139,48 @@ def _mac_app(dst: Path, exe: Path, icon: Path | None) -> None:
             pass
     with (dst / "Contents" / "Info.plist").open("wb") as f:
         plistlib.dump(info, f)
+    _register(dst)
+
+
+def _mac_archs() -> list[str]:
+    """이 Mac 의 CPU 를 먼저 — 실행 파일이 셸 스크립트라 macOS 가 CPU 종류를 알 수 없으면 Intel 앱으로 보고 Rosetta 를
+    요구한다. Rosetta 가 없는 Apple Silicon Mac 에서는 열리지 않았다 (LaunchServices -10669)."""
+    from beom_workbench.common.arch import is_arm64
+    return ["arm64", "x86_64"] if is_arm64() else ["x86_64", "arm64"]
+
+
+def _register(app: Path) -> None:
+    """LaunchServices 에 바뀐 꾸러미를 다시 알린다 — 앞서 본 정보(CPU 종류)를 기억하고 있으면 고친 뒤에도 그대로 거절한다."""
+    lsr = Path("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
+    if lsr.is_file():
+        try:
+            subprocess.run([str(lsr), "-f", str(app)], capture_output=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def repair_mac() -> bool:
+    """이 수정 전에 만든 macOS 앱 꾸러미(CPU 종류 표시 없음)를 고친다. 고쳤으면 True.
+    앱을 띄울 때마다 부른다 — 꾸러미가 없거나 이미 맞으면 아무것도 하지 않는다."""
+    if sys.platform != "darwin":
+        return False
+    import plistlib
+    plist = paths()["start"] / "Contents" / "Info.plist"
+    try:
+        with plist.open("rb") as f:
+            info = plistlib.load(f)
+    except (OSError, ValueError):
+        return False
+    if info.get("LSArchitecturePriority") == _mac_archs():
+        return False
+    info["LSArchitecturePriority"] = _mac_archs()
+    try:
+        with plist.open("wb") as f:
+            plistlib.dump(info, f)
+    except OSError:
+        return False
+    _register(plist.parent.parent)
+    return True
 
 
 def remove(where: tuple[str, ...] = LOCATIONS) -> dict:
