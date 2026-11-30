@@ -763,11 +763,19 @@ def profile_line(run: dict) -> str:
         # 작업 공간 — 범위를 알리기 전에는 '기존 프로젝트·기존 디자인'으로 못 박지 않는다
         return ("[작업 유형] 작업 범위를 알리기 전 — wb_scope 로 알리면 툴킷이 작업 유형(새 프로젝트·기존 프로젝트, 화면, 디자인)과 그에 맞는 "
                 "규칙을 바로 돌려준다. 그 전에는 어느 프로젝트의 디자인·구조도 따르기로 정하지 않는다")
-    parts = ["새 프로젝트" if p["product"] == "new" else "기존 프로젝트", "화면 작업" if p["ui"] else "화면 없는 작업"]
+    from beom_workbench.core import scope as _scope
+    # 빈 새 폴더는 화면이 있는지 폴더로 알 수 없어 '있다'고 보고 화면 규칙을 싣는다 — 그렇다고 적는다. '화면 작업'으로 못 박으면
+    # 명령줄 도구를 만드는 실행이 화면 규칙을 실은 채 기준을 세웠다 (계획을 세운 뒤에야 '화면 없는 작업'으로 바뀌었다)
+    assumed = p["ui"] and p["product"] == "new" and not (run.get("plan") or {}).get("steps") \
+        and (_scope.get(run) or {}).get("screens") is None
+    parts = ["새 프로젝트" if p["product"] == "new" else "기존 프로젝트",
+             "화면 작업(빈 새 폴더라 있다고 봄 — 아직 모름)" if assumed else "화면 작업" if p["ui"] else "화면 없는 작업"]
     if p["design"]:
         parts.append(PROFILE_WORDS[p["design"]])
+    first = (" 화면이 없는 프로그램(명령줄 도구·API·라이브러리·배치)이면 요구사항·기준을 세우기 전에 wb_scope(screens=false, why=…)부터 "
+             "불러 화면 규칙을 뺀다.") if assumed else ""
     return ("[작업 유형] " + " · ".join(parts) + " — 이 유형에 맞는 규칙만 실었다. 툴킷은 요청 글을 짐작하지 않고 폴더의 사실로 정했다 — "
-            "네 판단(화면 작업인지, 디자인을 바꾸는지)과 다르면 wb_scope(screens·design)로 알려 맞는 규칙을 받는다")
+            "네 판단(화면 작업인지, 디자인을 바꾸는지)과 다르면 wb_scope(screens·design)로 알려 맞는 규칙을 받는다." + first)
 
 
 def _created_ts(run: dict) -> float | None:
@@ -1777,6 +1785,10 @@ def _brief(run: dict, st: dict | None, settings: Settings | None = None) -> str:
     lines = [x for x in [lang_line(run, user_request(run) or run.get('feature'), "중간 메시지·보고·질문 모두"),
              f"[모드] {'요청사항 기반 만들기' if run['mode'] == 'request' else MODE_REF}",
              f"[대상 폴더] {run['target_root']}"] if x]
+    from beom_workbench.core import machine
+    note = machine.python_note()
+    if note:  # 실행 안내·검증 명령이 이 PC 에서 실제로 돌게 — 운영체제마다 파이썬 명령 이름이 다르다
+        lines.append(f"[이 PC] {machine.os_name()} — {note}")
     if run.get("request"):
         lines.append(f"[사용자 요청]\n{run['request']}")
     allowed = _allowed_sites()
