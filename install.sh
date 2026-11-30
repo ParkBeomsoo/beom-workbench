@@ -76,7 +76,8 @@ WB="$BIN/beom-workbench"
 
 t engines
 "$WB" setup --apply codebase-memory-mcp ast-grep joern design-detector >/dev/null || true
-"$WB" doctor >/dev/null || t engFail
+# doctor 는 필수 엔진이 빠져도 정상 종료한다 — 준비 여부(ready)를 직접 본다 (빠진 것을 조용히 넘기지 않게)
+"$WB" doctor 2>/dev/null | grep -q '"ready": true' || t engFail
 
 if [ "$(uname -s)" = "Darwin" ] && [ "${BEOM_SHORTCUT:-}" != "none" ]; then
   # ~/Applications/beom-workbench.app — Finder·Launchpad·Spotlight 에서 연다 (BEOM_SHORTCUT=none 이면 만들지 않음)

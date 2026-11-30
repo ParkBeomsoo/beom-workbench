@@ -12,7 +12,7 @@ def wb_impact_analyze(project_id: str, targets: list[str], depth: int = 4, verif
     """대상을 바꾸면 어디가 영향을 받는지: 호출자(전이) · 인터페이스 구현 · 이름 일치 후보 · 진입점 · 테스트 · 단위 · 다시 볼 결론.
 
     Args:
-        targets: 심볼 id(s_…) / "경로:줄" / 파일 경로 / 이름 또는 정규 이름 꼬리("pricing.calc_total")
+        targets: 심볼 id(s_…) / "경로:줄" / 파일 경로 / "경로:이름"(그 파일의 함수·클래스) / 이름 또는 정규 이름 꼬리("pricing.calc_total")
         verify: True 면 대상마다 LSP incoming 을 돌려 L1 근거를 남기고 구조 지도가 놓친 호출자를 보탬
     """
     conn, proj = project.load(settings, project_id)
