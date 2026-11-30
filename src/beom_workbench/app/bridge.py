@@ -23,7 +23,7 @@ from PySide6.QtWidgets import QFileDialog
 from beom_workbench import __version__
 from beom_workbench.app import view
 from beom_workbench.common.response import ToolError
-from beom_workbench.core import agents, inbox, integrity, inventory, port, project, rounds, runner
+from beom_workbench.core import agents, inbox, integrity, inventory, port, project, rounds, runner, sandbox
 from beom_workbench.core.checkpoints import Checkpoints
 
 
@@ -62,16 +62,9 @@ def notice(row: dict) -> str:
 
 def _sandbox_status() -> dict:
     try:
-        from beom_workbench.core import sandbox
-        return {"default_on": sandbox.default_on(), **sandbox.status()}
+        return {"default_on": sandbox.default_on(), "codex_default_on": sandbox.default_on("codex"), **sandbox.status()}
     except Exception:  # noqa: BLE001
         return {"ready": False}
-
-
-def sandbox_on(run: dict) -> bool:
-    """이 실행에서 격리를 켰는가 — 적혀 있지 않으면 이 PC 의 기본값 (Windows 는 끔)."""
-    from beom_workbench.core import sandbox
-    return run.get("sandbox", sandbox.default_on()) is not False
 
 
 # 툴킷이 쓰는 분석 엔진은 모두 필수 — 앱의 [설치] 한 번으로 받는다 (데이터 흐름 엔진은 JDK 21 이 없으면 툴킷 폴더에 함께)
@@ -436,7 +429,7 @@ class Api(QObject):
         docx·pptx·xlsx·hwpx 는 글로 바꾼 .md 를 함께 둔다. 링크는 공개 페이지면 글로 저장하고,
         로그인이 필요한 링크는 화면이 먼저 앱 브라우저로 로그인을 요청해 글로 바꿔 둔다 — 그래도 남은 링크는 에이전트가 웹으로 읽게 한다.
         """
-        from beom_workbench.core import docs
+        from beom_workbench.core import docs, wfkit
 
         files = [Path(f) for f in v.get("attachments") or [] if f and not re.match(r"https?://", str(f))]
         urls = [str(f).strip() for f in (v.get("attachments") or []) + (v.get("urls") or []) if re.match(r"https?://", str(f))]
@@ -445,7 +438,6 @@ class Api(QObject):
         if not files and not urls:
             return request, notes
         brief = Path(v["target_root"]) / ".beom" / "brief"
-        brief.mkdir(parents=True, exist_ok=True)
         names, links = [], []
         for f in files:  # 모두 확인한 뒤에 복사한다 — 하나가 잘못돼도 앞의 파일만 반쯤 복사된 채 남지 않게
             if not f.is_file():
@@ -453,6 +445,7 @@ class Api(QObject):
             if f.stat().st_size > 20 * 1024 * 1024:
                 raise ToolError("invalid_request", f"첨부 파일이 너무 큽니다 (20MB 까지): {f.name}")
             docs.check_attachable(f)  # .hwp 등 읽을 수 없는 형식은 복사하기 전에 거절
+        brief.mkdir(parents=True, exist_ok=True)
         for f in files:
             if docs.is_link_package(f) and not f.resolve().is_relative_to(brief.resolve()):  # 로그인 창으로 가져온 문서 — 그림·첨부와 함께
                 dest = brief / f"link-{f.parent.name}"
@@ -462,12 +455,19 @@ class Api(QObject):
             if f.resolve().is_relative_to(brief.resolve()):  # 같은 폴더의 기획 패키지 — 그 자리에 있는 파일을 그대로 읽게
                 names.append(".beom/brief/" + f.resolve().relative_to(brief.resolve()).as_posix())
                 continue
+            wireframe = f.suffix.lower() in (".html", ".htm") and f.parent.parts[-3:] == (".beom", "brief", "wireframes")
+            content = (wfkit.inline(f.read_text(encoding="utf-8", errors="replace"), f.parent).encode("utf-8")
+                       if wireframe else None)
             same = brief / f.name  # 같은 파일을 다시 첨부했다 — 내용이 같으면 또 복사하지 않고 있던 것을 쓴다
-            if same.is_file() and same.stat().st_size == f.stat().st_size and same.read_bytes() == f.read_bytes():
+            size = len(content) if content is not None else f.stat().st_size
+            if same.is_file() and same.stat().st_size == size and same.read_bytes() == (content if content is not None else f.read_bytes()):
                 dest = same
             else:
                 dest = _unique_dest(brief, f)  # 같은 이름의 다른 파일(예: 두 번째 screenshot.png)이 앞의 첨부를 덮지 않게
-                shutil.copy2(f, dest)
+                if content is not None:
+                    dest.write_bytes(content)
+                else:
+                    shutil.copy2(f, dest)
             text = docs.to_text(f)
             if text:
                 md = brief / f"{dest.name}.md"  # spec.docx → spec.docx.md (spec.md 나 기획 결과 기획서.md 와 겹치지 않게)
@@ -520,6 +520,8 @@ class Api(QObject):
         run = inbox.load_run(self.settings, run_id)
         out = {**brief.files(run["target_root"]), "check": brief.check(run["target_root"], bases=[run["base_dir"]] if run.get("base_dir") else None),
                "rmap": brief.screen_map(run["target_root"])}  # 요구사항마다 적용되는 화면 — 문서의 R 옆에 보인다
+        folder = brief.folder(run["target_root"])
+        out["build_files"] = [str(folder / d["name"]) for d in out["docs"] if not d.get("attachment")] + out.get("wireframes", [])
         if any(d["name"] == "기획서.md" for d in out["docs"]):  # 툴킷이 문서에서 모은 개발 인계 체크리스트 — 문서 목록 끝에 (파일이 아니다)
             out["docs"].append({"name": CHECKLIST_DOC, "title": "개발 인계 체크리스트", "virtual": True})
         return out
@@ -1065,8 +1067,8 @@ class Api(QObject):
                 r["max_rounds"] = 0 if n <= 0 else max(int(r.get("round") or 0) + 1, min(500, n))
             if "plan_approval" in v:
                 r["plan_approval"] = bool(v["plan_approval"])
-            if "sandbox" in v:  # 격리 실행 끄기·켜기 — 다음 명령부터
-                r["sandbox"] = bool(v["sandbox"])
+            if isinstance(v.get("sandbox"), bool):  # 격리 실행 끄기·켜기 — 다음 라운드부터
+                r[sandbox.option_key(r.get("agent"))] = v["sandbox"]
             if v.get("confirm_at") in ("start", "end"):
                 r["confirm_at"] = v["confirm_at"]
             if v.get("depth") in ("quick", "standard", "deep"):  # 다음 라운드의 지시부터
@@ -1078,7 +1080,7 @@ class Api(QObject):
         inbox.log(self.settings, run_id, "options", model=run.get("model"), mode=inbox.mode_of(run["policy"]),
                   max_rounds=run.get("max_rounds"))
         return {"model": run.get("model"), "effort": run.get("effort"), "policy": run["policy"], "max_rounds": run.get("max_rounds"),
-                "sandbox": sandbox_on(run),
+                "sandbox": sandbox.selected(run),
                 "plan_approval": run.get("plan_approval", True), "confirm_at": run.get("confirm_at", "start"),
                 "depth": run.get("depth") or "standard", "manual": bool(run.get("manual"))}
 

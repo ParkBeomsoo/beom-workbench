@@ -582,7 +582,7 @@ class Codex(Agent):
     id, name = "codex", "Codex"
     api_key_env = ("CODEX_API_KEY", "OPENAI_API_KEY")
     stdin_prompt = True
-    note = "Codex 자체 샌드박스 안에서 돌고, 넘어서야 할 때(격리 밖 실행·폴더 쓰기·인터넷)는 Codex 가 요청하면 권한 규칙대로 허락하거나 묻습니다."
+    note = "격리 실행을 켜면 Codex 자체 샌드박스에서 돌고, 격리 밖 실행·폴더 쓰기·인터넷은 Codex 의 요청을 권한 규칙대로 처리합니다."
 
     def find(self) -> str | None:
         """네이티브 실행 파일을 먼저 — npm 껍데기는 PATH 의 Node 버전에 따라 깨진다 (nvm use 등)."""
@@ -613,8 +613,12 @@ class Codex(Agent):
         return out
 
     def command(self, settings, run, prompt, rules):
+        from beom_workbench.core import sandbox
+
         srv = _mcp_server(settings, run)
         pol = run.get("policy") or {}
+        sandboxed = sandbox.selected(run, agent=self.id)
+        mode = "workspace-write" if sandboxed else "danger-full-access"
         cfg = [f'mcp_servers.{MCP_NAME}.command={json.dumps(srv["command"])}',
                f'mcp_servers.{MCP_NAME}.args={json.dumps(srv["args"])}',
                "mcp_servers.%s.env={%s}" % (MCP_NAME, ", ".join(f'{k}={json.dumps(v)}' for k, v in srv["env"].items())),
@@ -625,19 +629,19 @@ class Codex(Agent):
                f"mcp_servers.{MCP_NAME}.tool_timeout_sec={MCP_TOOL_SEC}",
                # 기본("connection")은 도구 목록이 오기 전에 작업을 시작해 버린다 — 목록까지 기다리고, 못 붙으면 실패로 끝낸다
                f'mcp_servers.{MCP_NAME}.startup_readiness="catalog"', f"mcp_servers.{MCP_NAME}.required=true",
-               'sandbox_mode="workspace-write"', 'approval_policy="never"',
-               f"sandbox_workspace_write.network_access={'true' if pol.get('web') == 'allow' else 'false'}"]
-        if sys.platform == "win32":
+               f'sandbox_mode="{mode}"', 'approval_policy="never"']
+        if sandboxed:
+            cfg.append(f"sandbox_workspace_write.network_access={'true' if pol.get('web') == 'allow' else 'false'}")
+        if sandboxed and sys.platform == "win32":
             # Windows 는 샌드박스 방식을 정하지 않으면 쓰기가 모두 막힌다 — 관리자 설치가 필요 없는 방식
             cfg.append('windows.sandbox="unelevated"')
         # 빌드 도구의 캐시(~/.m2·~/.gradle·npm …)도 쓸 수 있게 — macOS·Linux 만. Windows 의 비관리자 격리는 폴더의 권한 구성에 따라
         # 추가 쓰기 폴더를 받지 못하면 ('cannot enforce split writable root sets') 셸 명령을 모두 거부한다 — pip 캐시 하나로도 그랬고
         # 어느 폴더가 그런지 미리 알 수 없어, 실험에서 Codex 가 읽기까지 전부 wb_run 으로 돌렸다. Windows 에서는 빌드·설치를
         # 툴킷(wb_task·wb_deps)이 격리 밖에서 맡는다 (규칙 CODEX_WIN_RULE)
-        if sys.platform != "win32":
-            from beom_workbench.core import sandbox as _sandbox
+        if sandboxed and sys.platform != "win32":
             caches = []
-            for c in _sandbox.cache_roots():
+            for c in sandbox.cache_roots():
                 try:
                     Path(c).mkdir(parents=True, exist_ok=True)
                     caches.append(Path(c).as_posix())
@@ -651,7 +655,7 @@ class Codex(Agent):
             # 권한 판단(사람에게 묻는 카드 포함)으로 답한다. exec 는 묻지 못해 막힌 것은 그냥 실패했고, 툴킷이 미리 맞혀야 했다
             cfg = [c if c != 'approval_policy="never"' else 'approval_policy="on-request"' for c in cfg]
             spec = {"codex": self.base(), "config": cfg, "cwd": str(Path(run["target_root"]).resolve()), "home": str(settings.home),
-                    "run_id": run["id"], "model": run.get("model") or None, "effort": run.get("effort") or None,
+                    "run_id": run["id"], "sandbox": mode, "model": run.get("model") or None, "effort": run.get("effort") or None,
                     "session_id": run.get("session_id") or None, "title": f"beom-workbench · {run.get('name') or run['id']}"}
             from beom_workbench.core import inbox as _inbox
             sfile = _inbox.run_dir(settings, run["id"]) / "codex-bridge.json"
@@ -737,12 +741,13 @@ class Codex(Agent):
         return out
 
     def env(self, run):
+        from beom_workbench.core import sandbox
+
         env = quiet_env()
         if run.get("auth") != "api_key":
             env.pop("CODEX_API_KEY", None)
             env.pop("OPENAI_API_KEY", None)
-        if sys.platform == "win32":  # Codex 의 Windows 격리도 Node 하위 프로세스를 막는다 — node --test 가 그대로 돌게
-            from beom_workbench.core import sandbox
+        if sys.platform == "win32" and sandbox.selected(run, agent=self.id):  # 격리 안에서는 Node 자식 프로세스가 막힌다
             sandbox.node_test_env(env)
         return env
 

@@ -36,22 +36,28 @@ def plan_order(run: dict, tool: str, tool_input: dict) -> str | None:
     path = tool_input.get("file_path") or tool_input.get("notebook_path")
     if not path:
         return None
-    brief = _res(run["target_root"]) / ".beom" / "brief"
+    from beom_workbench.core import brief
+
+    package = brief.folder(_res(run["target_root"]))
     try:
-        rel = _res(path).relative_to(brief)
+        rel = _res(path).relative_to(package)
     except (OSError, ValueError):
         return None
     head = rel.parts[0] if rel.parts else ""
     step = next((i for i, names in enumerate(PLAN_ORDER) if head in names), None)
-    if not step or (brief / rel).exists():
+    if not step or (package / rel).exists():
         return None
     def made(n: str) -> bool:  # 폴더(wireframes)는 화면 HTML 이 하나라도 있을 때 — 툴킷이 미리 깐 공통 부품(_kit.css)만으로는 아니다
-        f = brief / n
+        f = package / n
         return any(x.suffix.lower() in (".html", ".htm") for x in f.iterdir()) if f.is_dir() else f.exists()
     missing = [names[0] for names in PLAN_ORDER[:step] if not any(made(n) for n in names)]
+    order = "기획서 → 정책서 → 화면설계(와이어프레임) → 테스트시나리오"
+    if brief.screenless(brief._read(package / "기획서.md")):
+        missing = [n for n in missing if n != "화면설계.md"]
+        order = "기획서 → 정책서 → 테스트시나리오"
     if not missing:
         return None
-    return (f"기획 패키지는 기획서 → 정책서 → 화면설계(와이어프레임) → 테스트시나리오 순서로 쓴다 — 아직 {', '.join(missing)} 이(가) 없어 "
+    return (f"기획 패키지는 {order} 순서로 쓴다 — 아직 {', '.join(missing)} 이(가) 없어 "
             f"{head} 를 먼저 만들 수 없다. 뒤 문서는 앞 문서의 요구사항(R 번호)·규칙을 가져다 쓰니 {missing[0]} 부터 쓴다.")
 
 

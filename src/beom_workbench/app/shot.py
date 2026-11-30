@@ -759,7 +759,8 @@ def main() -> int:
         said = " ".join(d["text"] for d in cur.get("dialogs") or [])
         miss = [t for t in res.get("missing", []) if not (said and str(t) in said)]  # 대화 상자에 뜬 글도 사용자가 본 글이다
         if p.get("dump"):  # 문서 받기 — 스크립트로 그린 페이지의 글과 링크
-            cur.update(text=res.get("text") or "", links=res.get("links") or [], pw=bool(res.get("pw")))
+            cur.update(text=res.get("text") or "", links=res.get("links") or [], pw=bool(res.get("pw")),
+                       visible_password=bool(res.get("visiblePassword")), visual=bool(res.get("visual")))
         cur.update(ok=True, title=res.get("title"), found=res.get("found", []) + [t for t in res.get("missing", []) if t not in miss],
                    missing=miss, selectors_missing=res.get("smissing", []))
         if cur.get("_seen"):
@@ -1047,10 +1048,13 @@ def main() -> int:
             return
         p = pages[state["i"]]
         js = """(() => { const t = document.body ? document.body.innerText : ""; const want = %s, sel = %s, dump = %s;
+          const visible = (e, size) => { const r = e.getBoundingClientRect(); return r.width >= size && r.height >= size && getComputedStyle(e).visibility === "visible"; };
           return JSON.stringify({ title: document.title, height: document.documentElement.scrollHeight,
                    found: want.filter((w) => t.includes(w)), missing: want.filter((w) => !t.includes(w)),
                    smissing: sel.filter((s) => { try { return !document.querySelector(s); } catch (e) { return true; } }),
                    text: dump ? t.slice(0, 200000) : undefined, pw: dump ? !!document.querySelector("input[type=password]") : undefined,
+                   visiblePassword: dump ? [...document.querySelectorAll("input[type=password]")].some((e) => visible(e, 1)) : undefined,
+                   visual: dump ? [...document.querySelectorAll("img, video, canvas, svg")].some((e) => visible(e, 48) && (e.tagName !== "IMG" || e.naturalWidth > 0)) : undefined,
                    links: dump ? [...document.querySelectorAll("a[href]")].slice(0, 400).map((a) => [(a.innerText || a.title || a.getAttribute("aria-label") || "").trim().replace(/\\s+/g, " ").slice(0, 80), a.href]) : undefined }); })()""" % (
             json.dumps(p.get("visible") or [], ensure_ascii=False), json.dumps(p.get("selectors") or [], ensure_ascii=False),
             "true" if p.get("dump") else "false")
