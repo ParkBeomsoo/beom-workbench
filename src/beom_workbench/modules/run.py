@@ -2166,10 +2166,10 @@ def _plan_rules(run: dict | None, picks: list[dict], prev: dict) -> None:
 
 
 def _design_gate(run: dict, steps: list[dict], picks: list[dict], look: list[str], basis: str, scope: str | None = None) -> str | None:
-    """새로 만드는 화면의 디자인 방향 — 참고 화면을 찍어 보고(조사), 방향이 다른 시안을 그림으로 보여 사용자가 고르게 한다.
+    """새 디자인의 방향을 비교할 수 있도록 시안을 확인한다. 외부 참고 화면은 선택한 방향의 근거가 될 수 있다.
     규칙에 '반드시'라고 적어도 같은 에이전트가 어떤 때는 하고 어떤 때는 건너뛰었다 — 계획을 받을 때 확인한다.
     빼는 경우: 화면이 없는 작업, 기존 화면이 여럿 있는 프로젝트에서 디자인을 그대로 두는 작업(scope 가 restyle·redesign 이 아님),
-    사용자가 정한 디자인(design_basis), 화면 엔진이 없는 설치. 참고 화면은 웹 접속이 규칙상 막혔거나 사용자가 거절했으면 뺀다.
+    사용자가 정한 디자인(design_basis), 화면 엔진이 없는 설치.
     scope: 이 계획의 디자인 범위 (계획의 design_scope 칸·사용자가 카드에서 고른 것 — 글을 읽어 짐작하지 않는다)."""
     from beom_workbench.core import runner as runner_core, screens
     if run.get("mode") == "reference":
@@ -2205,10 +2205,6 @@ def _design_gate(run: dict, steps: list[dict], picks: list[dict], look: list[str
                         "적는다 (없으면 아래대로 시안을 붙인다)")
     if run.get("depth") == "quick":  # '간단히' — 사용자가 조사·시안 없이 빨리 만들기를 골랐다 (깨진 시안·AI 티 알림은 그대로)
         return ("디자인 방향을 정하기 전에: " + " / ".join(problems)) if problems else None
-    evs = [e.get("kind") for e in inbox.events(settings, run["id"])[0]]
-    if scope != "restyle" and inbox.decide(run, "web") != "refuse" and not ({"design_refs", "design_refs_declined", "design_refs_failed"} & set(evs)):
-        problems.append("참고 화면을 아직 보지 않았다 — mcp__beom-workbench__wb_design_refs 로 같은 분야의 잘 만든 서비스 2~4곳을 찍어 "
-                        "보고 (사용자가 거절하면 그대로 진행)")
     shots = (design or {}).get("shots") or {}
     # 다시 낸 계획 — 앞서 시안을 그림으로 보여 줬으면(사용자가 이미 보고 골랐으면) 다시 붙이라고 하지 않는다
     seen_before = max((len(d.get("shots") or {}) for d in ((run.get("plan") or {}).get("decisions") or [])), default=0)
@@ -2430,8 +2426,8 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
     코드의 파일:줄이어야 하고 (툴킷이 확인한다), 규칙 전체에 걸쳐 서로 다른 기존 파일 2개 이상. 사용자가 계획 카드에서 본다.
     rules_checked: 지시의 [작업 규칙·정책] 에 나온 문서 중 읽은 것 ["../../AGENTS.md", "docs/conventions.md"] — 에이전트 지시·규칙
     허브는 모두, 정책·가이드 문서는 이번 작업에 닿는 것을 (툴킷이 확인한다). 그 문서에서 따를 조항은 follows 의 근거(문서:줄)로.
-    새로 만드는 화면이면 '디자인 방향' 결정에 시안(looks)을 선택지 2개 이상 붙여야 하고, 그 전에 참고 화면(wb_design_refs)을
-    찍어 봐야 한다 — 툴킷이 확인한다. 사용자가 브랜드·디자인을 정해 주었으면 design_basis 에 그 근거(요청·첨부의 어디)를 적는다.
+    새로 만드는 화면이면 '디자인 방향' 결정에 시안(looks)을 선택지 2개 이상 붙이고, why 에 비교 결과와 고른 이유를 적는다.
+    외부 사례를 참고했다면 why 에 출처와 반영한 점을 함께 적는다. 사용자가 디자인을 정해 주었으면 design_basis 에 그 근거를 적는다.
     shared_changes: 다른 화면들이 쓰는 기존 공통 부품([고치지 않을 공통 부품] 줄)을 꼭 고쳐야 할 때만 [{file: "src/components/BaseGrid.vue",
     why: "목록에 체크칸 이름을 붙이려고 — 다른 화면 7곳도 함께 바뀜"}]. 사용자가 계획 카드에서 보고 승인해야 그 파일을 고칠 수 있다.
     새 프로젝트(빈 폴더)면 steps.files 에 설정·테스트 파일까지 적는다 — 툴킷이 언어별 정석 구조와 견주어 분명히 벗어난 곳을 알린다.
@@ -4229,7 +4225,7 @@ def wb_run_policy(changes: dict | None = None) -> dict:
 
 @mcp.tool()
 def wb_brief_check(changes: list[dict] | None = None) -> dict:
-    """기획 패키지 점검 — .beom/brief/ 의 기획서·정책서·화면설계·테스트시나리오가 서로 맞물리는지 본다:
+    """기획 패키지 점검 — .beom/brief/ 의 기획서·정책서·테스트시나리오, 화면이 필요한 경우 화면설계까지 서로 맞물리는지 본다:
     빠진 문서·절, 테스트 시나리오가 없는 요구사항(R), 와이어프레임이 없는 화면(S), 스크린샷 안 찍은 와이어프레임, 열린 질문 수.
     problems 가 비어야 인계(wb_handoff)할 수 있다. notes 는 참고.
     changes: 사용자가 보낸 고칠 점으로 바꾼 값 — [{"old": "1시간", "new": "2시간", "keep": ["취소 마감"]}]. 툴킷이 문서·와이어프레임
@@ -4260,17 +4256,19 @@ def _wireframe_defects(run: dict) -> dict[str, list[str]]:
     wf = brief.folder(run["target_root"]) / "wireframes"
     if not screens.available() or not wf.is_dir() or not any(wf.glob("S*.html")):
         return {}
-    try:
-        out = brief.screens(run["target_root"], None, False, audit=True)
-    except Exception:  # noqa: BLE001 — 찍지 못하면 인계를 막지 않는다 (찍기 자체의 오류는 wb_brief_screens 가 알린다)
-        return {}
     bad = {}
-    for s_ in out.get("shots") or []:
-        if s_.get("audit"):
-            fix, _adv = _design_findings(s_["audit"])
-            fix = [x for x in fix if not x.startswith("점검 결과를 읽지 못함")]
-            if fix:
-                bad[s_.get("file") or "?"] = fix
+    for mobile in (False, True):
+        try:
+            out = brief.screens(run["target_root"], None, mobile, audit=True)
+        except Exception:  # noqa: BLE001 — 찍기 자체의 오류는 wb_brief_screens 가 알린다
+            continue
+        for shot in out.get("shots") or []:
+            if shot.get("audit"):
+                fix, _adv = _design_findings(shot["audit"])
+                fix = [x for x in fix if not x.startswith("점검 결과를 읽지 못함")]
+                if fix:
+                    label = shot.get("file") or "?"
+                    bad[f"{label} (모바일)" if mobile else label] = fix
     return bad
 
 
@@ -5499,7 +5497,7 @@ def wb_design_refs(urls: list[str], mobile: bool = False) -> dict:
     for u in picks:
         name = re.sub(r"[^\w-]+", "_", re.sub(r"^https?://", "", u)).strip("_")[:60] + ("-mobile" if mobile else "")
         w, h = (screens.MOBILE[0], screens.MOBILE[1]) if mobile else (screens.DESKTOP[0], 900)  # 점검 폭은 한 곳(screens)에서
-        pages.append({"url": u, "out": str(out_dir / f"{name}.png"), "width": w, "height": h, "wait_ms": 2500, "full_page": False,
+        pages.append({"url": u, "out": str(out_dir / f"{name}.png"), "width": w, "height": h, "wait_ms": 2500, "full_page": False, "dump": True,
                       "timeout_ms": 30000})
     try:
         got = screens.capture(pages)
@@ -5507,9 +5505,24 @@ def wb_design_refs(urls: list[str], mobile: bool = False) -> dict:
         # 화면 엔진이 찍지 못했다 — 기록해 두어 계획 확인이 같은 것을 다시 요구하지 않게 (못 하는 일을 요구하면 계획이 영영 막힌다)
         inbox.log(settings, run["id"], "design_refs_failed", error=e.message[:300])
         return {"ok": False, "error": e.message, "note": "참고 화면 없이 진행해도 된다 — 계획은 이것 때문에 막히지 않는다"}
-    shots = [{"url": u, "ok": bool(r.get("ok")), "shot": r.get("out") if r.get("ok") else None, "title": r.get("title"),
-              "errors": (r.get("errors") or [])[:2]} for u, r in zip(picks, got)]
-    inbox.log(settings, run["id"], "design_refs", shots=[s["shot"] for s in shots if s["shot"]], urls=[s["url"] for s in shots if s["ok"]])
+    shots = []
+    for url, result in zip(picks, got):
+        errors = (result.get("errors") or [])[:2]
+        shot = result.get("out") if result.get("ok") else None
+        body = (result.get("text") or "").strip()
+        if shot and (result.get("visible_password") or re.search(r"human verification|verify (?:that )?you are human", body, re.I)):
+            errors = ["로그인 또는 사람 확인 화면이 열렸습니다"]
+            shot = None
+        elif shot and not (body or result.get("links") or result.get("visual")):
+            errors = ["참고 화면의 내용이 표시되지 않았습니다"]
+            shot = None
+        shots.append({"url": url, "ok": bool(shot), "shot": shot, "title": result.get("title"), "errors": errors})
+    captured = [shot for shot in shots if shot["shot"]]
+    if not captured:
+        error = "참고 화면을 찍지 못했습니다"
+        inbox.log(settings, run["id"], "design_refs_failed", urls=picks, error=error)
+        return {"ok": False, "error": error, "shots": shots, "note": "열 수 있는 다른 참고 화면을 찾거나, 참고 화면 없이 진행한 근거를 남긴다"}
+    inbox.log(settings, run["id"], "design_refs", shots=[s["shot"] for s in captured], urls=[s["url"] for s in captured])
     return {"ok": True, "shots": shots}
 
 

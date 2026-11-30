@@ -111,8 +111,9 @@ def inline(html: str, folder: Path) -> str:
         return html
 
     def put(m):
-        f = Path(folder) / (m.group(1) + ".css")
-        css = f.read_text(encoding="utf-8", errors="replace") if f.is_file() else (KIT if m.group(1) == "_kit" else "")
+        name = m.group(1).lower()
+        f = Path(folder) / (name + ".css")
+        css = f.read_text(encoding="utf-8", errors="replace") if f.is_file() and not f.is_symlink() else (KIT if name == "_kit" else "")
         return "<style>" + css + "</style>"
     return _LINK.sub(put, html)
 
@@ -246,6 +247,7 @@ _LIB_NAME = {"mui": "MUI(Material UI)", "antd": "Ant Design", "element": "Elemen
              "tailwind": "Tailwind"}
 _THEME_NAME = re.compile(r"(^|[\\/])(themes?|tokens?|design-?system|styles?[\\/]variables?)([\\/]|$)|"
                          r"(^|[\\/])(colors?|palette|theme|tokens?|_?variables|tailwind\.config)\.[a-z]+$", re.I)
+_STYLE_ENTRY = re.compile(r"^(?:styles?|globals?|app|main|index)\.(?:css|scss|sass|less)$", re.I)
 _LAYOUT_NAME = re.compile(r"(^|[\\/])layouts?[\\/].*(nav|side|menu|header|layout|drawer|gnb|lnb)[^\\/]*\.(tsx|jsx|vue|svelte|html|jsp)$", re.I)
 
 
@@ -277,6 +279,8 @@ def design_sources(roots: list[str | Path]) -> dict:
                 pkgs.append(f)
             elif _THEME_NAME.search(rel) and f.suffix.lower() in {".ts", ".js", ".mjs", ".cjs", ".json", ".scss", ".sass", ".less", ".css"}:
                 theme_files.append(f)
+            elif _STYLE_ENTRY.fullmatch(f.name):
+                theme_files.append(f)
             elif _LAYOUT_NAME.search(rel):
                 layout_files.append(f)
     for p in pkgs:
@@ -290,14 +294,16 @@ def design_sources(roots: list[str | Path]) -> dict:
                 if lib is None or [n for n, _ in _LIBS].index(name) < [n for n, _ in _LIBS].index(lib):
                     lib = name
                 break
-    theme_files.sort(key=lambda f: (len(f.parts), str(f)))
+    theme_files.sort(key=lambda f: (bool(_STYLE_ENTRY.fullmatch(f.name)), len(f.parts), str(f)))
     tok: dict = {}
     pats = [
         ("accent", r"""["']?primary["']?\s*:\s*\{[^{}]*?["']?(?:main|DEFAULT|500|base)["']?\s*:\s*["'](#[0-9a-fA-F]{6}|#[0-9a-fA-F]{3})\b"""),
         ("accent", r"""colorPrimary["']?\s*:\s*["'](#[0-9a-fA-F]{6}|#[0-9a-fA-F]{3})\b"""),
         ("accent", r"""\$(?:primary|color-primary|brand-primary)\s*:\s*(#[0-9a-fA-F]{6}|#[0-9a-fA-F]{3})\b"""),
-        ("accent", r"""--(?:primary|color-primary|el-color-primary|bs-primary)\s*:\s*(#[0-9a-fA-F]{6}|#[0-9a-fA-F]{3})\b"""),
+        ("accent", r"""--(?:primary|color-primary|el-color-primary|bs-primary|accent|color-accent)\s*:\s*(#[0-9a-fA-F]{6}|#[0-9a-fA-F]{3})\b"""),
         ("accent", r"""["']?primary["']?\s*:\s*["'](#[0-9a-fA-F]{6}|#[0-9a-fA-F]{3})\b"""),
+        ("bg", r"""--(?:bg|background|color-background)\s*:\s*(#[0-9a-fA-F]{6}|#[0-9a-fA-F]{3})\b"""),
+        ("line", r"""--(?:line|border|color-border)\s*:\s*(#[0-9a-fA-F]{6}|#[0-9a-fA-F]{3})\b"""),
         ("font", r"""(?:defaultFont|primaryFont|fontFamily|font-family|\$font-family-(?:base|sans-serif))["']?\s*[:=]\s*["']([^"',;{}()$]{2,40})"""),
         ("radius", r"""shape\s*:\s*\{\s*borderRadius\s*:\s*(\d{1,2})\b"""),
         ("radius", r"""(?:\$border-radius|borderRadius|--radius)["']?\s*:\s*["']?(\d{1,2}(?:\.\d+)?)(?:px)?["']?\s*[,;}\n]"""),

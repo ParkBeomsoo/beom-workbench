@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from beom_workbench.common.response import ToolError
-from beom_workbench.core import brief, inbox, port, project, runner
+from beom_workbench.core import brief, inbox, port, project, runner, sandbox
 from beom_workbench.core.checkpoints import Checkpoints
 
 STAGES = {
@@ -120,10 +120,11 @@ def plan_docs(run: dict) -> list[dict]:
     """기획 문서마다 지금 상태 하나 — 단계 표시줄·'○○ 단계 진행 중'·오른쪽 기획 패키지가 모두 이것을 본다 (각자 세면 서로 달랐다:
     위는 '정책', 아래는 '와이어프레임', 오른쪽은 다 쓴 문서까지 '쓰는 중').
     state: none(없음) · old(이번 실행 전에 있던 문서) · writing(지금 쓰는 문서 — 이번 라운드에 가장 최근에 바뀐 것) ·
-    written(이번 실행에 썼고 지금은 다른 문서로 넘어감) · checked(인계 — 점검을 마침)."""
+    written(이번 실행에 썼고 지금은 다른 문서로 넘어감) · checked(인계 — 점검을 마침) · skipped(화면 없는 기획)."""
     import time as _t
     from datetime import datetime
     d = brief.folder(run["target_root"])
+    no_ui = brief.screenless(brief._read(d / "기획서.md"))
     try:
         started = datetime.fromisoformat(run["created_at"]).timestamp()
     except (KeyError, ValueError, TypeError):
@@ -139,10 +140,14 @@ def plan_docs(run: dict) -> list[dict]:
                 ts.append(f.stat().st_mtime)
         rows.append({"label": label, "file": names[0], "mtime": max(ts) if ts else None})
     fresh = [r for r in rows if r["mtime"] and r["mtime"] >= started - 1]
+    for r in rows:
+        if no_ui and r["file"] == "화면설계.md" and not r["mtime"]:
+            r["state"] = "skipped"
     busy = run.get("status") == "running" and not run.get("handoff")
     # 지금 쓰는 문서는 '가장 멀리 간' 문서 — 가장 최근에 바뀐 문서로 하면 뒤 문서를 쓰다 앞 문서를 고칠 때 단계가 뒤로 튀었다
-    # (전체 기능 시험 165: 시나리오 → 화면). 네 문서가 다 있으면 쓰는 문서는 없다 — 앞 문서를 고치는 것은 '점검·인계'다
-    now = fresh[-1] if busy and fresh and len(fresh) < len(rows) and _t.time() - max(r["mtime"] for r in fresh) < 600 else None
+    # (전체 기능 시험 165: 시나리오 → 화면). 필요한 문서가 다 있으면 앞 문서를 고치는 동안에도 '점검·인계'다.
+    remaining = any(not r.get("state") and r not in fresh for r in rows)
+    now = fresh[-1] if busy and fresh and remaining and _t.time() - max(r["mtime"] for r in fresh) < 600 else None
     # 사용자가 보낸 고칠 점을 반영하는 한 바퀴 — 이번 바퀴에 고친 문서 중 가장 최근 것이 '지금' (다 쓴 뒤라도 그 문서로 돌아가 보인다)
     revising = busy and bool(run.get("revision_round")) and run.get("revision_round") == run.get("round")
     if revising and now is None:
@@ -154,7 +159,7 @@ def plan_docs(run: dict) -> list[dict]:
         now = max(touched, key=lambda r: r["mtime"]) if touched else None
     for r in rows:
         if not r["mtime"]:
-            r["state"] = "none"
+            r.setdefault("state", "none")
         elif r["mtime"] < started - 1:
             r["state"] = "old"
         elif run.get("handoff") or run.get("accepted"):
@@ -171,11 +176,12 @@ def _plan_marks(run: dict) -> list[str]:
         return ["done"] * len(STAGES["plan"])
     docs = plan_docs(run)
     marks = ["done" if any(r["state"] != "none" for r in docs) else "now"]
-    marks += ["now" if r["state"] == "writing" else "done" if r["state"] in ("written", "checked") else "" for r in docs] + [""]
+    complete = ("written", "checked", "skipped")
+    marks += ["now" if r["state"] == "writing" else "done" if r["state"] in complete else "" for r in docs] + [""]
     if "now" in marks[1:-1] and not run.get("handoff"):
         pass  # 고칠 점을 반영하며 그 문서를 고치는 중 — 그 단계를 보인다 (plan_docs 가 바퀴 안에서만 '지금'을 준다)
-    elif run.get("handoff") or (docs and all(r["state"] in ("written", "checked") for r in docs)):
-        marks[-1] = "now"  # 네 문서를 다 썼다 — 점검·인계 (앞 문서를 다시 고쳐도 단계는 뒤로 가지 않는다)
+    elif run.get("handoff") or (docs and all(r["state"] in complete for r in docs)):
+        marks[-1] = "now"  # 필요한 문서를 다 썼다 — 점검·인계
     elif "now" not in marks:
         first = next((i for i, m in enumerate(marks[1:-1], 1) if not m), None)
         marks[first if first is not None else len(marks) - 1] = "now"
@@ -804,7 +810,7 @@ def _detail(settings, run_id: str) -> dict:
     mode = run["mode"]
     out = {"run": {k: run.get(k) for k in ("id", "name", "mode", "status", "round", "max_rounds", "target_root", "request",
                                            "feature", "agent", "model", "effort", "accepted", "cost_usd", "created_at",
-                                           "limit_until", "error", "streaming", "work_branch", "tampered", "sandbox", "tokens", "cmd_rules", "depth", "auth", "manual")},
+                                           "limit_until", "error", "streaming", "work_branch", "tampered", "tokens", "cmd_rules", "depth", "auth", "manual")},
            "mode_text": MODE_TEXT[mode], "status": label, "tone": tone, "stages": STAGES[mode], "stage": _stage(run, st),
            **({"stage_marks": _plan_marks(run), "plan_docs": plan_docs(run)} if mode == "plan" else {}),
            "activity": _activity(run, asks, len(reviews), bool(st and (st.get("license") or {}).get("acked") is False)), "plan": run.get("plan"), "handoff": run.get("handoff"), "asks": asks,
@@ -814,6 +820,7 @@ def _detail(settings, run_id: str) -> dict:
            "plan_sig": sig(plan_core(run["plan"])) if (run.get("plan") or {}).get("steps") else None,
            "policy": run.get("policy") or {}, "perm_mode": inbox.mode_of(run.get("policy") or {}),
            "plan_approval": run.get("plan_approval", True), "confirm_at": run.get("confirm_at", "start")}
+    out["run"]["sandbox"] = sandbox.selected(run)
     if st:
         last = st.get("last_check")
         rows = (port._last_check(conn, run["port_id"], "differential:%") or {}).get("detail", {}).get("rows", []) if last else []

@@ -3,8 +3,8 @@
 대상 폴더의 .beom/brief/ 에 둔다:
   기획서.md        한 장 요약·목표·참고 서비스·사용자·기능 목록(P0/P1/P2)·요구사항(R1…)·지표와 이벤트·범위 밖·열린 질문
   정책서.md        규칙을 표로 — 조건별 결과(결정표), 계산식과 숫자 예시, 상태 변화, 예외, 데이터와 API 초안
-  화면설계.md      화면 목록(S1…) — 화면마다 목적·들어오는 길·보이는 것(번호 설명)·상태(빈·오류·로딩)·관련 R
-  wireframes/S1-이름.html   흑백 와이어프레임 (화면마다, 번호 표시) — 툴킷이 스크린샷으로 남긴다(shots/)
+  화면설계.md      화면이 있을 때 화면 목록(S1…) — 화면마다 목적·들어오는 길·보이는 것(번호 설명)·상태(빈·오류·로딩)·관련 R
+  wireframes/S1-이름.html   화면별 프로토타입(번호 표시) — 툴킷이 스크린샷으로 남긴다(shots/)
   테스트시나리오.md T1… — 요구사항(R)마다 주어진 상황·행동·기대 결과. '이 기획으로 만들기'의 합격 기준이 된다
 
 check() 는 문서끼리 맞물리는지 기계적으로 본다 — 빠진 문서·절, 시나리오가 없는 요구사항, 와이어프레임이 없는 화면,
@@ -406,6 +406,17 @@ def leftovers(target_root: str | Path, changes: list[dict]) -> list[dict]:
     return out
 
 
+def _without_screens(requirements: str) -> set[str]:
+    return {i for line in requirements.splitlines() if re.search(r"화면\s*없음", line) for i in _ids(_R, line)[:1]}
+
+
+def screenless(plan: str) -> bool:
+    """요구사항을 모두 화면 없는 작업으로 정했을 때만 화면 설계 문서를 생략할 수 있다."""
+    section = _section(plan, "요구사항")
+    ids = set(_ids(_R, section))
+    return bool(ids) and ids <= _without_screens(section)
+
+
 def check(target_root: str | Path, policies: list[str] | None = None, changes: list[dict] | None = None,
           user_words: str | None = None, bases: list[str] | None = None, extra_sources: list[str] | None = None) -> dict:
     """policies: 대상 폴더의 정책·규칙 문서 (있으면 정책서에 '기존 정책 대조' 절이 있어야 한다).
@@ -416,6 +427,8 @@ def check(target_root: str | Path, policies: list[str] | None = None, changes: l
     log 는 실행 기록에 남기기 좋은 짧은 요약(개수와 code 목록) — 부르는 쪽이 그대로 inbox.log 에 넘길 수 있다."""
     d = folder(target_root)
     texts = {name: _read(d / name) for name in DOCS}
+    no_ui = screenless(texts["기획서.md"])
+    needed = {name: text for name, text in texts.items() if not (no_ui and name == "화면설계.md" and not text.strip())}
     problems: list[str] = []
     notes: list[str] = []
     findings: list[dict] = []
@@ -428,7 +441,7 @@ def check(target_root: str | Path, policies: list[str] | None = None, changes: l
         notes.append(text)
         findings.append({"level": "note", "code": code, "text": text})
 
-    missing_docs = [n for n, t in texts.items() if not t.strip()]
+    missing_docs = [n for n, t in needed.items() if not t.strip()]
     for n in missing_docs:
         problem("missing_doc", f"{n} 가 없음")
     for name, kws in DOCS.items():
@@ -483,7 +496,7 @@ def check(target_root: str | Path, policies: list[str] | None = None, changes: l
         problem("no_tests", "테스트시나리오.md 에 T1, T2 … 번호가 없음")
     screens_md = texts["화면설계.md"]
     screens = _defined_screens(screens_md)
-    if screens_md and not screens:
+    if screens_md and not screens and not no_ui:
         problem("no_screens", "화면설계.md 에 S1, S2 … 화면 번호가 없음 (제목이나 표 첫 칸)")
     wf = d / "wireframes"
     htmls = sorted(p for p in wf.glob("*.html") if p.is_file()) if wf.is_dir() else []
@@ -531,7 +544,7 @@ def check(target_root: str | Path, policies: list[str] | None = None, changes: l
         note("no_shot", f"스크린샷을 아직 안 찍은 와이어프레임: {', '.join(no_shot)} — wb_brief_screens 로 찍는다")
     # 요구사항이 어느 화면에도 안 붙었으면 막는다 — 화면이 없는 요구사항은 기획서에 '(화면 없음)'으로 밝힌다
     if screens_md and reqs:
-        exempt = {i for line in req_sec.splitlines() if re.search(r"화면\s*없음", line) for i in _ids(_R, line)[:1]}
+        exempt = _without_screens(req_sec)
         unscreened = [r for r in reqs if r not in _refs(_R, screens_md) and r not in exempt]
         if unscreened:
             problem("unscreened_requirement", f"화면설계에 안 나오는 요구사항: {', '.join(unscreened)} — 화면 목록의 관련 R·화면 절에 "
@@ -621,7 +634,7 @@ def check(target_root: str | Path, policies: list[str] | None = None, changes: l
            "codes": list(dict.fromkeys(f["code"] for f in findings if f["level"] == "problem")), "open_questions": len(open_q)}
     return {"ok": not problems, "problems": problems, "notes": notes, "findings": findings, "log": log, "folder": str(d),
             **({"leftovers": left[:40]} if left else {}),
-            "docs": {n: bool(t.strip()) for n, t in texts.items()}, "requirements": reqs, "screens": screens,
+            "docs": {n: bool(t.strip()) for n, t in needed.items()}, "requirements": reqs, "screens": screens,
             "wireframes": [p.name for p in htmls], "shots": sorted(p.name for p in shots_dir.glob("*.png")) if shots_dir.is_dir() else [],
             "tests": _ids(_T, tests), "open_questions": len(open_q)}
 
@@ -946,5 +959,5 @@ def files(target_root: str | Path) -> dict:
     extra = sorted((p for p in d.glob("*.md") if p.name not in known and p.is_file()), key=lambda p: p.stat().st_mtime, reverse=True)
     docs += [{"name": p.name, "title": p.stem, "attachment": True} for p in extra]
     shots = sorted(str(p) for p in (d / "shots").glob("*.png")) if (d / "shots").is_dir() else []
-    wfs = sorted(str(p) for p in (d / "wireframes").glob("*.html")) if (d / "wireframes").is_dir() else []
+    wfs = sorted(str(p) for p in (d / "wireframes").glob("*.html") if p.is_file() and not p.is_symlink())
     return {"folder": str(d), "docs": docs, "shots": shots, "wireframes": wfs}

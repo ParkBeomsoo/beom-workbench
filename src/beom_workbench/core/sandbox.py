@@ -1,6 +1,6 @@
 """격리 실행 — 에이전트가 실행하는 명령을 운영체제 샌드박스 안에서 돌려, 대상 폴더·임시 폴더·도구 캐시 밖에는 쓰지 못하게 한다.
 
-- Codex 는 자체 샌드박스(workspace-write)로 돈다.
+- 새 Codex 작업은 자체 격리가 기본으로 꺼져 있다. 실행 옵션에서 켜면 workspace-write 로 돈다.
 - Claude Code 는 macOS·Linux 에서 자체 샌드박스를 켠다 (--settings 의 sandbox — macOS 는 기본 내장, Linux 는 bubblewrap·socat 필요).
 - Antigravity CLI(agy)는 자체 --sandbox (터미널 제한)를 켠다.
 - Claude Code 는 Windows 에서 자체 샌드박스가 꺼져 있다 ("Windows sandbox is not active … feature gate off" — 직접 확인함).
@@ -161,12 +161,20 @@ def available() -> bool:
     return bool(status()["ready"])
 
 
-def default_on() -> bool:
-    """새 실행에서 격리를 기본으로 켜는가. macOS·Linux 는 Claude Code 자체 샌드박스(막히면 '격리 없이 다시'를 사용자에게 묻는다)라
-    켠다. Windows 는 끈다 — Claude Code 도 네이티브 Windows 에서는 격리 없이 돌고, 툴킷이 따로 만든 격리는 도구마다 막히는 자리를
-    미리 맞혀야 해서 거부가 끊이지 않았다. Windows 에서는 권한 규칙(종류별 허용·묻기·거절)과 편집 직전 확인으로 지키고, 더 강한
-    보호가 필요하면 실행 설정에서 격리를 켠다 (그때 막힌 명령은 wb_run 으로 사용자 허락을 받아 격리 밖에서)."""
-    return sys.platform != "win32"
+def default_on(agent: str | None = None) -> bool:
+    """새 작업의 기본값. Codex 자체 격리와 툴킷의 Windows 격리는 작업마다 켤 수 있다."""
+    return agent != "codex" and sys.platform != "win32"
+
+
+def option_key(agent: str | None) -> str:
+    # 옛 Windows 작업의 sandbox=false 는 툴킷 격리 기본값이었다. 기존 Codex 작업은 자체 격리를 유지한다.
+    return "codex_sandbox" if agent == "codex" else "sandbox"
+
+
+def selected(run: dict, *, agent: str | None = None) -> bool:
+    agent = agent or run.get("agent")
+    # 새 작업은 생성할 때 선택을 저장한다. 항목이 없는 옛 Codex 작업은 당시 격리 설정으로 이어 간다.
+    return run.get(option_key(agent), agent == "codex" or default_on()) is not False
 
 
 def active(run: dict) -> bool:
