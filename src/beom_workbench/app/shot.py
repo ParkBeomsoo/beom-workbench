@@ -101,13 +101,19 @@ AUDIT_JS = r"""(() => {
       const t0 = performance.now(), white = { r: 255, g: 255, b: 255 };
       // 글자 밑에 실제로 그려진 바탕 — 조상이 아닌 요소(겹쳐 올라온 머리 띠 등) 위에 놓인 글자는 조상의 바탕만 보면 대비를 잘못 잰다
       // (실험 148: 어두운 머리 띠에 걸친 회색 안내 글을 '통과'로 쟀다). 화면에 보이는 자리에서만 잰다
+      const HIDDEN = {};
       const paintedUnder = (el) => {
         // 자기 바탕을 칠한 요소의 글자는 그 바탕 위에 있다 — 아래 깔린 요소를 보면 안 된다 (실험: 어두운 알림의 흰 글을 그 아래 밝은 카드와
         // 견줘 '대비 1.05:1'로 알렸고, 고칠 수 없는 지적이라 에이전트가 디자인 점검을 네 번 되풀이하다 알림을 바꿔 피했다)
         const own = parse(getComputedStyle(el).backgroundColor); if (own && own.a > 0.5) return null;
         const r = el.getBoundingClientRect(), x = r.left + Math.min(r.width / 2, 24), y = r.top + Math.min(r.height / 2, 10);
         if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return null;
-        for (const e of document.elementsFromPoint(x, y)) {
+        if (!pe) { pe = document.createElement("style"); pe.textContent = "*{pointer-events:auto!important}"; document.head.appendChild(pe); }
+        const stack = document.elementsFromPoint(x, y), at = stack.findIndex((e) => e === el || el.contains(e));
+        // 글자 위에 칠한 다른 요소(알림·떠 있는 판)가 덮고 있으면 그 글자는 지금 보이지 않는다 — 덮은 판의 색을 바탕으로 재지 않는다
+        // (실험: 저장 알림 아래 깔린 회색 글을 알림의 어두운 바탕과 견줘 '대비 1.86:1'로 알렸다). 바탕은 글자 아래에 있는 것만 본다
+        if (at > 0 && stack.slice(0, at).some((e) => !e.contains(el) && (parse(getComputedStyle(e).backgroundColor) || { a: 0 }).a > 0.5)) return HIDDEN;
+        for (const e of (at >= 0 ? stack.slice(at + 1) : stack)) {
           if (e === el || el.contains(e)) continue;
           const c = parse(getComputedStyle(e).backgroundColor);
           if (!c || c.a <= 0.5) continue;
@@ -125,6 +131,9 @@ AUDIT_JS = r"""(() => {
       const out = { contrast: [], small_text: [], tiny_targets: [], small_targets: [], clipped: [], overlap: [], broken_wrap: [], overflow: null,
                     control_border: [], focus_hidden: [], placeholder: [], button_mismatch: [], font_missing: [], font_fallback: [] };
       const fonts = new Set(), sizes = new Set(), colors = new Set(), hits = [], fields = [], ctrls = [], btns = {}, fontUse = {};
+      // 시각 요소의 가짓수 — 디자이너는 글자 크기·테두리·모서리·그림자의 가짓수를 정해 두고 쓴다. 정답이 아니라 잰 사실로 리뷰어에게 준다
+      const radii = new Set(), lines = new Set(), shadows = new Set(), buttonLooks = new Set();
+      let boxed = 0;  // 첫 화면 안에서 셋 이상의 변에 테두리를 두른 상자 — 실제 제품은 구획을 여백·톤으로 나누고 선을 아낀다 (잰 사실로 견준다)
       // 팝업이 열려 있으면 그 뒤(어둡게 가린 배경)는 지금 누를 수도 읽을 수도 없다 — 재지 않는다 (겹침·작은 버튼으로 잘못 알렸다)
       const layers = [...(document.body ? document.body.querySelectorAll("*") : [])].filter((e) => {
         if (!vis(e)) return false;
@@ -133,8 +142,11 @@ AUDIT_JS = r"""(() => {
       const zOf = (e) => parseInt(getComputedStyle(e).zIndex) || 0;
       const POP = "[role=dialog],[role=alertdialog],[aria-modal=true],dialog,[class*=modal],[class*=popup],[class*=dialog]";
       const pops = layers.filter((e) => e.matches(POP) || e.querySelector(POP) || /modal|popup|dim|overlay|backdrop|dialog/i.test(e.className || ""));
-      const layer = pops.length ? pops.reduce((a, b) => (zOf(b) >= zOf(a) ? b : a)) : null;
-      const behind = (el) => layer && !layer.contains(el) && !el.contains(layer);
+      // 기본 팝업(<dialog> 를 showModal 로 연 것)은 화면을 덮는 상자가 없고 브라우저가 나머지 문서를 못 누르게 만든다 — 브라우저의
+      // 판단(:modal) 그대로 쓴다 (실험: 책 추가 창 뒤의 책 카드를 입력칸과 겹친다고, 가려진 아래 메뉴를 대비 1:1 이라고 알렸다)
+      const modal = (() => { try { return document.querySelector(":modal"); } catch (e) { return null; } })();
+      const layer = modal || (pops.length ? pops.reduce((a, b) => (zOf(b) >= zOf(a) ? b : a)) : null);
+      const behind = (el) => (layer && !layer.contains(el) && !el.contains(layer)) || !!(el.closest && el.closest("[inert]"));
       // 입력칸의 경계 (WCAG 1.4.11) — 가장 또렷한 쪽 테두리, 또는 칸 바탕이 바깥 바탕과 3:1 이어야 칸이 어디 있는지 보인다
       const edge = (el, s) => {
         const outer = outerOf(el), inner = bgOf(el); if (!outer || !inner) return null;
@@ -272,6 +284,14 @@ AUDIT_JS = r"""(() => {
       for (const el of (document.body ? document.body.querySelectorAll("*") : [])) {
         if (!vis(el) || ["SCRIPT", "STYLE", "SVG", "PATH"].includes(el.tagName.toUpperCase()) || behind(el) || scrolledOut(el)) continue;
         const s = getComputedStyle(el);
+        { const rr = parseFloat(s.borderTopLeftRadius); if (rr > 0) radii.add(rr >= 999 ? "pill" : Math.round(rr));
+          const bw = parseFloat(s.borderTopWidth) || parseFloat(s.borderLeftWidth); const bs = parseFloat(s.borderTopWidth) ? s.borderTopStyle : s.borderLeftStyle;
+          if (bw >= 1 && !/none|hidden/.test(bs)) lines.add(Math.round(bw) + "px " + bs);
+          if (s.boxShadow && s.boxShadow !== "none") shadows.add(s.boxShadow.replace(/rgba?\([^)]*\)/g, "c"));
+          if (el.matches(BTN)) buttonLooks.add([s.backgroundColor, s.borderTopWidth, s.borderTopColor, Math.round(parseFloat(s.borderTopLeftRadius) || 0),
+                                                 Math.round(parseFloat(s.fontSize))].join("|"));
+          const sides = ["Top", "Right", "Bottom", "Left"].filter((k) => parseFloat(s["border" + k + "Width"]) >= 1 && !/none|hidden/.test(s["border" + k + "Style"])).length;
+          if (sides >= 3) { const r = el.getBoundingClientRect(); if (r.width >= 24 && r.height >= 16 && r.bottom > 0 && r.top < innerHeight) boxed++; } }
         const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
         const off = el.disabled || el.closest("[disabled],[aria-disabled='true']");
         if (own) {
@@ -279,7 +299,7 @@ AUDIT_JS = r"""(() => {
           const ff = s.fontFamily.split(",")[0].replace(/["']/g, "").trim();
           fonts.add(ff); sizes.add(Math.round(fs)); colors.add(s.color);
           (fontUse[s.fontFamily] = fontUse[s.fontFamily] || { n: 0, el }).n++;
-          const fg = parse(s.color), bg = paintedUnder(el) || bgOf(el);
+          const under = paintedUnder(el), fg = parse(s.color), bg = under === HIDDEN ? null : under || bgOf(el);
           if (fg && bg && fg.a > 0.05 && !off) {
             const ratio = (Math.max(lum(fg), lum(bg)) + 0.05) / (Math.min(lum(fg), lum(bg)) + 0.05);
             const need = fs >= 24 || (fs >= 18.66 && fw >= 700) ? 3 : 4.5;
@@ -428,7 +448,13 @@ AUDIT_JS = r"""(() => {
         }
         if (boxy(e, st)) cards.push([e, st, r]);
       }
-      for (const [e] of cards) { const inner = cards.find(([c]) => c !== e && e.contains(c)); if (inner) tell("nested_cards", e, name(inner[0]) + " 을 감쌈"); }
+      // 안쪽 카드는 바깥 상자 안에 떠 있는 상자다 — 바깥의 양옆 끝까지 닿는 띠(대화 상자의 머리·발 줄, 표 머리)는 구역 나눔이지 카드가
+      // 아니다 (실험: 책 추가 창의 단추 줄을 '카드 안의 카드'로 알렸다)
+      const band = (ir, or) => Math.abs(ir.left - or.left) <= 3 && Math.abs(ir.right - or.right) <= 3;
+      for (const [e, , r] of cards) {
+        const inner = cards.find(([c, , cr]) => c !== e && e.contains(c) && !band(cr, r));
+        if (inner) tell("nested_cards", e, name(inner[0]) + " 을 감쌈");
+      }
       // 같은 모양 카드 나열 — 같은 부모 아래 3개 이상, 폭·모서리·그림자가 같고 각각 작은 아이콘·제목이 있다
       const groups = new Map();
       for (const it of cards) { const k = it[0].parentElement; if (!k) continue; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(it); }
@@ -540,9 +566,63 @@ AUDIT_JS = r"""(() => {
         (shown && shown.font ? out.font_fallback : out.font_missing).push(row);
       }
       out.tells = tells;
+      // 같은 자리에 같은 종류의 값 — 되풀이되는 줄(같은 모양 형제 셋 이상)에서 같은 이름의 자리에 비율·수·글이 섞였나.
+      // 줄마다 같은 자리를 훑어 값을 견주는 사용자는 섞이면 읽기를 멈춘다 (맥락 없는 비평). 판정이 아니라 잰 사실
+      const mixedSlots = [];
+      { const kindOf = (t) => /^[-+−]?[\d,.]+\s*%$/.test(t) ? "rate" : /^[-+−]?[\d,.:/]+\s*[^\s\d]{0,3}$/.test(t) ? "num" : "text";
+        const sig = (e) => e.tagName + "." + [...e.classList].sort().join(".");
+        for (const p of (document.body ? document.body.querySelectorAll("*") : [])) {
+          if (mixedSlots.length >= 6) break;
+          const kids = [...p.children].filter((k) => vis(k) && k.classList.length);
+          if (kids.length < 3) continue;
+          const groups = {};
+          for (const k of kids) (groups[sig(k)] = groups[sig(k)] || []).push(k);
+          for (const [g, rows] of Object.entries(groups)) {
+            if (rows.length < 3) continue;
+            const slots = {};
+            for (const r of rows) for (const d of r.querySelectorAll("[class]")) {
+              if (d.children.length || !vis(d)) continue;
+              const t = d.textContent.trim(); if (!t || t.length > 24) continue;
+              const key = [...d.classList].sort().join(".");
+              (slots[key] = slots[key] || []).push([kindOf(t), t]);
+            }
+            for (const [k, vals] of Object.entries(slots)) {
+              if (new Set(vals.map((v) => v[0])).size > 1 && mixedSlots.length < 6)
+                mixedSlots.push({ row: g.toLowerCase(), slot: "." + k, values: [...new Set(vals.map((v) => v[1]))].slice(0, 5) });
+            }
+          }
+        } }
       for (const k of Object.keys(out)) if (Array.isArray(out[k])) out[k] = cap(out[k]);
+      // 첫 화면에서 그림(사진·이미지·그림 판·큰 SVG)이 차지한 면적 — 실제 제품은 내용에 딸린 그림이 화면의 큰 몫을 채운다 (잰 사실로 견준다)
+      let picShare = 0;
+      { let area = 0; const vh = innerHeight;
+        for (const e of (document.body ? document.body.querySelectorAll("*") : [])) {
+          const t = e.tagName.toUpperCase();
+          const pic = /^(IMG|VIDEO|CANVAS)$/.test(t) || (t === "SVG" && !e.ownerSVGElement)
+                      || (!(e instanceof SVGElement) && /url\(/.test(getComputedStyle(e).backgroundImage) && e.children.length === 0 && !(e.innerText || "").trim());
+          // 그림 = 그림을 담는 요소(img·video·canvas·svg)나 안에 아무것도 없는 요소의 바탕 이미지. 내용을 담은 요소 뒤에 깐 바탕 무늬는 내용의 그림이 아니다
+          if (!pic || !vis(e) || behind(e)) continue;
+          const r = e.getBoundingClientRect();
+          const w = Math.min(r.right, vw) - Math.max(r.left, 0), h = Math.min(r.bottom, vh) - Math.max(r.top, 0);
+          if (w >= 48 && h >= 48) area += w * h;
+        }
+        picShare = Math.min(1, area / (vw * vh)); }
+      // 첫 화면 바탕의 밝기와 온도 — 고르게 놓은 점마다 그 자리에 칠해진 바탕색을 재어 평균한다. 방향의 자리(밝다·어둡다, 따뜻하다·
+      // 차갑다)가 화면까지 지켜졌는지 견줄 사실 (실험: 어둡고 차가운 브랜드 보드가 화면에서 미색 바탕으로 바뀌었다)
+      let bgLight = null, bgWarm = null, bgChroma = null;
+      { let L = 0, W = 0, S = 0, n = 0;
+        for (let i = 0; i < 16; i++) for (let j = 0; j < 10; j++) {
+          const x = (i + 0.5) * vw / 16, y = (j + 0.5) * innerHeight / 10;
+          const hit = document.elementsFromPoint(x, y).find((e) => { const c = parse(getComputedStyle(e).backgroundColor); return c && c.a > 0.5; });
+          const c = (hit && bgOf(hit)) || white, Y = lum(c);
+          L += Y > 0.008856 ? 116 * Math.cbrt(Y) - 16 : 903.3 * Y; W += (c.r - c.b) / 255; S += (Math.max(c.r, c.g, c.b) - Math.min(c.r, c.g, c.b)) / 255; n++;
+        }
+        if (n) { bgLight = Math.round(L / n); bgWarm = Math.round(W / n * 100); bgChroma = Math.round(S / n * 100); } }
       if (pe) pe.remove();
-      return JSON.stringify({ issues: out, variety: { fonts: [...fonts], sizes: [...sizes].sort((a, b) => a - b), text_colors: colors.size },
+      return JSON.stringify({ issues: out, variety: { fonts: [...fonts], sizes: [...sizes].sort((a, b) => a - b), text_colors: colors.size,
+                                                       radii: [...radii].slice(0, 20), lines: [...lines].slice(0, 20), shadows: shadows.size, buttons: buttonLooks.size,
+                                                       mixed_slots: mixedSlots, boxed, image_area: Math.round(picShare * 100),
+                                                       bg_light: bgLight, bg_warm: bgWarm, bg_chroma: bgChroma },
                               ms: Math.round(performance.now() - t0) });
     })()"""
 
@@ -813,7 +893,17 @@ def main() -> int:
                 view.page().runJavaScript(AUDIT_JS, 0, audited)
                 return
             if p.get("out"):
-                view.grab().save(p["out"])
+                img = view.grab()
+                img.save(p["out"])
+                if p.get("parts") and full > h * 1.5:
+                    # 긴 페이지는 한 장으로 열면 줄여 보여 글자·간격을 읽을 수 없다 — 화면 높이씩 잘라 함께 남긴다 (실험: 디자이너가
+                    # 셸로 페이지를 잘라 찍는 임시 파일을 만들었다)
+                    stem = p["out"][:-4] if p["out"].lower().endswith(".png") else p["out"]
+                    cur["parts"] = []
+                    for k, y in enumerate(range(0, full, h)):
+                        part = f"{stem}-part{k + 1}.png"
+                        img.copy(0, y, w, min(h, full - y)).save(part)
+                        cur["parts"].append(part)
             cur["height"] = full
             if state["timer"]:
                 state["timer"].stop()

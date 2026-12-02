@@ -75,9 +75,15 @@ def _plugin_roots(o_home: Path, u_home: Path | None = None) -> list[Path]:
 def find(settings, run: dict | None = None, agent_id: str = "claude") -> list[dict]:
     """쓸 수 있는 디자인 스킬 — [{name, description, path}]. 지정한 스킬(BEOM_WORKBENCH_DESIGN_SKILL)이 있으면 그것 하나."""
     pinned = os.environ.get("BEOM_WORKBENCH_DESIGN_SKILL", "").strip()
-    if pinned:
-        dirs = _skill_dirs(Path(pinned))
-        return [_entry(d) for d in dirs[:1]] if dirs else []
+    if pinned:  # 여러 개면 경로 구분자(Windows ';', 그 밖 ':')로 — 방향을 잡는 스킬과 다듬는 스킬을 함께 쓸 때
+        out = []
+        for one in [x.strip() for x in pinned.split(os.pathsep) if x.strip()]:
+            dirs = _skill_dirs(Path(one))
+            if dirs:
+                e = _entry(dirs[0])
+                if e and e["name"] not in {x["name"] for x in out}:
+                    out.append(e)
+        return out
     from beom_workbench.core import agenthome
     o_home = agenthome.home(settings, agent_id, run)
     if o_home is None:

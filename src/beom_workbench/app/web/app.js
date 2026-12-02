@@ -1475,6 +1475,14 @@ function structureList(plan) {  // 코드를 짜기 전에 정한 구조 — 파
     h("span", { class: "fr" }, x.role, x.shared || x.existing ? h("span", { class: "dmark", text: x.existing ? (x.shared ? "기존 공통 부품" : "기존 부품") : "공통" }) : null),
     h("span", { class: "fe" }, h("code", { text: x.path })))));
 }
+function featuresList(plan) {  // 같은 분야 서비스에서 본 기능 — 넣는 것(요구사항)과 빼는 것(까닭)
+  const items = plan.features || [];
+  if (!items.length) return null;
+  const inc = items.filter((f) => f.decision === "include"), exc = items.filter((f) => f.decision !== "include");
+  return h("ul", { class: "follows" },
+    inc.length ? h("li", {}, h("span", { class: "fr", text: `넣는 기능 ${inc.length}` }), h("span", { class: "fe", text: inc.map((f) => f.name).join(" · ") })) : null,
+    ...exc.map((f) => h("li", {}, h("span", { class: "fr", text: "빼는 기능 — " + f.name }), h("span", { class: "fe", text: f.why || "" }))));
+}
 function screensList(plan) {  // 화면별 단추 — 화면 구성을 정할 때 함께 정한 것 (단추마다 누르는 합격 기준이 있다)
   const items = plan.screens || [];
   if (!items.length) return null;
@@ -1593,6 +1601,7 @@ function startDetails(plan) {
     (plan.decisions || []).some((d) => d.settled) ? sec("앞에서 정한 것", "이미 승인한 결정 — 그대로 따릅니다", decisionTable(plan, true, "settled")) : null,
     structureList(plan) ? sec("구조와 공통 부품", "파일마다 맡는 일 — 공통 부품은 먼저 만들어 여러 곳에서 씁니다", structureList(plan)) : null,
     screensList(plan) ? sec("화면과 단추", "화면마다 누르는 것 — 단추마다 눌러 보는 합격 기준이 있습니다", screensList(plan)) : null,
+    featuresList(plan) ? sec("기능 조사", "같은 분야 서비스에서 본 기능 — 빼는 기능이 필요하면 말해 주세요", featuresList(plan)) : null,
     followList(plan) ? sec("기존 규칙 따름", "규칙 문서와 다른 화면들에서 확인한 방식 그대로 만듭니다", followList(plan)) : null,
     layoutList(plan) ? sec("폴더 구조", "", layoutList(plan)) : null,
     h("div", { class: "cf left" }, h("span", { class: "hint", text: "개발자용 — 합격 기준(입력·기대값)과 단계별 파일·명령을 직접 고칩니다" }),
@@ -1632,6 +1641,7 @@ function planCard(plan, asking) {
     followList(plan) ? h("div", { class: "ssec" }, h("div", { class: "sh" }, h("b", { text: "기존 규칙 따름" })), followList(plan)) : null,
     structureList(plan) ? h("div", { class: "ssec" }, h("div", { class: "sh" }, h("b", { text: "구조와 공통 부품" })), structureList(plan)) : null,
     screensList(plan) ? h("div", { class: "ssec" }, h("div", { class: "sh" }, h("b", { text: "화면과 단추" })), screensList(plan)) : null,
+    featuresList(plan) ? h("div", { class: "ssec" }, h("div", { class: "sh" }, h("b", { text: "기능 조사" })), featuresList(plan)) : null,
     layoutList(plan) ? h("div", { class: "ssec" }, h("div", { class: "sh" }, h("b", { text: "폴더 구조" })), layoutList(plan)) : null,
     sharedList(plan) ? h("div", { class: "ssec" }, h("div", { class: "sh" }, h("b", { text: "공통 부품 변경" })), sharedList(plan)) : null,
     h("div", { class: "sub", text: `진행 순서 · ${plan.steps.length}단계` }),
@@ -1667,7 +1677,8 @@ function decisionTable(plan, bare, only) {
             onclick: () => {
               if (o === d.choice) delete S.picks.v[d.topic]; else S.picks.v[d.topic] = o;
               for (const x of row.querySelectorAll(".opt")) x.classList.toggle("on", x === b);
-            } }, pic, h("span", { class: "lt", text: o }), i === 0 && open ? h("span", { class: "rec", text: d.settled ? "앞에서 정함" : d.changed_by_user ? "바꿈" : "추천" }) : null);
+            } }, pic, h("span", { class: "lt", text: o }), i === 0 && open ? h("span", { class: "rec", text: d.settled ? "앞에서 정함" : d.changed_by_user ? "바꿈" : "추천" }) : null,
+            d.review && d.review[o] ? h("span", { class: "f", title: d.review[o].verdict || "", text: `디자인 리뷰 ${d.review[o].overall}점` }) : null);
           return b;
         })), refShots(d), d.why ? h("div", { class: "why", text: (d.compare || []).length && !fixed ? `추천하는 까닭 — ${d.why}` : d.why }) : null,
         fixed ? null : compareTable(d)));
