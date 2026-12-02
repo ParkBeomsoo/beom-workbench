@@ -135,9 +135,31 @@ def _base_ref(top: Path) -> str | None:
     """feature 의 기준 — main(또는 master). 로컬에 없으면 원격(origin/main)."""
     local = next((b for b in BASES if _exists(top, b)), None)
     if local:
+        # 로컬 main 이 원격보다 뒤처져 있기만 하면(로컬에만 있는 커밋 없음) 원격 쪽이 최신 main 이다 — 오래된 main 에서 feature 를 만들면
+        # 남이 이미 main 에 넣은 변경이 빠진 채 시작해 합칠 때 충돌·되돌림이 생긴다
+        remote = f"origin/{local}"
+        if _git(top, "show-ref", "--verify", "--quiet", f"refs/remotes/{remote}").returncode == 0 and \
+                _head_of(top, local) != _head_of(top, remote) and _ancestor(top, local, remote):
+            return remote
         return local
     return next((f"origin/{b}" for b in BASES
                  if _git(top, "show-ref", "--verify", "--quiet", f"refs/remotes/origin/{b}").returncode == 0), None)
+
+
+def _head_of(top: Path, ref: str) -> str | None:
+    out = _git(top, "rev-parse", "-q", "--verify", f"{ref}^{{commit}}")
+    return (out.stdout.strip() or None) if out.returncode == 0 else None
+
+
+def refresh_base(top: Path) -> None:
+    """feature 를 만들기 전에 원격 main 을 받아 온다 (받기만 — 로컬 브랜치·작업 폴더는 그대로). 오프라인·인증 실패면 그냥 넘어간다."""
+    for b in BASES:
+        if _git(top, "show-ref", "--verify", "--quiet", f"refs/remotes/origin/{b}").returncode == 0:
+            try:
+                _git(top, "fetch", "--quiet", "--no-tags", "origin", f"+refs/heads/{b}:refs/remotes/origin/{b}", timeout=45)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            return
 
 
 def _develop_ref(top: Path) -> str | None:
@@ -180,7 +202,9 @@ def info(path: str | Path) -> dict | None:
                 "on_develop": (cur or "").lower() in DEVELOP,
                 "mixed": len(develop_commits(top)) if cur and (cur or "").lower() not in DEVELOP + BASES else 0}
     kids = child_repos(path)
-    return {"workspace": str(path), "repos": len(kids), "names": [k.name for k in kids[:6]]} if kids else None
+    # all: 격리 작업에서 고칠 저장소를 고르는 목록 — 저장소마다 지금 브랜치·커밋 안 된 변경 수 (사용자가 쓰는 중인지 보이게)
+    return {"workspace": str(path), "repos": len(kids), "names": [k.name for k in kids[:6]],
+            "all": [{"name": k.name, "branch": current(k), "dirty": len(changed(k))} for k in kids[:60]]} if kids else None
 
 
 def branch_name(name: str | None, run_id: str = "") -> str:
@@ -246,6 +270,8 @@ def _branch_repo(top: Path, branch: str, rel: str, *, from_base: bool) -> dict:
         name, n = f"{branch}-{n}", n + 1
     cur = current(top)
     mixed = _mixed(top)
+    if from_base or mixed:
+        refresh_base(top)
     base = _base_ref(top) if (from_base or mixed) else None
     if mixed and not base:
         raise ToolError("invalid_request", f"{top.name}: {cur or 'HEAD'} 에 develop 이 섞여 있는데 main 이 없어 깨끗한 작업 브랜치를 만들 곳이 없습니다",
@@ -308,6 +334,101 @@ def start(target_root: str | Path, name: str | None, run_id: str) -> dict | None
     return {"branch": entry["branch"], "workspace": None, "repos": [entry]}
 
 
+def _checked_out(top: Path) -> set[str]:
+    """이 저장소의 어느 작업 폴더(원래 폴더·다른 worktree)에서든 지금 체크아웃된 브랜치들."""
+    out = _git(top, "worktree", "list", "--porcelain").stdout
+    return {ln.split("refs/heads/", 1)[1].strip() for ln in out.splitlines() if ln.startswith("branch refs/heads/")}
+
+
+def isolate(src: Path, repos: list[str], dest: Path, name: str | None, run_id: str) -> dict:
+    """격리 작업 — src(저장소 하나 또는 여러 저장소를 모은 폴더)의 repos 를 dest 아래 별도 작업 폴더(git worktree)로 연다.
+    worktree 는 같은 저장소에 여는 두 번째 작업 폴더다 — 저장소 기록·브랜치는 원래 폴더와 함께 쓰고(여기서 한 커밋이 원래 폴더의 브랜치에도
+    바로 보인다), 파일과 지금 브랜치만 따로다. 그래서 사용자 체크아웃(지금 브랜치·커밋 안 된 변경)·다른 세션의 작업을 건드리지 않는다.
+    작업 브랜치(feature/<작업명>): 이미 있고 어디에도 체크아웃돼 있지 않으면 그 브랜치를 이어서 쓴다(같은 기능의 추가 수정은 기존 feature
+    브랜치에서) — develop 이 섞인 브랜치는 잇지 않는다. 없으면 원격 main 을 받아 와 최신 main 에서 만든다.
+    하나라도 못 열면 이번에 연 작업 폴더와 이번에 만든 브랜치만 되돌리고 ToolError."""
+    src = Path(src)
+    branch = branch_name(name, run_id)
+    top_one = repo_top(src)
+    names = [r.strip().strip("/\\") for r in repos if r and r.strip()]
+    if not names:
+        raise ToolError("invalid_request", "격리해 고칠 저장소를 하나 이상 고르세요")
+    pairs = []
+    for n in names:
+        top = top_one if top_one and n in (".", top_one.name) else repo_top(src / n)
+        if not top or (not top_one and Path(top).resolve() != (src / n).resolve()):
+            raise ToolError("not_found", f"{n}: {src} 아래의 git 저장소가 아닙니다", recovery="작업 공간 안의 저장소 폴더 이름을 고르세요")
+        pairs.append((n, Path(top)))
+    dest.mkdir(parents=True, exist_ok=True)
+    made: list[dict] = []
+    try:
+        for n, top in pairs:
+            refresh_base(top)
+            base = _base_ref(top)
+            if not base:
+                raise ToolError("invalid_request", f"{top.name}: main(또는 master) 브랜치가 없어 작업 브랜치를 만들 곳이 없습니다")
+            where = dest / top.name
+            busy = _checked_out(top)
+            reuse = _exists(top, branch) and branch not in busy and not develop_commits(top, branch)
+            if reuse:  # 같은 기능의 기존 feature 브랜치 — 이어서 (main 기준 여부는 브랜치가 만들어질 때 정해졌다)
+                b, new = branch, False
+                out = _git(top, "worktree", "add", str(where), b, timeout=600)
+            else:  # 없거나, 다른 곳에서 쓰는 중이거나, develop 이 섞였다 — 최신 main 에서 새로 (이름이 겹치면 -2, -3 …)
+                b, k, new = branch, 2, True
+                while _exists(top, b):
+                    b, k = f"{branch}-{k}", k + 1
+                out = _git(top, "worktree", "add", "--no-track", "-b", b, str(where), base, timeout=600)
+            if out.returncode != 0:
+                raise ToolError("engine_error", f"{top.name}: 작업 폴더를 열지 못했습니다: {out.stderr.strip()[-300:]}")
+            _ignore_tmp(where)
+            made.append({"repo": str(where), "name": top.name, "path": ".", "branch": b, "base": base if new else f"기존 {b} 이어서",
+                         "base_commit": _head(where), "from_main": True, "carried": 0, "source_repo": str(top), "created": new})
+    except Exception:
+        for m in made:  # 이번에 연 작업 폴더를 거두고, 이번에 만든 브랜치만 지운다 (이어서 쓰려던 기존 브랜치는 그대로)
+            _git(Path(m["source_repo"]), "worktree", "remove", "--force", m["repo"], timeout=120)
+            if m.get("created"):
+                _git(Path(m["source_repo"]), "branch", "-D", m["branch"])
+        raise
+    return {"branch": branch, "workspace": str(dest), "repos": made, "baseline": {}, "isolated": True, "source": str(src)}
+
+
+def isolate_more(wb: dict, repos: list[str]) -> list[dict]:
+    """진행 중인 격리 작업에 저장소를 더한다 (계획을 세우다 다른 저장소도 고쳐야 한다고 정해진 경우) — 같은 작업 브랜치 이름·같은 규칙
+    (isolate)으로 같은 작업 폴더 아래에 연다. 이미 있는 저장소는 건너뛴다. 새로 연 것들을 돌려준다 (wb 는 바꾸지 않는다)."""
+    if not wb or not wb.get("isolated"):
+        raise ToolError("invalid_request", "격리 작업(별도 작업 폴더)으로 만든 실행만 저장소를 더할 수 있습니다")
+    have = {r["name"] for r in wb.get("repos") or []}
+    todo = [r for r in repos if r and r.strip() and r.strip() not in have]
+    if not todo:
+        return []
+    # 같은 이름 규칙 — branch 는 이미 feature/<작업명> 이라 그대로 쓰도록 이름 부분만 넘긴다
+    extra = isolate(Path(wb["source"]), todo, Path(wb["workspace"]), wb["branch"].split("/", 1)[-1], "")
+    return extra["repos"]
+
+
+def release_isolated(wb: dict | None) -> list[str]:
+    """격리 작업의 작업 폴더(worktree) 정리 — 작업 브랜치는 지우지 않는다: 커밋은 브랜치에 남아 원래 폴더에서 checkout·병합하거나,
+    같은 이름의 새 작업·되살린 실행이 그 브랜치를 이어서 연다(추가 수정은 기존 feature 브랜치에서). 커밋 안 된 변경이 있는 작업 폴더는
+    지우면 잃으므로 그대로 두고 알림 글을 돌려준다."""
+    if not wb or not wb.get("isolated"):
+        return []
+    notes, kept = [], False
+    for r in wb.get("repos") or []:
+        top, src = Path(r["repo"]), Path(r.get("source_repo") or "")
+        if not top.exists() or not src.exists():
+            continue
+        if changed(top):
+            kept = True
+            notes.append(f"{r['name']}: 커밋 안 된 변경이 있어 작업 폴더를 그대로 둡니다 ({top}, 브랜치 {r['branch']})")
+            continue
+        _git(src, "worktree", "remove", str(top), timeout=300)
+    dest = Path(wb.get("workspace") or "")
+    if not kept and dest.is_dir() and all(p.name == ".beom" for p in dest.iterdir()):
+        import shutil
+        shutil.rmtree(dest, ignore_errors=True)
+    return notes
+
+
 def adopt(wb: dict) -> list[dict]:
     """작업 공간에서 이번 라운드에 바뀐 저장소에 작업 브랜치를 만든다 (변경은 함께 옮겨 감). 새로 만든 것들을 돌려준다.
     에이전트가 본 코드 그대로 이어지게 지금 커밋에서 만든다 — 지금 브랜치가 main 이 아니면 알림에 적는다."""
@@ -330,7 +451,11 @@ def adopt(wb: dict) -> list[dict]:
                 made.append({"repo": str(top), "name": top.name, "skipped": True, "reason": e.message})
                 continue
         else:
-            entry = _branch_repo(top, wb["branch"], ".", from_base=False)
+            # 다른 feature 브랜치에 있던 저장소 — 지금 커밋에서 만들면 그 feature 의 커밋까지 이번 작업 브랜치에 딸려 가 main 에 함께
+            # 들어간다 (feature 는 언제나 main 에서). main 기반으로 옮겨 보고, 충돌하면 _branch_repo 가 지금 커밋에서 만들며 알림의 '기준'에 남는다
+            cur, b = current(top), _base_ref(top)
+            ahead = _git(top, "rev-list", "--count", f"{b}..HEAD").stdout.strip() if cur and b and cur not in BASES else "0"
+            entry = _branch_repo(top, wb["branch"], ".", from_base=ahead not in ("", "0"))
         if before:  # 원래 있던 변경은 첫 커밋 '작업 전 변경'으로 따로 (같은 파일을 에이전트도 고쳤으면 함께 담긴다)
             try:
                 _git(top, "add", "--", *before, timeout=120)
@@ -350,6 +475,17 @@ def ensure(wb: dict) -> list[str]:
     notes = []
     for r in wb.get("repos") or []:
         top = Path(r["repo"])
+        if not top.exists() and wb.get("isolated") and r.get("source_repo") and Path(r["source_repo"]).exists() \
+                and _exists(Path(r["source_repo"]), r["branch"]):
+            # 격리 작업의 작업 폴더가 없다(휴지통에서 되살린 실행·정리된 폴더) — 남아 있는 작업 브랜치로 다시 연다
+            _git(Path(r["source_repo"]), "worktree", "prune")
+            out = _git(Path(r["source_repo"]), "worktree", "add", str(top), r["branch"], timeout=600)
+            if out.returncode != 0:
+                raise ToolError("engine_error", f"{r['name']}: 작업 브랜치 {r['branch']} 로 작업 폴더를 다시 열지 못했습니다: "
+                                                f"{out.stderr.strip()[-200:]}")
+            _ignore_tmp(top)
+            notes.append(f"{r['name']}: 작업 폴더가 없어 작업 브랜치 {r['branch']} 로 다시 열었습니다 ({top})")
+            continue
         if not top.exists():
             continue
         cur = current(top)
@@ -524,15 +660,46 @@ _MOVES = {"switch", "merge", "rebase", "pull", "cherry-pick", "worktree", "updat
 _BRANCH_FLAGS = re.compile(r"(?:^|\s)(?:-[a-zA-Z]*[dDmMcCf][a-zA-Z]*|--(?:delete|move|copy|force|set-upstream-to|unset-upstream)\b)")
 
 
+def git_commands(cmd: str) -> list[tuple[str, str, bool]]:
+    """셸 명령 줄에 든 git 명령마다 (하위 명령, 그 뒤 인자, alias 를 정의했나). 명령 구분(; | && 줄바꿈)뿐 아니라 하위 명령의 경계
+    — $( … )·` … `·( … ) — 에서도 나눈다: 나누지 않으면 `$(git branch --show-current) $(git -C 폴더 status)` 의 뒤 명령 옵션(-C)이
+    앞 git branch 의 인자로 읽혀 '브랜치 복사'로, `git log --grep push` 같은 줄은 push 로 분류됐다. 판정은 모두 이것을 쓴다."""
+    out = []
+    # & 하나(백그라운드 실행·PowerShell 호출 연산자)와 { } 묶음도 명령 경계다 — 'git status & git push' 의 push 를 놓치지 않게
+    for seg in re.split(r"[;\n\r|()`&{}]+|\$\(", cmd or ""):
+        seg = seg.strip()
+        m = _GIT.search(seg)
+        if m:
+            out.append((m.group(2).lower(), m.group(3), bool(re.search(r"alias\.", m.group(1) or ""))))
+        elif _GIT_WORD.search(seg):
+            # git 을 부르는 것 같은데 하위 명령을 읽지 못한 조각("C:\…\git.exe" push, 'git' push) — 모른다는 표시(None)로 남겨
+            # 판정하는 쪽이 위험한 쪽으로 본다 (읽지 못했다고 통과시키지 않는다)
+            out.append((None, seg, False))
+    return out
+
+
+_GIT_WORD = re.compile(r"\bgit(?:\.exe)?\b", re.I)
+
+
+def _unparsed_has(rest: str, words: tuple[str, ...]) -> bool:
+    return any(re.search(rf"\b{re.escape(w)}\b", rest, re.I) for w in words)
+
+
+def pushes(cmd: str) -> bool:
+    """git push 를 하는 명령인가 (하위 명령으로 — 인자나 다른 명령 속 'push' 낱말이 아니라). 읽지 못한 git 조각에 push 가 보이면 push 로 본다."""
+    return any(sub == "push" or alias or (sub is None and _unparsed_has(rest, ("push",)))
+               for sub, rest, alias in git_commands(cmd))
+
+
 def moves_branch(cmd: str) -> bool:
     """작업 브랜치를 벗어나거나 다른 브랜치·이력을 건드리는 git 명령인가. 파일 되돌리기(checkout -- 파일, restore)는 아니다."""
-    for seg in re.split(r"[;\n\r|]+|&&", cmd):
-        m = _GIT.search(seg.strip())
-        if not m:
-            continue
-        if re.search(r"alias\.", m.group(1) or ""):
+    for sub, rest, alias in git_commands(cmd):
+        if alias:
             return True  # git -c alias.s=switch s — 무엇이 될지 알 수 없다
-        sub, rest = m.group(2).lower(), m.group(3)
+        if sub is None:  # 하위 명령을 읽지 못한 git 조각 — 브랜치를 옮기는 낱말이 보이면 옮기는 것으로 본다
+            if _unparsed_has(rest, (*_MOVES, "checkout", "branch", "reset")):
+                return True
+            continue
         args = rest.split()
         if sub in _MOVES:
             return True

@@ -164,10 +164,16 @@ def trash_run(settings: Settings, run_id: str) -> dict:
         raise ToolError("not_found", f"실행 없음: {run_id}")
     if runner.lock_owner(settings, run_id) is not None:
         raise ToolError("invalid_request", "진행 중인 실행은 지울 수 없습니다. 먼저 멈춰 주세요")
+    # 격리 작업의 별도 작업 폴더(worktree)만 정리한다 — 작업 브랜치는 원래 저장소에 남는다. 커밋 안 된 변경이 있는 폴더는 그대로 두고 알린다
+    from beom_workbench.core import workbranch
+    try:
+        kept = workbranch.release_isolated(inbox.load_run(settings, run_id).get("work_branch"))
+    except Exception as e:  # noqa: BLE001 — 정리 실패가 휴지통 이동을 막지 않는다
+        kept = [f"별도 작업 폴더를 정리하지 못했습니다: {e}"]
     dst = trash_dir(settings) / f"{run_id}-{time.strftime('%Y%m%d%H%M%S')}"
     shutil.move(str(d), dst)
     (dst / ".trashed").write_text(_now(), encoding="utf-8")
-    return {"trashed": run_id, "to": str(dst)}
+    return {"trashed": run_id, "to": str(dst), **({"kept": kept} if kept else {})}
 
 
 def restore_run(settings: Settings, name: str) -> dict:

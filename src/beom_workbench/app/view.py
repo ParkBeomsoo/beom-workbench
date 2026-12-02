@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -60,7 +61,7 @@ def sig(value) -> str:
 
 def plan_core(plan: dict) -> dict:
     return {"steps": [{k: s.get(k) for k in ("title", "files", "commands", "requirements")} for s in plan.get("steps") or []],
-            "summary": plan.get("summary"), "design": plan.get("design"), "structure": plan.get("structure"), "decisions": plan.get("decisions"), "look": plan.get("look"), "previews": plan.get("previews"), "at": plan.get("at"),
+            "summary": plan.get("summary"), "design": plan.get("design"), "structure": plan.get("structure"), **({"screens": plan["screens"]} if plan.get("screens") else {}), "decisions": plan.get("decisions"), "look": plan.get("look"), "previews": plan.get("previews"), "at": plan.get("at"),
             **({"research": plan["research"]} if plan.get("research") else {})}
 
 
@@ -794,17 +795,49 @@ def detail(settings, run_id: str) -> dict:
     return dict(_memo(("detail", run_id), _run_stamp(settings, run), lambda: _detail(settings, run_id), max_age=10))
 
 
+_GATE: dict = {}  # 실행 id → 마지막으로 잰 관문 상태 {st, at, key, busy}
+
+
+def _gate_status(settings, run: dict, alive: bool) -> dict | None:
+    """관문 상태(검증이 낡았나·완료 조건 등) — 화면용. 이 계산은 '검증 뒤에 코드가 바뀌었나'를 보려고 작업 폴더의 모든 파일을 걷고 읽어
+    큰 저장소(저장소 여럿을 담은 작업 폴더 — 파일 1만 6천 개)에서 캐시가 비어 있으면 9~11초, 데워져도 3~4초가 걸린다. 화면은 1.5초마다
+    묻고 실행 중에는 기록이 계속 바뀌어 캐시도 계속 무효가 되니, 대화 창을 누르는 순간 창이 멈췄다. 대화를 보는 데는 필요 없는 계산이므로
+    화면 갱신 길에서 직접 하지 않는다: 마지막으로 잰 값을 바로 돌려주고, 낡았으면 뒤에서 다시 잰다 (라운드·상태가 바뀌었거나 실행 중
+    20초·쉬는 중 90초). 실행기 자신의 판정(runner.status 를 fp_max_age=0 으로 부르는 곳)은 언제나 새로 계산하니 정확성은 그대로다."""
+    g = _GATE.setdefault(run["id"], {"st": None, "at": 0.0, "key": None, "busy": False})
+    key = (run.get("round"), run.get("status"), alive)
+    now = time.monotonic()
+    if not g["busy"] and (not g["at"] or g["key"] != key or now - g["at"] > (20.0 if alive else 90.0)):
+        g["busy"] = True
+
+        def work():
+            try:
+                g["st"] = runner.status(settings, inbox.load_run(settings, run["id"]), fp_max_age=15)
+            except ToolError:
+                g["st"] = None
+            except Exception:  # noqa: BLE001 — 뒤에서 재다 실패해도 화면은 지난 값으로
+                pass
+            finally:
+                g["at"], g["key"], g["busy"] = time.monotonic(), key, False
+                _MEMO.pop(("detail", run["id"]), None)  # 재는 동안 관문 없이 만든 화면 데이터가 남지 않게 — 다음 갱신이 바로 채운다
+        t = threading.Thread(target=work, daemon=True, name=f"gate-{run['id'][-6:]}")
+        t.start()
+        if not g["at"]:
+            t.join(timeout=2.0)  # 맨 처음 한 번만 잠깐 기다린다 — 작은 저장소는 바로 값이 나오고, 큰 곳은 뒤에서 이어 재고 다음 갱신에 채워진다
+    return g["st"]
+
+
 def _detail(settings, run_id: str) -> dict:
     # 실행기가 살아 있는지는 기록을 읽기 바로 전에 본다 — 아래 상태 계산이 몇 초 걸려 그사이 실행이 끝나면 '진행 중' 기록과 '실행기
     # 없음'이 섞여 끝나기 직전 한 번 '중단됨'이 떴다 (흐름 시험 174). 실행기는 '끝남'을 쓴 뒤 잠금을 푸니 이 순서면 섞이지 않는다
     alive = runner.lock_owner(settings, run_id) is not None
     run = inbox.load_run(settings, run_id)
-    try:
-        st = runner.status(settings, run, fp_max_age=15)  # 화면 표시 — 큰 폴더를 매번 다 걷지 않게
-    except ToolError:
-        st = None
-    conn = project.load(settings, run["project_id"])[0] if st else None
-    reviews = port.pending_reviews(conn, run["port_id"]) if conn is not None else []
+    st = _gate_status(settings, run, alive)
+    # 사람 확인 카드는 관문 상태와 따로 읽는다 — 관문 상태가 아직 안 나왔다고 승인 카드까지 안 보이면 안 된다
+    conn = project.load(settings, run["project_id"])[0] if run.get("project_id") and (run.get("port_id") or st) else None
+    if conn is not None and not run.get("port_id"):
+        run = inbox.load_run(settings, run_id)  # 상태 계산이 연결한 기록(port_id)을 읽는다
+    reviews = port.pending_reviews(conn, run["port_id"]) if conn is not None and run.get("port_id") else []
     asks = inbox.pending(settings, run_id)
     label, tone = _status(run, len(asks), len(reviews), alive)
     mode = run["mode"]
@@ -837,6 +870,7 @@ def _detail(settings, run_id: str) -> dict:
         # 완료할 때 채워지지 않았던 조건이 있으면 '수락으로 완료'라고만 적는다.
         out.update(gates=[{"name": k, "label": _gate_label(k, mode, bool(at_finish)), "ok": True if accepted else v,
                            **({"by_accept": True} if accepted and not v else {}),
+                           **({"why": (st.get("gate_why") or {}).get(k)} if not v and not at_finish and (st.get("gate_why") or {}).get(k) else {}),
                            **({"now_ok": st["gates"].get(k)} if at_finish and not accepted and st["gates"].get(k) != v else {})}
                           for k, v in sorted(shown.items(), key=lambda kv: order.get(kv[0], 99))], next_step=st["next_step"],
                    gates_at=(fin or {}).get("created_at") if at_finish else None, accepted_done=accepted,

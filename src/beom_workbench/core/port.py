@@ -598,8 +598,10 @@ GATE_REQ_CASES = "요구사항마다 합격 케이스가 있음 (expect + req)"
 GATE_PROJECT = "새로 만든 테스트·원래 있던 테스트·타입 검사 통과 (툴킷이 검증 때 함께 돌림)"
 
 
-def _diff_state(last: dict | None, capture: dict | None, fp_now: str) -> dict:
-    """마지막 차등 검증이 지금도 유효한지 — 통과했는지, capture 뒤에 돌렸는지, 케이스를 빼지 않았는지, 코드가 그대로인지."""
+def _diff_state(last: dict | None, capture: dict | None, fp_now: str, root: Path | None = None) -> dict:
+    """마지막 차등 검증이 지금도 유효한지 — 통과했는지, capture 뒤에 돌렸는지, 케이스를 빼지 않았는지, 케이스가 거친 코드가 그대로인지.
+    대상 코드 지문이 바뀌었어도 바뀐 파일을 어느 케이스도 거치지 않았으면 그대로 유효하다 — 예전에는 아이콘 스크립트처럼 케이스와
+    상관없는 파일 하나만 바뀌어도 '완료 조건'이 풀렸다가 다시 검증해야 채워졌다 (사용자: 체크가 됐다 풀렸다 한다)."""
     if not last:
         return {"ok": False, "why": "차등 검증 기록 없음"}
     d = last["detail"]
@@ -615,7 +617,15 @@ def _diff_state(last: dict | None, capture: dict | None, fp_now: str) -> dict:
     if d.get("target_fp") is None:
         return {"ok": False, "why": "검증 때 대상 코드 지문이 없음 (v9 이전 검증) — 다시 verify"}
     if d["target_fp"] != fp_now:
-        return {"ok": False, "why": "검증 뒤 대상 코드가 바뀜 — 다시 verify"}
+        units = d.get("units") or {}
+        if root is not None and units and all(unit_valid(u, root, fp_now) for u in units.values()):
+            return {"ok": True, "note": "검증 뒤 바뀐 파일을 거친 케이스가 없다"}
+        stale = [uid for uid, u in units.items() if root is not None and not unit_valid(u, root, fp_now)]
+        why = "검증 뒤 대상 코드가 바뀜 — 다시 verify"
+        if stale:
+            n = sum(len(units[u].get("cases") or []) for u in stale)
+            why = f"검증 뒤 케이스 {n}개가 거친 코드가 바뀜 — 다시 verify (그 케이스와 새 케이스만 다시 돈다)"
+        return {"ok": False, "why": why}
     return {"ok": True}
 
 
@@ -818,7 +828,7 @@ def status_(conn, port_id: str, brief: bool = False, fp_max_age: float = 0) -> d
     elif capture_ is None:
         src_adq = _last_check(conn, port_id, "adequacy")  # v9 이전 기록
     tgt_adq = _last_check(conn, port_id, "adequacy:target")
-    diff = _diff_state(last, capture_, fp_now)
+    diff = _diff_state(last, capture_, fp_now, root)
     project_state = _project_state(_last_check(conn, port_id, "project"), fp_now)
     adequacy = _adequacy_state(src_adq, tgt_adq, fp_now)
     human = guard.reviews(conn, port_id, last, capture_)
@@ -859,8 +869,19 @@ def status_(conn, port_id: str, brief: bool = False, fp_max_age: float = 0) -> d
     finished = None
     if fin:
         finished = {"id": fin["id"], "at": fin["created_at"], "valid": complete and fin["detail"].get("target_fp") == fp_now}
+    # 채워지지 않은 조건마다 까닭 — 앱이 체크만 보여 주니 '됐다가 풀렸다'로만 보였다 (무엇이 바뀌어 풀렸는지 모름)
+    pending = sum(1 for h in human if not h["approved"])
+    gate_why = {k: w for k, w in {
+        GATE_MAPPED: f"구현 위치를 적지 않은 항목 {counts.get('pending', 0)}개" if counts.get("pending") else None,
+        GATE_TARGETS: f"적어 둔 구현 위치가 바뀌거나 없어진 항목 {len(broken)}개" if broken else None,
+        GATE_DIFF: diff.get("why"),
+        GATE_ADEQUACY: adequacy.get("why"),
+        GATE_HUMAN: f"사용자 확인을 기다리는 항목 {pending}개" if pending else None,
+        GATE_INTEGRITY: "; ".join(str(x) for x in (integ.get("problems") or [])[:2]) or None,
+        GATE_PROJECT: project_state.get("why"),
+    }.items() if w and not gates.get(k, True)}
     out = {"port_id": port_id, "name": port["name"], "target_language": port["target_language"], "counts": dict(counts),
-           "gates": gates, "complete": complete, "finished": finished,
+           "gates": gates, "gate_why": gate_why, "complete": complete, "finished": finished,
            "next_step": (_next_step_request(gates_for_text, req_state=req_state, capture=capture_, diff=diff, human=human,
                                             adequacy=adequacy, finished=finished) if request_mode else
                          _next_step(gates_for_text, counts=counts, capture=capture_, diff=diff, human=human,
@@ -943,24 +964,22 @@ def _last_check(conn, port_id: str, kind: str) -> dict | None:
     return ledger.row_to_dict(row) if row else None
 
 
-def untouched_controls(conn, port_id: str) -> list[str]:
-    """마지막 검증의 화면 케이스들에 보였지만 어느 케이스도 누르지 않은 단추의 글 — 화면 케이스가 하나도 없으면 빈 목록.
-    단추마다 동작하는지는 그 단추를 누르는 케이스가 있어야 안다 (실험: 저장 뒤 알림의 '열기'를 누른 케이스가 없어 고장이 검증을 지났다)."""
+def untouched_controls(conn, port_id: str) -> list[dict]:
+    """마지막 검증의 화면 케이스들에 보였지만 어느 케이스도 누르지 않은 단추 — [{name, shape, example, data}], 화면 케이스가 없으면 빈 목록.
+    단추마다 동작하는지는 그 단추를 누르는 케이스가 있어야 안다 (실험: 저장 뒤 알림의 '열기'를 누른 케이스가 없어 고장이 검증을 지났다).
+    같은 단추인지는 core/controls 가 가른다 — 목록 항목처럼 데이터를 보여 주는 단추는 글이 아니라 모양 하나로 센다."""
+    from beom_workbench.core import controls
     last = _last_check(conn, port_id, "differential:%")
-    seen: dict[str, str] = {}
-    used: set[str] = set()
-    for r in ((last or {}).get("detail") or {}).get("rows") or []:
-        c = r.get("controls") if isinstance(r, dict) else None
-        if isinstance(c, dict):
-            seen.update(c.get("seen") or {})
-            used.update(c.get("used") or [])
-    names = []
-    for k, text in seen.items():
-        where = k.split("|", 1)[0]
-        label = f"{text} ({where})" if "#" in where and not text.startswith("#") else text  # 같은 글의 다른 단추를 가르게
-        if k not in used and label not in names:
-            names.append(label)
-    return names
+    detail = (last or {}).get("detail") or {}
+    rows = detail.get("rows") or []
+    if not any(isinstance(r, dict) and r.get("controls") for r in rows):
+        return []
+    root = Path(_port(conn, port_id)["target_root"])
+    try:
+        corpus = controls.program_text(root) if root.is_dir() else None
+    except OSError:
+        corpus = None
+    return controls.untouched(rows, corpus, detail.get("inputs") or [])
 
 
 def list_(conn) -> dict:
@@ -1265,7 +1284,7 @@ def _beom_casecov():
         except Exception:
             tag = "nocov"
     stop = os.environ.get("BEOM_CASECOV_STOP")
-    if cov is not None and stop:
+    if stop and (cov is not None or _beom_seen.get("on")):
         # 검증이 서버를 끌 때 — 이 파일이 생기면 기록을 쓰고 끝난다 (콘솔 신호는 앱 안처럼 콘솔이 없으면 닿지 않는다)
         import threading
         import time
@@ -1275,8 +1294,10 @@ def _beom_casecov():
                 time.sleep(0.2)
                 if os.path.exists(stop):
                     try:
-                        cov.stop()
-                        cov.save()
+                        if cov is not None:
+                            cov.stop()
+                            cov.save()
+                        _beom_deps_save()
                     finally:
                         os._exit(130)
         threading.Thread(target=_watch, daemon=True).start()
@@ -1285,6 +1306,89 @@ def _beom_casecov():
             open(os.path.join(mark, "%s-%d" % (tag, os.getpid())), "w").close()
         except OSError:
             pass
+
+
+_beom_seen = {"reads": set(), "writes": set(), "net": False, "spawn": False, "off": False, "on": False, "saved": False}
+
+
+def _beom_deps():
+    # 이 프로세스가 읽고 쓴 파일·네트워크 연결·다른 프로그램 실행 — 툴킷이 케이스마다 '무엇에 기대는지'(바뀌면 다시 돌릴 파일)와
+    # '다른 케이스와 상태를 나누는지'(파일을 쓰거나 서버에 붙으면 앞 케이스의 결과에 따라 달라질 수 있다)를 안다. 파이썬 3.8+ 감사 훅
+    mark = os.environ.get("BEOM_CASECOV_DIR")
+    if not mark or not hasattr(sys, "addaudithook"):
+        return
+    skip = []
+    extra = [x for x in os.environ.get("BEOM_CASECOV_IGNORE", "").split(os.pathsep) if x]  # 툴킷의 하네스 — 프로그램이 아니다
+    for d in (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix, mark, *extra):
+        if d:
+            n = os.path.normcase(os.path.abspath(d))
+            if n not in skip:
+                skip.append(n)
+    seen = _beom_seen
+    wmask = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_TRUNC", 0)
+
+    def note(path, write):
+        if isinstance(path, int) or path is None:
+            return
+        try:
+            p = os.path.normcase(os.path.abspath(os.fsdecode(os.fspath(path))))
+        except Exception:
+            return
+        if "__pycache__" in p:
+            return
+        for d in skip:
+            if p == d or p.startswith(d + os.sep):
+                return
+        (seen["writes"] if write else seen["reads"]).add(p)
+
+    def hook(event, args):
+        if seen["off"]:
+            return
+        try:
+            if event == "open":
+                a = list(args) + [None, None, None]
+                mode, flags = a[1], a[2]
+                write = bool(mode and any(ch in str(mode) for ch in "wax+")) or bool(isinstance(flags, int) and flags & wmask)
+                note(a[0], write)
+            elif event in ("os.remove", "os.rmdir", "os.mkdir", "shutil.rmtree", "os.truncate", "os.chmod", "os.utime"):
+                note(args[0], True)
+            elif event in ("os.rename", "shutil.move", "shutil.copyfile", "shutil.copytree"):
+                note(args[0], True)
+                note(args[1], True)
+            elif event == "sqlite3.connect":
+                db = args[0] if args else None
+                if db not in (None, "", ":memory:", b":memory:") and "mode=memory" not in str(db):
+                    note(db, True)
+            elif event == "socket.connect":
+                seen["net"] = True
+            elif event in ("winreg.SetValue", "winreg.CreateKey", "winreg.DeleteKey", "winreg.DeleteValue", "winreg.SaveKey",
+                           "winreg.LoadKey", "winreg.SetValueEx", "winreg.CreateKeyEx", "winreg.DeleteKeyEx"):
+                seen["writes"].add("<windows-registry>")  # 레지스트리도 다른 케이스와 나누는 상태다
+            elif event in ("subprocess.Popen", "os.system", "os.posix_spawn", "os.spawn", "os.exec", "os.startfile", "os.fork"):
+                seen["spawn"] = True
+        except Exception:
+            pass
+
+    sys.addaudithook(hook)
+    seen["on"] = True
+    import atexit
+    atexit.register(_beom_deps_save)
+
+
+def _beom_deps_save():
+    mark = os.environ.get("BEOM_CASECOV_DIR")
+    seen = _beom_seen
+    if not mark or not seen.get("on") or seen.get("saved"):
+        return
+    seen["off"] = seen["saved"] = True
+    try:
+        import json
+        data = {"pid": os.getpid(), "reads": sorted(seen["reads"])[:20000], "writes": sorted(seen["writes"])[:5000],
+                "net": seen["net"], "spawn": seen["spawn"]}
+        with open(os.path.join(mark, "deps-%d-%s.json" % (os.getpid(), os.urandom(4).hex())), "w", encoding="utf-8") as f:
+            json.dump(data, f)
+    except Exception:
+        pass
 
 
 def _beom_chain():
@@ -1302,7 +1406,7 @@ def _beom_chain():
             return
 
 
-for _beom_step in (_beom_casecov, _beom_chain):
+for _beom_step in (_beom_deps, _beom_casecov, _beom_chain):
     try:
         _beom_step()
     except Exception:  # 측정 장치 때문에 사용자 프로그램이 오류를 내지 않게
@@ -1371,7 +1475,7 @@ class _CaseCoverage:
             py_dirs = sorted({str(r) for r in impact.scan_roots(root)} | {str(f.parent) for f in self.py})
         except (OSError, ValueError):
             self.browser, py_dirs = [], sorted({str(f.parent) for f in self.py})
-        self.env: dict[str, str] = {}
+        self.env: dict[str, str] = {"BEOM_CASECOV_IGNORE": str(Path(harness).resolve())}
         self.stop_file = self.dir / "stop"
         if self.py:
             site = self.dir / "site"
@@ -2458,10 +2562,13 @@ def _one(side: _Side, case: dict, *, url: str | None, cli: str | None, timeout: 
 
 
 def _run_side(cases: list[dict], side: _Side, *, url: str | None, cli: str | None, timeout: float,
-              server: _Server | None = None) -> tuple[list[dict], dict]:
-    saved: dict = {}
+              server: _Server | None = None, saved: dict | None = None) -> tuple[list[dict], dict]:
+    """saved: 앞서 돈(또는 다시 쓴) 케이스의 결과 — {{이름.필드}} 로 앞 케이스 결과를 쓰는 케이스가 있다.
+    측정 중이면 함수 호출 케이스마다 그 케이스의 프로세스가 남긴 측정 파일(실행 범위·읽고 쓴 파일)을 결과의 _artifacts 에 적는다."""
+    saved = dict(saved or {})
     out = []
     shots = _screens_for(cases, side, url)  # 화면 케이스는 브라우저 엔진 하나로 한꺼번에
+    cc = getattr(side, "casecov", None)
     for i, c in enumerate(cases):
         name = c.get("name") or f"case{i + 1}"
         if "screen" in c:
@@ -2474,7 +2581,10 @@ def _run_side(cases: list[dict], side: _Side, *, url: str | None, cli: str | Non
         except ToolError as e:
             out.append({"name": name, "status": None, "body": None, "error": e.message})
             continue
+        before_files = _casecov_files(cc.dir) if cc is not None and "call" in c else None
         res = _one(side, concrete, url=url, cli=cli, timeout=timeout)
+        if before_files is not None:
+            res["_artifacts"] = sorted(_casecov_files(cc.dir) - before_files)
         dead = bool(server) and not server.alive()
         if server and not dead and res.get("error"):
             try:  # 연결이 끊긴 직후라면 프로세스가 막 죽는 중일 수 있다 — 이 케이스 탓으로 잡는다
@@ -2804,6 +2914,365 @@ def _concurrent(cases, src, side: _Side, saved: dict, *, url, cli, n: int, timeo
     return {"per_case": n, "runs": runs, "mismatches": len(mismatches), "examples": mismatches[:10]}
 
 
+# ---------------------------------------------------------------- 증분 검증
+# 검증은 '바뀐 것을 거친 케이스와 새 케이스'만 다시 돌린다. 예전에는 케이스 하나를 더하거나 아무것도 바꾸지 않아도 모든 케이스·
+# 프로젝트 테스트를 처음부터 다시 돌려, 한 번에 3~4분씩 검증을 일곱 번 되풀이했다 (실험: 독서 관리 앱 — 한 시간 중 절반이 검증).
+#
+# 다시 써도 되는 결과의 조건 — 하나라도 아니면 다시 돈다:
+#  - 지난 검증에서 통과했고, 케이스 내용(선택자·입력 포함)과 원본 기대값이 같다.
+#  - 검증 조건(툴킷 판·서버 명령·주소·명령줄)이 같다.
+#  - 그 케이스가 기대는 파일이 그대로다 — 케이스를 돌린 파이썬 프로세스가 실행한 코드(실행 범위)와 연 파일(감사 훅), 의존성 명세.
+#    그것을 모르는 경우(Node·명령줄·데스크톱 앱·툴킷이 내보낸 정적 화면)는 대상 코드 전체 지문이 그대로일 때만.
+# 케이스끼리 상태를 나누는지도 사실로 가른다: 함수 호출 케이스가 파일을 쓰지 않고, 서버·네트워크에 붙지 않고, 다른 프로그램을
+# 띄우지 않고, 검증 중에 생기거나 바뀐 파일을 읽지 않았으면 '혼자 도는 케이스'다 — 따로 다시 쓰고 따로 다시 돈다. 그 밖의 케이스
+# (화면·HTTP·명령줄·상태를 쓰는 호출)는 앞 케이스가 남긴 상태(서버 데이터·파일)에 결과가 달라질 수 있어 한 묶음(shared)으로,
+# 묶음 전체를 다시 쓰거나 차례대로 처음부터 다시 돈다.
+VERIFY_CACHE_V = 1
+_CACHE_SKIP = re.compile(r"^\.beom/(?:venv|tmp|shots|looks|cache)/|(?:^|/)__pycache__/|(?:^|/)node_modules/|(?:^|/)\.git/", re.I)
+
+
+def _sha_obj(obj) -> str:
+    return hashlib.sha256(json.dumps(obj, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
+
+
+@functools.lru_cache(maxsize=1)
+def _toolkit_version() -> str:
+    """케이스를 돌리고 재는 툴킷 코드의 판 — 바뀌면 지난 결과를 다시 쓰지 않는다."""
+    from beom_workbench import __version__
+    here = Path(__file__).resolve().parent
+    h = hashlib.sha256(__version__.encode())
+    for f in (here / "port.py", here / "screens.py", here / "native.py", here.parent / "app" / "shot.py"):
+        try:
+            h.update(f.read_bytes())
+        except OSError:
+            pass
+    return h.hexdigest()[:16]
+
+
+def _case_sigs(cases: list[dict], src: list) -> list[str]:
+    full = guard.case_rules(cases, legacy=True)  # 선택자·입력까지 — 다른 요소를 누르면 다른 결과다
+    return [_sha_obj([full.get(c.get("name") or f"#{i}"), src[i] if i < len(src) else None]) for i, c in enumerate(cases)]
+
+
+def _inputs_of(cases: list[dict]) -> list[str]:
+    from beom_workbench.core import controls
+    return controls.input_values(cases)
+
+
+def _needs_server(c: dict) -> bool:
+    if "call" in c or "argv" in c or "stdin" in c:
+        return False
+    if "screen" in c:
+        from beom_workbench.core import native
+        return not native.is_native(c["screen"])
+    return True
+
+
+def _casecov_files(d: Path) -> set[str]:
+    out: set[str] = set()
+    for dp, _, fs in os.walk(d):
+        for f in fs:
+            out.add(Path(dp, f).relative_to(d).as_posix())
+    return out
+
+
+def _discard(d: Path, names: list[str]) -> None:
+    for n in names:
+        try:
+            (d / n).unlink()
+        except OSError:
+            pass
+
+
+def _root_key(root: Path) -> str:
+    return os.path.normcase(os.path.abspath(str(root)))
+
+
+def _rel_dep(root_n: str, path: str) -> str | None:
+    """프로세스가 거친 파일 → 대상 폴더 기준 상대 경로 (대상 밖·툴킷 작업 폴더·캐시는 None)."""
+    p = os.path.normcase(os.path.abspath(path))
+    if not p.startswith(root_n + os.sep):
+        return None
+    rel = p[len(root_n) + 1:].replace("\\", "/")
+    return None if _CACHE_SKIP.search(rel) else rel
+
+
+def _facts(d: Path, names: list[str], root: Path) -> dict:
+    """측정 파일들이 말하는 사실 — 감사 기록이 있었나, 거친 파일(대상 안), 쓰기·네트워크·실행, 대상 밖에서 읽은 파일, 실행 범위를 읽었나."""
+    root_n = _root_key(root)
+    f = {"audited": False, "files": set(), "writes": False, "net": False, "spawn": False, "outside": [], "measured": True}
+    for n in names:
+        base = n.rsplit("/", 1)[-1]
+        path = d / n
+        if base.startswith("deps-") and base.endswith(".json"):
+            try:
+                a = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                f["measured"] = False
+                continue
+            f["audited"] = True
+            f["net"] |= bool(a.get("net"))
+            f["spawn"] |= bool(a.get("spawn"))
+            f["writes"] |= bool(a.get("writes"))
+            for r in a.get("reads") or []:
+                rel = _rel_dep(root_n, r)
+                if rel:
+                    f["files"].add(rel)
+                elif not os.path.normcase(os.path.abspath(r)).startswith(root_n + os.sep):
+                    f["outside"].append(r)
+        elif base.startswith(".cov."):
+            try:
+                import coverage
+                cd = coverage.CoverageData(basename=str(path))
+                cd.read()
+                for m in cd.measured_files():
+                    # 실행한 줄이 있는 파일만 — 측정 도구는 측정 범위 안의 불러오지도 않은 파일도 빈 기록으로 남긴다
+                    if not (cd.lines(m) or cd.arcs(m)):
+                        continue
+                    rel = _rel_dep(root_n, m)
+                    if rel:
+                        f["files"].add(rel)
+            except Exception:  # noqa: BLE001 — 실행 범위를 못 읽으면 거친 파일을 모르는 것으로
+                f["measured"] = False
+    return f
+
+
+def _isolated(f: dict, root: Path, before: set[str] | None, t0: float) -> bool:
+    """혼자 도는 케이스인가 — 다른 케이스와 상태를 나눌 길이 없었다 (모듈의 '증분 검증' 설명)."""
+    if not f["audited"] or f["writes"] or f["net"] or f["spawn"]:
+        return False
+    for rel in f["files"]:
+        try:
+            if (root / rel).stat().st_mtime >= t0:
+                return False  # 검증 중에 생기거나 바뀐 파일을 읽었다 — 다른 케이스가 쓴 데이터일 수 있다
+        except OSError:
+            return False  # 없는 파일을 열려 했다 — 다른 케이스가 만들 데이터 파일일 수 있다
+    for r in f["outside"]:
+        try:
+            if os.stat(r).st_mtime >= t0:
+                return False  # 검증 중에 바뀐 바깥 파일(앱 데이터 등)을 읽었다
+        except OSError:
+            return False
+    return True
+
+
+def _digest_hex(root: Path, rel: str) -> str:
+    p = root / rel
+    try:
+        st = p.stat()
+    except OSError:
+        return "missing"
+    if not p.is_file():
+        return "dir"
+    try:
+        return guard._file_digest(p, st).hex()
+    except OSError:
+        return "unreadable"
+
+
+ENV_DEP = "<python-env>"
+
+
+def _env_digest(root: Path) -> str:
+    """케이스를 돌린 파이썬 환경에 설치된 패키지(이름·판) — 의존성 명세 파일의 글자가 아니라 실제로 깔린 것.
+    실험: 빌드 도구를 명세에 적기만 했는데(설치된 실행용 패키지는 그대로) 함수 케이스 37개가 모두 다시 돌았다. 프로그램이 명세 파일을
+    직접 읽으면 그 파일은 감사 기록으로 따로 의존 파일에 든다."""
+    from beom_workbench.core import deps as deps_mod
+    from beom_workbench.core import layout
+    try:
+        venv = deps_mod.venv_python(layout.root_for(root, "python"))
+        exe = venv if venv.is_file() else Path(sys.executable)
+        base = exe.parent.parent  # Scripts/python.exe·bin/python → 환경 폴더
+        sites = [p for p in (base / "Lib" / "site-packages", *(base / "lib").glob("python*/site-packages")) if p.is_dir()]
+        stamp = (str(base), tuple((str(s), s.stat().st_mtime_ns) for s in sites))  # 설치·제거하면 폴더 시각이 바뀐다
+    except Exception:  # noqa: BLE001 — 환경을 못 읽으면 다시 쓰지 않게 매번 다른 값
+        return uuid.uuid4().hex
+    hit = _ENV_DIGEST.get(stamp)
+    if hit:
+        return hit
+    names = sorted(x.name for s in sites for x in s.iterdir()
+                   if x.name.endswith((".dist-info", ".egg-info", ".egg-link", ".pth")))
+    value = hashlib.sha256(json.dumps([str(base), names]).encode()).hexdigest()
+    _ENV_DIGEST[stamp] = value
+    return value
+
+
+_ENV_DIGEST: dict[tuple, str] = {}
+
+
+def _dep_now(root: Path, rel: str) -> str:
+    return _env_digest(root) if rel == ENV_DEP else _digest_hex(root, rel)
+
+
+def _deps_of(root: Path, files: set[str]) -> dict:
+    out = {rel: _digest_hex(root, rel) for rel in sorted(files)}
+    out[ENV_DEP] = _env_digest(root)
+    return out
+
+
+def _deps_valid(root: Path, deps: dict) -> bool:
+    return all(_dep_now(root, rel) == h for rel, h in deps.items())
+
+
+def unit_valid(u: dict, root: Path, fp_now: str) -> bool:
+    """이 묶음의 결과가 지금 코드에도 맞나 — 거친 파일을 알면 그 파일들이 그대로인지, 모르면 대상 코드 전체 지문이 그대로인지."""
+    if u.get("deps") is None:
+        return u.get("fp") == fp_now
+    return _deps_valid(root, u["deps"])
+
+
+def _store_unit(cache_dir: Path, d: Path, names: list[str], saved: dict) -> dict:
+    """묶음의 측정 파일(실행 범위·감사 기록)과 결과 값을 검증 캐시에 둔다 — 다음 검증이 이 결과를 다시 쓸 때 실행 범위도 함께 쓴다.
+    파일마다 지문을 원장에 적어, 캐시를 툴킷 밖에서 고치면 다시 쓰지 않는다."""
+    key = uuid.uuid4().hex[:16]
+    dest = cache_dir / key
+    dest.mkdir(parents=True, exist_ok=True)
+    arts = []
+    for n in names:
+        src_f = d / n
+        if not src_f.is_file():
+            continue
+        out = dest / n
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src_f, out)
+        arts.append({"file": n, "sha": hashlib.sha256(out.read_bytes()).hexdigest()})
+    body = json.dumps(saved, ensure_ascii=False, default=str).encode()
+    (dest / "_saved.json").write_bytes(body)
+    arts.append({"file": "_saved.json", "sha": hashlib.sha256(body).hexdigest()})
+    return {"dir": key, "artifacts": arts}
+
+
+def _unit_intact(cache_dir: Path, u: dict) -> bool:
+    base = cache_dir / str(u.get("dir") or "")
+    for a in u.get("artifacts") or []:
+        try:
+            if hashlib.sha256((base / a["file"]).read_bytes()).hexdigest() != a["sha"]:
+                return False
+        except OSError:
+            return False
+    return bool(u.get("dir"))
+
+
+def _units_from_run(cases, names, sigs, fresh: dict, d: Path, initial: set[str], root: Path, before, t0: float, *,
+                    target_cmd: str | None, static: bool, cache_dir: Path, saved: dict) -> dict:
+    """이번에 돈 케이스를 묶음으로 — 혼자 도는 함수 호출 케이스는 하나씩, 나머지는 하나의 묶음(shared)."""
+    units: dict[str, dict] = {}
+    case_unit: dict[int, str] = {}
+    attributed: set[str] = set()
+    shared: list[int] = []
+    for i in sorted(fresh):
+        r, c = fresh[i], cases[i]
+        arts = r.get("_artifacts")
+        if "call" in c and arts is not None:
+            f = _facts(d, arts, root)
+            if _isolated(f, root, before, t0):
+                uid = "case:" + names[i]
+                attributed.update(arts)
+                deps = _deps_of(root, f["files"]) if f["measured"] else None
+                body = saved.get(names[i])
+                units[uid] = {"cases": [[names[i], sigs[i]]], "deps": deps, "isolated": True,
+                              **_store_unit(cache_dir, d, arts, {names[i]: body} if body is not None else {})}
+                case_unit[i] = uid
+                continue
+        shared.append(i)
+    if shared:
+        arts = sorted(_casecov_files(d) - initial - attributed - {"stop"})
+        f = _facts(d, arts, root)
+        server_cases = {i for i in shared if _needs_server(cases[i])}
+
+        def known(i: int) -> bool:
+            if "call" in cases[i]:  # 그 케이스의 프로세스가 감사 기록을 남겼나 (파이썬 하네스)
+                return any(a.rsplit("/", 1)[-1].startswith("deps-") for a in fresh[i].get("_artifacts") or [])
+            return i in server_cases and bool(target_cmd)  # 툴킷이 띄운 서버 — 그 서버의 감사 기록이 아래 f 에 든다
+        knowable = not static and f["audited"] and f["measured"] and all(known(i) for i in shared)
+        deps = _deps_of(root, f["files"]) if knowable else None
+        units["shared"] = {"cases": [[names[i], sigs[i]] for i in shared], "deps": deps, "isolated": False,
+                           **_store_unit(cache_dir, d, arts, {names[i]: saved[names[i]] for i in shared if names[i] in saved})}
+        for i in shared:
+            case_unit[i] = "shared"
+    return {"units": units, "case_unit": case_unit}
+
+
+def _reuse_plan(prev: dict | None, cases, names, sigs, params: str, root: Path, fp_now: str, cache_dir: Path) -> dict | None:
+    """지난 검증에서 다시 쓸 결과 — {rows: {i: 행}, units: {묶음: 기록}, saved: {이름: 결과}, shared: 묶음째 다시 쓰나, shared_idx}."""
+    d = (prev or {}).get("detail") or {}
+    if d.get("cache_v") != VERIFY_CACHE_V or d.get("params") != params:
+        return None
+    units = d.get("units") or {}
+    by_name = {r["name"]: r for r in d.get("rows") or [] if isinstance(r, dict) and r.get("unit") and r.get("name")}
+    pos = {n: i for i, n in enumerate(names)}
+    ok_unit = {uid: unit_valid(u, root, fp_now) and _unit_intact(cache_dir, u) for uid, u in units.items()}
+
+    def same(i: int) -> bool:
+        r = by_name.get(names[i])
+        return bool(r) and r.get("sig") == sigs[i] and bool(r.get("ok")) and not r.get("accepted")
+
+    rows, keep, saved = {}, {}, {}
+    for i in range(len(cases)):
+        r = by_name.get(names[i])
+        if not r or r["unit"] == "shared" or not same(i) or not ok_unit.get(r["unit"]):
+            continue
+        rows[i] = r
+        keep[r["unit"]] = units[r["unit"]]
+    su = units.get("shared")
+    shared_idx: list[int] = []
+    shared_ok = False
+    if su and ok_unit.get("shared"):
+        listed = [n for n, _ in su.get("cases") or []]
+        shared_idx = [pos[n] for n in listed if n in pos]
+        new_stateful = [i for i in range(len(cases)) if i not in rows and i not in shared_idx and "call" not in cases[i]]
+        shared_ok = (len(shared_idx) == len(listed) and shared_idx == sorted(shared_idx) and all(same(i) for i in shared_idx)
+                     and not new_stateful)
+    if shared_ok:
+        for i in shared_idx:
+            rows[i] = by_name[names[i]]
+        keep["shared"] = su
+    for u in keep.values():
+        try:
+            saved.update(json.loads((cache_dir / u["dir"] / "_saved.json").read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            pass
+    if not rows:
+        return None
+    return {"rows": rows, "units": keep, "saved": saved, "shared": shared_ok, "shared_idx": shared_idx if shared_ok else []}
+
+
+def _inject_reused(d: Path, cache_dir: Path, units: dict) -> None:
+    """다시 쓴 묶음의 실행 범위를 이번 측정 폴더에 넣는다 — 실행 범위는 케이스가 거친 것의 합이라, 다시 쓴 케이스 몫도 들어가야 한다."""
+    for n, u in enumerate(units.values()):
+        base = cache_dir / u["dir"]
+        for k, a in enumerate(u.get("artifacts") or []):
+            rel = a["file"]
+            name = rel.rsplit("/", 1)[-1]
+            sub = rel[: -len(name)]
+            if name == "_saved.json" or name.startswith("deps-"):
+                continue
+            if name.startswith(".cov."):
+                new = f".cov.reused-{n}-{k}"
+            elif name.startswith("page-"):
+                new = f"page-r{n}x{k}.json"
+            elif name.startswith(("started-", "nocov-")):
+                new = name.split("-", 1)[0] + f"-r{n}x{k}"
+            else:
+                new = f"r{n}x{k}-{name}"
+            out = d / sub / new
+            out.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                shutil.copyfile(base / rel, out)
+            except OSError:
+                pass
+
+
+def _prune_cache(cache_dir: Path, units: dict) -> None:
+    keep = {str(u.get("dir")) for u in units.values() if u.get("dir")}
+    if not cache_dir.is_dir():
+        return
+    for x in cache_dir.iterdir():
+        if x.is_dir() and x.name not in keep:
+            shutil.rmtree(x, ignore_errors=True)
+
+
+
 def verify(conn, proj: dict, settings: Settings, port_id: str, *, target_url: str | None = None, target_cmd: str | None = None,
            target_cli: str | None = None, cases_file: str | None = None, source_url: str | None = None,
            source_cmd: str | None = None, source_cli: str | None = None, trusted: bool = False, timeout: float = 30,
@@ -2812,6 +3281,7 @@ def verify(conn, proj: dict, settings: Settings, port_id: str, *, target_url: st
     """대상(내 코드)을 원본과 비교. 원본 쪽은 골든(기본) 또는 실시간(source_*).
     concurrency>1 이면 케이스마다 대상에 동시 요청을 보내 결과가 흔들리지 않는지도 본다.
     target_coverage_report(+cmd): 대상을 커버리지로 돌린 리포트 — ported 대상이 케이스로 모두 실행됐는지(원본 계측이 안 될 때)."""
+    raw_cmd, raw_url = target_cmd, target_url  # 빈 포트를 고르기 전 — 검증마다 포트가 달라도 같은 조건이다
     target_cmd, target_url = fill_port(target_cmd, target_url)
     port = _port(conn, port_id)
     root = Path(port["target_root"])
@@ -2858,16 +3328,73 @@ def verify(conn, proj: dict, settings: Settings, port_id: str, *, target_url: st
     server, conc = None, None
     reports, cov_state = [], None
     before = _files(root)
+    t0 = time.time()
+    names = [c.get("name") or f"#{i}" for i, c in enumerate(cases)]
+    sigs = _case_sigs(cases, src)
+    params = _sha_obj({"v": VERIFY_CACHE_V, "toolkit": _toolkit_version(), "source": source_kind, "target_cmd": raw_cmd,
+                       "target_url": raw_url, "target_cli": target_cli, "static": static is not None,
+                       # 날짜 — 시계는 툴킷이 따라갈 수 없는 입력이다 ('오늘 날짜로 채움' 같은 케이스를 어제 결과로 넘기지 않게)
+                       "day": time.strftime("%Y-%m-%d")})
+    cache_dir = _port_dir(settings, proj, port_id) / "verify-cache"
+    fp_start = guard.target_fingerprint(root, fresh=True, extra=_outside_refs(conn, port_id, root)) if root.is_dir() else None
+    # 다시 쓸 수 있는 결과 — 같은 케이스·같은 조건이고, 그 케이스가 거친 파일이 그대로인 것 (모듈 끝 '증분 검증' 설명)
+    plan = None
+    if source_kind == "golden" and not (concurrency and concurrency > 1) and side.casecov is not None and fp_start:
+        plan = _reuse_plan(_last_check(conn, port_id, "differential:golden"), cases, names, sigs, params, root, fp_start, cache_dir)
+    reused_rows: dict[int, dict] = dict((plan or {}).get("rows") or {})
+    reused_units: dict[str, dict] = dict((plan or {}).get("units") or {})
+    preset = dict((plan or {}).get("saved") or {})
+    initial = _casecov_files(side.casecov.dir) if side.casecov is not None else set()
+    fresh: dict[int, dict] = {}
+    rerun_note = None
     try:
-        if target_cmd:
-            server = _Server(side, target_cmd, target_url)
-        dst, saved = _run_side(cases, side, url=target_url, cli=target_cli, timeout=timeout, server=server)
+        def run_some(idx: list[int]) -> None:
+            nonlocal server
+            if not idx:
+                return
+            if target_cmd and any(_needs_server(cases[i]) for i in idx):
+                if server is not None:
+                    server.close()  # 앞 차례 서버의 상태(데이터)를 이어 쓰지 않게 — 묶음을 처음부터 돌릴 때는 새 서버로
+                server = _Server(side, target_cmd, target_url)
+            got, _ = _run_side([cases[i] for i in idx], side, url=target_url, cli=target_cli, timeout=timeout, server=server,
+                               saved=preset)
+            for i, r in zip(idx, got):
+                fresh[i] = r
+                if isinstance(r.get("body"), dict) or r.get("body") is not None:
+                    preset[names[i]] = r["body"] if isinstance(r["body"], dict) else {"value": r["body"]}
+
+        todo = [i for i in range(len(cases)) if i not in reused_rows]
+        if plan and plan.get("shared"):
+            # 상태를 나누는 묶음은 그대로 다시 쓴다 — 새로 돌릴 함수 호출 케이스만 먼저 혼자 돌려 보고, 그중 파일을 쓰거나 서버에 붙는 등
+            # 상태를 나누는 케이스가 나오면 그 케이스를 넣어 묶음 전체를 차례대로 다시 돈다 (앞 케이스가 남긴 상태가 결과를 바꿀 수 있다)
+            probe = [i for i in todo if i not in plan["shared_idx"]]
+            run_some(probe)
+            shared_now = [i for i in probe if not _isolated(_facts(side.casecov.dir, fresh[i].get("_artifacts") or [], root), root, before, t0)]
+            if shared_now:
+                for i in shared_now:
+                    _discard(side.casecov.dir, fresh.pop(i).get("_artifacts") or [])
+                again = sorted(set(plan["shared_idx"]) | set(shared_now))
+                rerun_note = (f"상태를 나누는 새 케이스 {len(shared_now)}개 — 같은 상태를 쓰는 케이스 {len(again)}개를 차례대로 다시 돌렸다")
+                for i in plan["shared_idx"]:
+                    reused_rows.pop(i, None)
+                reused_units.pop("shared", None)
+                run_some(again)
+        else:
+            run_some(todo)
+        dst = [fresh.get(i) or {"name": names[i], "status": None, "body": None, "reused": True} for i in range(len(cases))]
+        saved = preset
         if concurrency and concurrency > 1:
+            if server is None and target_cmd:
+                server = _Server(side, target_cmd, target_url)
             conc = _concurrent(cases, src, side, saved, url=target_url, cli=target_cli, n=concurrency, timeout=timeout,
                                allowed=_accepted(conn, port_id))
         if server:
             server.close()  # 커버리지 도구는 정상 종료 때 기록을 쓴다
+        units_now: dict[str, dict] = {}
         if side.casecov is not None:
+            units_now = _units_from_run(cases, names, sigs, fresh, side.casecov.dir, initial, root, before, t0,
+                                        target_cmd=target_cmd, static=static is not None, cache_dir=cache_dir, saved=preset)
+            _inject_reused(side.casecov.dir, cache_dir, reused_units)  # 다시 쓴 케이스의 실행 범위도 함께 — 완료 조건(실행 범위)이 그대로 재진다
             found, cov_state = side.casecov.reports()
             reports = [str(f.relative_to(root)) for f in found]
         elif target_coverage_cmd or target_coverage_report:
@@ -2876,18 +3403,25 @@ def verify(conn, proj: dict, settings: Settings, port_id: str, *, target_url: st
                 side.shell(target_coverage_cmd, timeout=600)
             if target_coverage_report:
                 reports.append(target_coverage_report)
-        # 이번 작업에서 새로 만든 테스트만 — 원래 있던 테스트는 예전 동작을 기대한다 (기록이 없는 예전 원장은 전체)
-        base = guard.baseline(conn, port_id)
-        tests_only = None
-        if base is not None and root.is_dir():
-            from beom_workbench.core import layout
-            pre = {str((root / rel).resolve()) for rel in base.get("files") or {}}
-            tests_only = layout.test_files(root) - pre
-        project = tasks_mod().project_checks(settings, _auto_run(), root, tests_only=tests_only) if root.is_dir() else []
-        if tests_only is not None and base is not None and (base.get("files") or {}) and root.is_dir():
-            # 회귀 확인 — 원래 있던 테스트도 계속 통과해야 한다 (SWE-bench 의 PASS_TO_PASS, 편집 뒤 전체 테스트를 돌리는 다른 도구들).
-            # 새 테스트만 돌려서, 바꾼 함수를 쓰는 기존 기능이 깨져도 완료로 넘어갔다
-            project += _regression(settings, root)
+        # 프로젝트 테스트 — 코드가 지난 검사 때와 같으면 그 결과를 쓴다 (같은 코드의 테스트는 같은 결과)
+        last_project = _last_check(conn, port_id, "project")
+        prev_project = (last_project or {}).get("detail") or {}
+        same_code = bool(fp_start) and prev_project.get("target_fp") == fp_start
+        if same_code and last_project and last_project["failed"] == 0 and prev_project.get("results"):
+            project = [{**r, "reused": True} for r in prev_project["results"]]
+        else:
+            # 이번 작업에서 새로 만든 테스트만 — 원래 있던 테스트는 예전 동작을 기대한다 (기록이 없는 예전 원장은 전체)
+            base = guard.baseline(conn, port_id)
+            tests_only = None
+            if base is not None and root.is_dir():
+                from beom_workbench.core import layout
+                pre = {str((root / rel).resolve()) for rel in base.get("files") or {}}
+                tests_only = layout.test_files(root) - pre
+            project = tasks_mod().project_checks(settings, _auto_run(), root, tests_only=tests_only) if root.is_dir() else []
+            if tests_only is not None and base is not None and (base.get("files") or {}) and root.is_dir():
+                # 회귀 확인 — 원래 있던 테스트도 계속 통과해야 한다 (SWE-bench 의 PASS_TO_PASS, 편집 뒤 전체 테스트를 돌리는 다른 도구들).
+                # 새 테스트만 돌려서, 바꾼 함수를 쓰는 기존 기능이 깨져도 완료로 넘어갔다
+                project += _regression(settings, root)
     finally:
         if server:
             server.close()
@@ -2923,7 +3457,12 @@ def verify(conn, proj: dict, settings: Settings, port_id: str, *, target_url: st
 
     allowed = _accepted(conn, port_id)
     rows, passed, accepted = [], 0, []
-    for c, s, d in zip(cases, src, dst):
+    case_unit = (units_now or {}).get("case_unit") or {}
+    for i, (c, s, d) in enumerate(zip(cases, src, dst)):
+        if i in reused_rows:  # 지난 검증의 통과 결과 — 케이스·조건·거친 파일이 그대로다
+            rows.append({**reused_rows[i], "reused": True, "sig": sigs[i]})
+            passed += 1
+            continue
         diffs = _case_diffs(s, d, c)
         # 기대값 케이스는 '차이 허용'으로 넘기지 않는다 — 기대값과 달라도 원본과 같아도, 기대값이 기준
         why = None if c.get("expect") else next(
@@ -2938,7 +3477,8 @@ def verify(conn, proj: dict, settings: Settings, port_id: str, *, target_url: st
                      "actual": {"status": d.get("status"), "body": json.dumps(d.get("body"), ensure_ascii=False)[:300] if d.get("body") is not None else None,
                                 **({"error": str(d["error"])[:300]} if d.get("error") else {})},
                      **({"expected": "new" if c.get("new") else "changed"} if c.get("expect") else {}),
-                     **({"accepted": why, "accepted_diffs": excused[0]} if why and not diffs else {})})
+                     **({"accepted": why, "accepted_diffs": excused[0]} if why and not diffs else {}),
+                     "sig": sigs[i], **({"unit": case_unit[i]} if i in case_unit else {})})
         passed += not diffs
     failed = len(rows) - passed + (conc["mismatches"] if conc else 0)
     generated = sum(1 for c in cases if c.get("generated"))
@@ -2968,6 +3508,10 @@ def verify(conn, proj: dict, settings: Settings, port_id: str, *, target_url: st
         limitations.append(f"프로그램이 쓰지 않고 값만 돌려주는 함수를 부르는 케이스 {len(hollow)}개 — 실제 동작을 확인하지 않음")
     limitations.append(f"동시 요청 {concurrency}개씩 검사" if conc else "동시 실행 미검사")
     limitations.append("성능은 비교하지 않음 (지연 시간은 참고값)")
+    final_units = {**reused_units, **((units_now or {}).get("units") or {})}
+    for u in final_units.values():
+        u.setdefault("fp", fp)  # 거친 파일을 모르는 묶음은 이 지문이 그대로일 때만 다시 쓴다
+    _prune_cache(cache_dir, final_units)
     ev_id = None
     entry = next((e for e in port["slice"].get("entries", []) if e.get("handler")), None)
     sym = conn.execute("SELECT * FROM symbol WHERE id = ?", (entry["handler"],)).fetchone() if entry else None
@@ -2989,7 +3533,8 @@ def verify(conn, proj: dict, settings: Settings, port_id: str, *, target_url: st
                      (cid, port_id, f"differential:{source_kind}", len(rows), passed, failed,
                       ledger.dumps({"rows": rows, "concurrency": conc, "rules": guard.case_rules(cases),
                                     "rules_legacy": guard.case_rules(cases, legacy=True), "rules_v2": guard.case_rules(cases, v=2),
-                                    "rules_v": guard.RULES_V, "target_fp": fp}),
+                                    "rules_v": guard.RULES_V, "target_fp": fp, "inputs": _inputs_of(cases),
+                                    "cache_v": VERIFY_CACHE_V, "params": params, "units": final_units}),
                       ev_id, _now()))
         pcid = None
         if project:
@@ -3005,7 +3550,12 @@ def verify(conn, proj: dict, settings: Settings, port_id: str, *, target_url: st
                  checks=[cid, tgt_adq.get("check_id") if isinstance(tgt_adq, dict) else None, pcid])
     fails = [r for r in rows if not r["ok"]]
     crashes = [d["name"] for d in dst if d.get("crashed")]
+    n_reused = sum(1 for r in rows if r.get("reused"))
     return {"check_id": cid, "source": source_kind, "cases": len(rows), "generated": generated, "passed": passed,
+            "ran": len(rows) - n_reused, "reused": n_reused,
+            **({"reuse_note": "다시 쓴 케이스는 지난 검증에서 통과했고 그 뒤로 케이스 내용·조건·그 케이스가 거친 파일(실행한 코드·읽은 파일)이 "
+                              "그대로인 것이다 — 바뀐 파일을 거친 케이스와 새 케이스만 다시 돌렸다" + (f". {rerun_note}" if rerun_note else "")}
+               if n_reused or rerun_note else {}),
             "failed": failed, "evidence_id": ev_id, "target_crashes": crashes, "accepted": accepted[:30],
             "failures": fails[:30],
             "failures_by_origin": _group_failures(fails), "concurrency": conc,

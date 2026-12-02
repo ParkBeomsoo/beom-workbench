@@ -32,7 +32,8 @@ CHECKS = {
 EXT = {".py": "python", ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".ts": "typescript",
        ".tsx": "typescript", ".vue": "javascript", ".svelte": "javascript", ".java": "java", ".kt": "kotlin", ".go": "go", ".rs": "rust",
        ".cs": "csharp", ".html": "web", ".jsp": "web", ".sql": "sql", ".xml": "sql"}
-MAX_DIFF = 60_000
+MAX_DIFF = 60_000  # 리뷰어 한 번이 읽는 diff 길이 — 넘으면 파일 경계에서 나눠 여러 번 돌린다 (split_diff)
+MAX_REVIEWS = 4    # 한 번 부를 때 돌리는 리뷰어 수 (시간·비용 한도) — 넘는 묶음의 파일은 건너뛰고 이름으로 알린다 (unreviewed)
 TIMEOUT = 420
 
 PROMPT = """너는 이 저장소를 처음 보는 시니어 리뷰어다. 아래 diff 는 다른 개발자가 방금 만든 변경이다. 이 변경이 들여온 결함만 찾는다.
@@ -371,9 +372,67 @@ def run_review(settings, run: dict, diff: str, files: list[str], others: list[st
     intent = intent_of(settings, run)
     if others:  # 실험 189: 계획의 README 단계를 'README 변경이 없다'고 잘못 짚었다 — diff 는 코드만 담는다
         intent += "\n이 diff 에 넣지 않은 바뀐 파일 (문서·설정 — 리뷰 대상은 아니지만 바뀌었다. '안 바꿨다'고 하지 않는다): " + ", ".join(others)
-    names = naming_checklist(run, diff)
-    res = _run(settings, run, build_prompt(diff, files, (names + "\n" if names else "") + intent))
-    return {**res, "langs": languages(files)} if res.get("ok") else res
+    # 리뷰어 한 번이 읽는 길이에는 한도가 있다 — 넘는 diff 를 앞부분만 보여 주고 '리뷰 받음'으로 처리하면 뒷부분은 아무도 보지 않은 채
+    # 깨끗하게 통과한다. 파일 경계에서 나눠 묶음마다 리뷰어를 돌리고, 못 본 파일은 이름으로 돌려준다 (말없이 넘기지 않는다)
+    chunks, cut = split_diff(diff)
+    run_now, skipped = chunks[:MAX_REVIEWS], chunks[MAX_REVIEWS:]
+
+    def one(chunk: str) -> dict:
+        names = naming_checklist(run, chunk)
+        mine = [f for f in cut if f in _diff_files(chunk)]
+        note = (f"\n이 묶음의 {', '.join(mine)} 는 diff 가 길어 뒤쪽이 이 리뷰에 없다 (없는 부분은 '문제 없음'이라 하지 않는다)." if mine else "")
+        return _run(settings, run, build_prompt(chunk, files, (names + "\n" if names else "") + intent + note))
+
+    if len(run_now) == 1:
+        results = [one(run_now[0])]
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=len(run_now)) as pool:
+            results = list(pool.map(one, run_now))
+    good = [r for r in results if r.get("ok")]
+    unreviewed = [f for c in skipped for f in _diff_files(c)] + [f for c, r in zip(run_now, results) if not r.get("ok") for f in _diff_files(c)]
+    cost = round(sum(float(r.get("cost_usd") or 0) for r in results), 4)
+    if not good:  # 한 묶음도 못 봤다 — 깨끗한 리뷰로 세지 않는다
+        return {**results[0], "cost_usd": cost}
+    seen, merged = set(), []
+    for r in good:
+        for f in r.get("findings") or []:
+            key = (f.get("file"), f.get("line"), f.get("problem"))
+            if key not in seen:
+                seen.add(key)
+                merged.append(f)
+    merged.sort(key=lambda f: {"high": 0, "medium": 1}.get(f.get("severity"), 2))
+    out = {"ok": True, "findings": merged, "cost_usd": cost, "langs": languages(files)}
+    if unreviewed:
+        out["unreviewed"] = list(dict.fromkeys(unreviewed))
+    if cut:
+        out["partly_reviewed"] = cut
+    return out
+
+
+def _diff_files(diff: str) -> list[str]:
+    return [m.group(2) for m in re.finditer(r"(?m)^diff --git a/(\S+) b/(\S+)", diff or "")]
+
+
+def split_diff(diff: str, limit: int = MAX_DIFF) -> tuple[list[str], list[str]]:
+    """diff 를 파일 경계(diff --git)에서 limit 자 안의 묶음으로 나눈다 → (묶음들, 한 파일만으로 limit 를 넘어 앞부분만 담긴 파일들)."""
+    chunks, cut, cur = [], [], ""
+    for p in (x for x in re.split(r"(?m)^(?=diff --git )", diff or "") if x.strip()):
+        if len(p) > limit:
+            if cur:
+                chunks.append(cur)
+                cur = ""
+            names = _diff_files(p)
+            cut.append(names[0] if names else "(이름을 알 수 없는 파일)")
+            chunks.append(p[:limit])
+            continue
+        if cur and len(cur) + len(p) > limit:
+            chunks.append(cur)
+            cur = ""
+        cur += p
+    if cur:
+        chunks.append(cur)
+    return chunks or [""], cut
 
 
 def _run(settings, run: dict, prompt: str, plan: bool = False) -> dict:

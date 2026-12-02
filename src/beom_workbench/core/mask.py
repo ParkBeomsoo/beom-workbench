@@ -28,8 +28,10 @@ YAML_KV_RE = re.compile(r"^(?P<indent>\s*)(?:-\s+)?(?P<key>[\w.\-]+)\s*:(?P<rest
 CONFIG_SUFFIXES = (".yml", ".yaml", ".properties", ".env", ".ini", ".cfg", ".conf", ".toml", ".json", ".xml")
 
 
-def mask_line(line: str, code: bool = False) -> tuple[str, bool]:
+def mask_line(line: str, code: bool = False, guess: bool = True) -> tuple[str, bool]:
     """code=True(소스 코드)면 따옴표로 감싼 문자열 값만 비밀로 본다.
+    guess=False 면 무작위처럼 보이는 긴 문자열 짐작(_mask_random)을 빼고 확실한 것(비밀 키 이름의 값·접속 문자열 비밀번호·알려진 토큰
+    형식·개인 키)만 본다 — 기록을 가릴 때는 넓게 가려도 되지만, 읽기를 막거나 물을지 정할 때 짐작을 쓰면 긴 경로·해시가 든 문서마다 걸린다.
 
     코드에는 `token: &str`, `let secret = derive_key(..)`, `jsonwebtoken::errors::Error` 처럼 비밀 단어가 들어간
     타입·식별자가 흔해서, 따옴표 없는 값까지 가리면 코드를 읽을 수 없게 된다 (실제 인증 코드에서 발생).
@@ -54,7 +56,7 @@ def mask_line(line: str, code: bool = False) -> tuple[str, bool]:
     out2 = URL_CRED_RE.sub(lambda m: m.group(1) + "****" + m.group(3), out)
     out3 = JDBC_PW_RE.sub(lambda m: m.group(1) + "****", out2)
     out4 = TOKEN_RE.sub("****", out3)
-    out5 = _mask_random(out4)
+    out5 = _mask_random(out4) if guess else out4
     return out5, masked or out5 != out
 
 
@@ -95,11 +97,11 @@ def _mask_yaml_value(line: str, m: re.Match) -> str | None:
     return f"{m.group('indent')}{line[len(m.group('indent')):m.start('rest')]} ****"
 
 
-def mask_lines(path: str, lines: list[str]) -> list[tuple[str, bool]]:
-    """파일 전체를 가린다. YAML 은 들여쓰기로 키 경로(crypto.secret.key)를 추적해 경로 기준으로도 판정한다."""
+def mask_lines(path: str, lines: list[str], guess: bool = True) -> list[tuple[str, bool]]:
+    """파일 전체를 가린다. YAML 은 들여쓰기로 키 경로(crypto.secret.key)를 추적해 경로 기준으로도 판정한다. guess 는 mask_line 과 같다."""
     lower = path.lower()
     code = not (lower.endswith(CONFIG_SUFFIXES) or "/.env" in lower or lower.startswith(".env"))
-    out = [mask_line(line, code=code) for line in lines]
+    out = [mask_line(line, code=code, guess=guess) for line in lines]
     if not lower.endswith((".yml", ".yaml")):
         return out
     stack: list[tuple[int, str]] = []

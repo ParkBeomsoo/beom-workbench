@@ -78,22 +78,61 @@ def _toolkit_path(rel: str) -> bool:
 
 
 def _walk_files(root: Path) -> list[str]:
-    files = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and d != ".beom")
-        for f in sorted(filenames):
-            rel = Path(dirpath, f).relative_to(root).as_posix()
+    return _scan_files(root)[0]
+
+
+def _scan_files(root: Path) -> tuple[list[str], dict]:
+    """대상 폴더의 파일 목록(흔한 빌드 폴더·툴킷 파일 제외, 이름순·같은 폴더의 파일이 하위 폴더보다 먼저) + 파일마다 디렉터리를 읽을 때 함께 나온
+    (크기·수정 시각). os.walk + Path 로 파일마다 경로를 만들고 stat 을 다시 부르면 파일 1만 6천 개에 3초 넘게 걸렸다 — 한 번 읽어 얻은 값을 쓴다."""
+    files: list[str] = []
+    meta: dict = {}
+
+    def walk(path: str, rel_dir: str) -> bool:
+        try:
+            with os.scandir(path) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            return True
+        dirs = []
+        for e in entries:
+            try:
+                is_dir = e.is_dir()
+            except OSError:
+                is_dir = False
+            if is_dir:
+                if e.name not in SKIP_DIRS and e.name != ".beom":
+                    dirs.append(e)
+                continue
+            rel = rel_dir + e.name
             if _toolkit_path(rel):
                 continue
             files.append(rel)
+            try:
+                meta[rel] = os.stat(e.path) if e.is_symlink() else e.stat()
+            except OSError:
+                pass
             if len(files) >= MAX_FILES:
-                return files
-    return files
+                return False
+        for d in dirs:
+            try:
+                if d.is_symlink():  # os.walk 처럼 링크된 폴더는 내려가지 않는다
+                    continue
+            except OSError:
+                continue
+            if not walk(d.path, rel_dir + d.name + "/"):
+                return False
+        return True
+
+    walk(str(root), "")
+    return files, meta
 
 
 # 파일 내용 지문 캐시 — (크기, 수정 시각)이 그대로면 다시 읽지 않는다 (git 의 인덱스와 같은 판단). 앱이 1.5초마다
 # 상태를 물을 때 큰 저장소 전체를 매번 읽어 창이 멈추던 것을 막는다.
 _DIGEST: dict[str, tuple[int, int, bytes]] = {}
+
+
+RACY_SEC = 2.0  # 방금 바뀐 파일 — 같은 시각 틱 안에 같은 크기로 또 바뀔 수 있어 (크기, 시각)만으로는 같은 내용이라 못 한다
 
 
 def _file_digest(p: Path, st) -> bytes:
@@ -104,7 +143,11 @@ def _file_digest(p: Path, st) -> bytes:
     d = hashlib.sha256(p.read_bytes()).digest()
     if len(_DIGEST) > 200_000:
         _DIGEST.clear()
-    _DIGEST[key] = (st.st_size, st.st_mtime_ns, d)
+    # git 의 'racy' 항목과 같은 판단 — 방금 바뀐 파일은 기억하지 않고 다음에도 다시 읽는다 (기억하면 그 틱 안의 다음 수정을 못 본다:
+    # 바뀐 파일을 그대로라고 보고 지난 검증 결과를 다시 쓸 수 있다)
+    import time
+    if time.time() - st.st_mtime >= RACY_SEC:
+        _DIGEST[key] = (st.st_size, st.st_mtime_ns, d)
     return d
 
 
@@ -120,7 +163,9 @@ def target_fingerprint(root: str | Path, fresh: bool = False, max_age: float = 0
     hit = _FP.get(key)
     if max_age and not fresh and hit and time.monotonic() - hit[0] < max_age:
         return hit[1]
-    value = _fingerprint(Path(root))
+    # 화면 표시(max_age)는 디렉터리를 읽을 때 나온 크기·수정 시각을 그대로 쓴다 — 관문 판정(fresh·max_age 없음)은 파일마다 직접 물어 확실하게
+    # (디렉터리 항목의 시각은 쓰는 중인 파일에서 늦게 갱신될 수 있어 판정에는 쓰지 않는다)
+    value = _fingerprint(Path(root), listing=bool(max_age and not fresh))
     if extra:  # 대상 폴더 밖(같은 저장소)에 매핑한 구현 파일 — 바뀌면 검증이 낡았다
         h = hashlib.sha256(value.encode())
         for p in extra:
@@ -137,18 +182,21 @@ def target_fingerprint(root: str | Path, fresh: bool = False, max_age: float = 0
 DOC_ONLY = (".md", ".mdx", ".rst", ".adoc", ".docx", ".xlsx", ".pptx", ".pdf", ".hwpx")  # 동작을 바꾸지 않는 문서 — README·명세·이름 사전
 
 
-def _fingerprint(root: Path) -> str:
+def _fingerprint(root: Path, listing: bool = False) -> str:
     files = _git_files(root)
+    meta: dict = {}
     if files is None:
-        files = _walk_files(root)
+        files, meta = _scan_files(root)
     files = [f for f in files if not f.lower().endswith(DOC_ONLY)]  # 검증 뒤에 README·사전을 맞춰도 검증이 낡지 않는다
     h = hashlib.sha256()
     for rel in files[:MAX_FILES]:
         p = root / rel
-        try:
-            st = p.stat()
-        except OSError:
-            continue
+        st = meta.get(rel) if listing else None
+        if st is None:
+            try:
+                st = p.stat()
+            except OSError:
+                continue
         h.update(rel.encode() + b"\0")
         if st.st_size > MAX_FILE_BYTES:
             h.update(f"size:{st.st_size}:{st.st_mtime_ns}".encode())

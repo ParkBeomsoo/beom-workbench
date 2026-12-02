@@ -102,6 +102,9 @@ AUDIT_JS = r"""(() => {
       // 글자 밑에 실제로 그려진 바탕 — 조상이 아닌 요소(겹쳐 올라온 머리 띠 등) 위에 놓인 글자는 조상의 바탕만 보면 대비를 잘못 잰다
       // (실험 148: 어두운 머리 띠에 걸친 회색 안내 글을 '통과'로 쟀다). 화면에 보이는 자리에서만 잰다
       const paintedUnder = (el) => {
+        // 자기 바탕을 칠한 요소의 글자는 그 바탕 위에 있다 — 아래 깔린 요소를 보면 안 된다 (실험: 어두운 알림의 흰 글을 그 아래 밝은 카드와
+        // 견줘 '대비 1.05:1'로 알렸고, 고칠 수 없는 지적이라 에이전트가 디자인 점검을 네 번 되풀이하다 알림을 바꿔 피했다)
+        const own = parse(getComputedStyle(el).backgroundColor); if (own && own.a > 0.5) return null;
         const r = el.getBoundingClientRect(), x = r.left + Math.min(r.width / 2, 24), y = r.top + Math.min(r.height / 2, 10);
         if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return null;
         for (const e of document.elementsFromPoint(x, y)) {
@@ -592,14 +595,25 @@ def main() -> int:
     view = QWebEngineView()
     view.setPage(Page(view))
     view.show()
-    kept: list = []  # 지난 페이지·프로필 — 끝날 때까지 붙잡아 둔다 (쓰는 중에 지우면 엔진이 죽는다)
+    kept: list = []  # 자기 신호를 처리하는 중인 객체 — 그 처리 중에 지우면 엔진이 죽는다
+
+    def retire(old_page, old_prof):
+        """다 쓴 페이지와 그 비공개 프로필을 지운다 — 페이지가 먼저, 페이지가 사라진 뒤 프로필 (거꾸로면 엔진이 경고하고 프로필이 남는다).
+        비공개 프로필마다 렌더러 프로세스가 하나씩 뜬다 — 예전에는 끝날 때까지 붙잡아 두어, 화면 케이스가 40개면 렌더러 40개가 동시에
+        떠 있었다 (실험: 검증 중 QtWebEngineProcess 가 2~3초마다 하나씩 늘었다)."""
+        if old_prof is not None:
+            old_page.destroyed.connect(old_prof.deleteLater)
+        old_page.deleteLater()
 
     def fresh_page():
         """새 비공개 프로필의 페이지 — 저장소가 비어 있다 (같은 주소의 앞 케이스가 남긴 기록이 보이지 않게)."""
         prof = QWebEngineProfile(view)  # 이름 없는 프로필은 디스크에 남기지 않는 비공개 프로필
         page = Page(prof, view)
-        kept.extend([view.page(), prof])
+        page._wb_prof = prof
+        old = view.page()
         view.setPage(page)
+        # 지금은 옛 페이지의 신호(로드 완료·스크립트 결과)를 처리하는 중일 수 있다 — 화면에서 뗀 뒤, 남은 신호가 다 지나간 다음에 지운다
+        QTimer.singleShot(2000, lambda: retire(old, getattr(old, "_wb_prof", None)))
 
     def cdp_send(method, params=None, cb=None):
         cov["seq"] += 1
@@ -693,8 +707,9 @@ def main() -> int:
                 pass
             ws = cov["ws"]
             cov["ws"] = None
-            kept.append(ws)  # 자기 신호를 처리하는 중에 지우면 엔진이 죽는다 — 끝날 때까지 붙잡고, 닫기·다음 케이스는 다음 차례에
+            kept.append(ws)  # 자기 신호를 처리하는 중에 지우면 엔진이 죽는다 — 닫기·다음 케이스는 다음 차례에, 지우기는 그 뒤에
             QTimer.singleShot(0, lambda: (ws.close(), then()))
+            QTimer.singleShot(2000, lambda: (kept.remove(ws) if ws in kept else None, ws.deleteLater()))
         cdp_send("Profiler.takePreciseCoverage", {}, done)
         QTimer.singleShot(8000, lambda: idx == state["i"] and cov["ws"] is not None and (cov.update(ws=None), then()))
 
@@ -829,7 +844,9 @@ def main() -> int:
         .trim().replace(/\\s+/g, " ").slice(0, 40);
         const data = [...el.attributes].filter((a) => a.name.startsWith("data-"));
         const fromData = data.some((a) => a.value && t.includes(a.value));
-        const shape = el.tagName.toLowerCase() + (el.id ? "#" + el.id : "") + (data.length ? "[" + data.map((a) => a.name).sort().join(",") + "]" : "");
+        // 어느 묶음 안의 단추인지 (id 가 있는 가장 가까운 조상, 숫자는 #) — 서로 다른 목록의 같은 태그 단추를 하나로 세지 않게
+        const box = el.parentElement && el.parentElement.closest("[id]"), at = box ? "@" + box.id.replace(/[0-9]+/g, "#") : "";
+        const shape = el.tagName.toLowerCase() + (el.id ? "#" + el.id : "") + (data.length ? "[" + data.map((a) => a.name).sort().join(",") + "]" : "") + at;
         return [shape + "|" + (fromData ? "*" : t.replace(/[0-9]+/g, "#")), t || (el.id ? "#" + el.id : el.tagName.toLowerCase())]; };"""
     CONTROLS_JS = """(() => { %s const out = {};
       const q = "button, a[href], [role=button], input[type=button], input[type=submit], input[type=reset], summary, select";

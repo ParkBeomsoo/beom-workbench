@@ -35,6 +35,70 @@ def _bin(root: Path, name: str) -> bool:
     return any((b / (name + ext)).is_file() for ext in ("", ".cmd", ".ps1"))
 
 
+# 프레임워크가 개발 서버·빌드 때 만들어 두는 타입 파일 — (실행 파일, 만들어지는 파일, 만드는 명령). git 에 올리지 않는 파일이라 새로 받은
+# 폴더(별도 작업 폴더·새 clone)에는 없어, 타입 검사가 이 프로젝트와 상관없는 오류(이미지 모듈 선언 없음 등)로 실패했다
+# (실험: 별도 작업 폴더의 Next.js BO 에 next-env.d.ts 가 없어 기존 화면의 svg import 가 모두 오류로 나왔다 — 원래 폴더에서는 통과).
+TYPEGEN = (("next", "next-env.d.ts", "next typegen"),
+           ("nuxi", ".nuxt/tsconfig.json", "nuxi prepare"),
+           ("svelte-kit", ".svelte-kit/tsconfig.json", "svelte-kit sync"),
+           ("astro", ".astro/types.d.ts", "astro sync"))
+
+
+def missing_generated(root: Path) -> list[str]:
+    """tsconfig 가 직접 가리키는데(files·include 의 glob 아닌 경로, extends) 없는 파일 중 git 이 무시하는 것 — 프레임워크가 개발 서버·빌드
+    때 만드는 생성 파일이라 새로 받은 폴더에는 없다. 프레임워크 목록 없이 tsconfig 와 git 만으로 찾는다."""
+    try:
+        raw = (root / "tsconfig.json").read_text(encoding="utf-8-sig")
+    except OSError:
+        return []
+    # JSONC — 주석과 끝 쉼표를 걷어 낸다 (글자열 안의 // 는 그대로: "a//b" 같은 경로를 깨지 않게 글자열을 먼저 건너뛴다)
+    txt = re.sub(r'"(?:[^"\\]|\\.)*"|//[^\n]*|/\*.*?\*/', lambda m: m.group(0) if m.group(0).startswith('"') else "", raw, flags=re.S)
+    txt = re.sub(r",(\s*[}\]])", r"\1", txt)
+    try:
+        conf = json.loads(txt)
+    except ValueError:
+        return []
+    ext = conf.get("extends")
+    cands = [*(conf.get("files") or []), *(conf.get("include") or []), *([ext] if isinstance(ext, str) else ext or [])]
+    out = []
+    for c in cands:
+        if not isinstance(c, str) or any(ch in c for ch in "*?[{") or not c.startswith((".", "/")) and "/" not in c and "." not in c:
+            continue  # glob·패키지 이름(extends 의 "@tsconfig/…")은 파일 경로가 아니다
+        p = (root / c).resolve()
+        try:
+            p.relative_to(root.resolve())
+        except ValueError:
+            continue
+        if p.exists():
+            continue
+        rel = p.relative_to(root.resolve()).as_posix()
+        ign = subprocess.run(["git", "-C", str(root), "check-ignore", "-q", "--no-index", rel], capture_output=True)
+        if ign.returncode == 0:
+            out.append(rel)
+    return out
+
+
+def _typegen(root: Path) -> str | None:
+    """타입 검사 전에 돌릴 프레임워크 타입 생성 명령 — tsconfig 가 가리키는 생성 파일이 없을 때(missing_generated) 그 파일을 만드는
+    명령을 알면. 만드는 명령은 프레임워크 지식이라 TYPEGEN 에 있는 것만 — 모르는 생성 파일은 결과에 그 사실을 적는다(_typegen_note)."""
+    missing = missing_generated(root)
+    for exe, made, cmd in TYPEGEN:
+        if made in missing and _bin(root, exe):
+            return cmd
+    return None
+
+
+def _typegen_note(root: Path) -> str | None:
+    """만드는 명령을 모르는 생성 파일이 없을 때 — 타입 오류가 이번 변경 때문이 아닐 수 있다는 사실을 결과에 남긴다."""
+    known = {made for exe, made, _ in TYPEGEN if _bin(root, exe)}
+    left = [m for m in missing_generated(root) if m not in known]
+    if not left:
+        return None
+    return (f"tsconfig 가 가리키는 생성 파일이 없다: {', '.join(left[:5])} (git 이 무시하는 파일 — 프레임워크가 개발 서버·빌드 때 만든다). "
+            "이 파일이 없어 나는 타입 오류는 이번 변경과 상관없을 수 있다 — 그 프레임워크의 타입 생성 명령으로 만들거나, 원래 폴더에서 같은 "
+            "검사가 통과하는지 견주어 이번 변경에서 난 오류만 고친다")
+
+
 def _scripts(root: Path) -> dict:
     try:
         return json.loads((root / "package.json").read_text(encoding="utf-8-sig")).get("scripts") or {}
@@ -98,10 +162,12 @@ def command(root: Path, kind: str, task: str, paths: list[str], name: str) -> st
                 return "node --test" + (f' --test-name-pattern="{name}"' if name else "") + (f" {p}" if p else "")
             return None
         if task == "typecheck":
+            gen = _typegen(root)
+            pre = f"{gen} && " if gen else ""
             if sc.get("typecheck"):
-                return _pm_run(root, "typecheck", [])
+                return pre + _pm_run(root, "typecheck", [])
             if (root / "tsconfig.json").is_file() and _bin(root, "tsc"):
-                return "tsc --noEmit"
+                return pre + "tsc --noEmit"
             return None
         if task == "lint" and paths and _bin(root, "eslint"):
             return "eslint " + p  # 바뀐 파일만 — 스크립트는 파일을 받는지 알 수 없다
@@ -151,12 +217,14 @@ def command(root: Path, kind: str, task: str, paths: list[str], name: str) -> st
                 "build": "go build ./...", "lint": "go vet ./..."}.get(task)
     if kind == "maven":
         wrap = (root / "mvnw.cmd").is_file() if os.name == "nt" else (root / "mvnw").is_file()
-        m = ("mvnw.cmd" if os.name == "nt" else "sh ./mvnw") if wrap else "mvn"  # Windows 에서 올린 저장소는 실행 권한이 없기 쉽다
+        # 래퍼는 경로를 밝혀 부른다(.\mvnw.cmd) — 에이전트(Claude Code) 환경의 NoDefaultCurrentDirectoryInExePath 는 현재 폴더 실행 파일을 이름만으로
+        # 찾지 않게 하는 보안 설정이라, 'mvnw.cmd' 만 적으면 "명령을 찾을 수 없음"으로 빌드가 실패했다 (그 설정은 끄지 않는다)
+        m = (".\\mvnw.cmd" if os.name == "nt" else "sh ./mvnw") if wrap else "mvn"  # Windows 에서 올린 저장소는 실행 권한이 없기 쉽다
         one = f' -Dtest="{name}" -Dsurefire.failIfNoSpecifiedTests=false' if name else ""  # 여러 모듈이면 그 테스트가 없는 모듈도 있다
         return {"test": f"{m} -q test{one}", "build": f"{m} -q package -DskipTests", "typecheck": f"{m} -q compile"}.get(task)
     if kind == "gradle":
         wrap = (root / "gradlew.bat").is_file() if os.name == "nt" else (root / "gradlew").is_file()
-        g = ("gradlew.bat" if os.name == "nt" else "sh ./gradlew") if wrap else "gradle"
+        g = (".\\gradlew.bat" if os.name == "nt" else "sh ./gradlew") if wrap else "gradle"  # 경로를 밝혀 (위 Maven 과 같은 까닭)
         return {"test": f"{g} test" + (f' --tests "{name}"' if name else ""), "build": f"{g} build -x test",
                 "typecheck": f"{g} compileJava"}.get(task)
     if kind == "dotnet":
@@ -351,7 +419,9 @@ def run_task(settings, run: dict, task: str, *, path: str = "", paths: list[str]
     left = _drop_test_leftovers(base, files_before) if files_before is not None else []
     if left and run is not None:
         inbox.log(settings, run["id"], "note", tone="warn", text="테스트가 대상 폴더에 남긴 파일을 지웠습니다: " + ", ".join(left[:5]))
+    gen_note = _typegen_note(root) if task == "typecheck" and not all(r["ok"] for r in results) else None
     return {"ok": all(r["ok"] for r in results), "task": task, "results": results,
+            **({"generated_missing": gen_note} if gen_note else {}),
             **({"cleaned": cleaned} if cleaned else {}),
             **({"test_leftovers": left, "note": "테스트가 대상 폴더에 파일을 남겨 .beom/test-leftovers 로 옮겼다 (" + ", ".join(left[:5]) + ") — 테스트는 임시 폴더"
                 "(pytest 의 tmp_path·os.tmpdir() 등)를 써야 한다. 앱이 실행 중 만드는 데이터 파일이면 테스트에서 그 경로를 임시 폴더로 "
@@ -701,7 +771,7 @@ def changed_code(settings, run: dict, root: Path) -> list[str]:
     if not base:
         return []
     try:
-        files = Checkpoints(inbox.run_dir(settings, run["id"]), run["target_root"]).changes(base).get("files") or []
+        files = Checkpoints(inbox.run_dir(settings, run["id"]), run["target_root"]).changes(base, detail=False).get("files") or []
     except Exception:  # noqa: BLE001
         return []
     top = Path(run["target_root"]).resolve()
@@ -724,17 +794,13 @@ def _start_checkpoint(settings, run: dict) -> str | None:
 
 
 def _existed(settings, run: dict, rel: str) -> bool | None:
-    """실행을 시작할 때 있던 경로인가 — 시작 전 체크포인트 기준. 모르면 None."""
-    from beom_workbench.core import checkpoints, inbox
-    cid = _start_checkpoint(settings, run)
-    if not cid:
+    """실행을 시작할 때 있던 경로인가 — 모르면 None. 폴더 안 저장소 속 파일까지 (inbox.files_at_start 와 같은 판정)."""
+    from beom_workbench.core import inbox
+    files = inbox.files_at_start(settings, run)
+    if files is None:
         return None
-    shadow = inbox.run_dir(settings, run["id"]) / "shadow.git"
-    try:
-        out = checkpoints._git(shadow, Path(run["target_root"]), "ls-tree", "--name-only", cid, "--", rel, check=False)
-    except (OSError, ToolError):
-        return None
-    return bool(out.stdout.strip())
+    rel = rel.replace("\\", "/").strip("/")
+    return rel in files or any(f.startswith(rel + "/") for f in files)
 
 
 def _snapshot_skips(rel: str) -> bool:

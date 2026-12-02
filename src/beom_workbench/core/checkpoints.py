@@ -5,12 +5,36 @@
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
 from beom_workbench.common.response import ToolError
+
+_SCOPE = threading.local()  # 도구 호출 하나 동안 같은 변경 계산을 다시 하지 않는 메모 (scope())
+
+
+@contextlib.contextmanager
+def scope():
+    """한 번의 도구 호출 동안 같은 변경 계산(Checkpoints.changes)의 결과를 다시 쓴다. 인계 한 번이 '바뀐 파일'을 일곱 곳에서 따로 구해 한 번에 5초씩
+    같은 계산을 되풀이했다. 에이전트는 도구 결과를 기다리는 중이라 호출 동안 작업 폴더는 그대로이고, 그 호출이 폴더를 바꾸면(snapshot·되돌리기)
+    메모를 비운다. 호출이 끝나면 버린다 — 시간으로 재사용하지 않아 다음 호출은 언제나 지금 폴더를 본다."""
+    prev = getattr(_SCOPE, "memo", None)
+    _SCOPE.memo = {} if prev is None else prev
+    try:
+        yield
+    finally:
+        if prev is None:
+            _SCOPE.memo = None
+
+
+def _forget() -> None:
+    memo = getattr(_SCOPE, "memo", None)
+    if memo is not None:
+        memo.clear()
 
 # 프로그램 설명서 — 툴킷이 작업 폴더 맨 위에 만드는 공유용 문서(app/manual.py). 프로그램이 아니라서 스냅샷·변경 탭·작업 브랜치 커밋에서
 # 뺀다 (그림이 든 큰 파일이 저장소에 커밋되거나, 설명서가 자기 '바뀐 파일' 목록에 오르지 않게)
@@ -76,6 +100,7 @@ class Checkpoints:
     def snapshot(self, label: str) -> str | None:
         """지금 대상 폴더 상태를 기록. 바뀐 게 없으면 새로 만들지 않고 마지막 것을 돌려준다."""
         self.root.mkdir(parents=True, exist_ok=True)
+        _forget()  # 폴더 상태를 새로 기록한다 — 이 도구 호출에서 구해 둔 변경 계산은 낡았다
         self._init()
         _git(self.shadow, self.root, "add", "-A", ".")
         head = _git(self.shadow, self.root, "rev-parse", "-q", "--verify", "HEAD", check=False).stdout.strip()
@@ -116,18 +141,34 @@ class Checkpoints:
         _LIST_CACHE[key] = (stamp, rows)
         return [dict(r) for r in rows]
 
-    def changes(self, base: str | None = None) -> dict:
-        """처음(또는 base) 체크포인트 대비 지금 대상 폴더의 변경 — 파일 목록과 diff."""
+    def changes(self, base: str | None = None, detail: bool = True) -> dict:
+        """처음(또는 base) 체크포인트 대비 지금 대상 폴더의 변경 — 파일 목록과 diff.
+        detail=False: 어느 파일이 바뀌었나(경로·상태)만 — 줄 수·diff 본문은 만들지 않는다. 호출 열여섯 곳 중 열넷은 경로만 쓰는데(가드·린트 대상·
+        새 대화 전달 등) 저장소 여덟 개의 diff 본문까지 만드느라 한 번에 11초가 걸렸다. 화면의 변경 탭과 코드 리뷰만 본문이 필요하다."""
         cps = self.list()
         if not cps:
             return {"files": [], "diff": "", "base": None}
         base = base or cps[-1]["id"]
+        memo = getattr(_SCOPE, "memo", None)
+        key = (str(self.shadow), str(self.root), base)
+        if memo is not None:  # 이 도구 호출에서 이미 구한 같은 계산 — 본문까지 구한 것이 있으면 경로만 원하는 쪽도 그것을 쓴다
+            full = memo.get(key + (True,))
+            hit = full if full is not None else memo.get(key + (detail,))
+            if hit is not None:
+                files = [dict(f) if detail else {**f, "added": None, "removed": None} for f in hit["files"]]
+                return {**hit, "files": files, **({} if detail else {"diff": "", "truncated": False})}
+        out = self._changes(base, detail)
+        if memo is not None:
+            memo[key + (detail,)] = out
+        return {**out, "files": [dict(f) for f in out["files"]]}
+
+    def _changes(self, base: str, detail: bool) -> dict:
         self._init()
         # 화면용 비교는 따로 둔 인덱스로 — 라운드 스냅샷(실행기)과 같은 인덱스를 동시에 잠그지 않게
         idx = self.shadow / "index.view"
         _git(self.shadow, self.root, "add", "-A", ".", index=idx)
         spec = ["--", ".", *HIDDEN]
-        stat = _git(self.shadow, self.root, "diff", "--cached", "--numstat", "--no-renames", base, *spec, check=False, index=idx).stdout
+        stat = _git(self.shadow, self.root, "diff", "--cached", "--numstat", "--no-renames", base, *spec, check=False, index=idx).stdout if detail else ""
         names = _git(self.shadow, self.root, "diff", "--cached", "--name-status", "--no-renames", base, *spec, check=False,
                      index=idx).stdout
         status = {}
@@ -135,16 +176,83 @@ class Checkpoints:
             parts = line.split("\t")
             if len(parts) >= 2:
                 status[parts[-1]] = parts[0][0]
+        nested = self._nested(base)
         files = []
-        for line in stat.splitlines():
-            parts = line.split("\t")
-            if len(parts) == 3:
-                add, rem, path = parts
-                path = path.split(" => ")[-1].rstrip("}") if " => " in path else path
-                files.append({"path": path, "added": None if add == "-" else int(add), "removed": None if rem == "-" else int(rem),
-                              "status": status.get(path, "M")})
-        diff = _git(self.shadow, self.root, "diff", "--cached", "--no-renames", base, *spec, check=False, index=idx).stdout
+        if detail:
+            for line in stat.splitlines():
+                parts = line.split("\t")
+                if len(parts) == 3:
+                    add, rem, path = parts
+                    path = path.split(" => ")[-1].rstrip("}") if " => " in path else path
+                    if path in nested:
+                        continue  # 안의 저장소는 커밋 하나(gitlink)로만 남는다 — 아래에서 파일로 펼친다
+                    files.append({"path": path, "added": None if add == "-" else int(add), "removed": None if rem == "-" else int(rem),
+                                  "status": status.get(path, "M")})
+        else:
+            files = [{"path": p, "added": None, "removed": None, "status": st} for p, st in status.items() if p not in nested]
+        diff = _git(self.shadow, self.root, "diff", "--cached", "--no-renames", base, *spec, check=False, index=idx).stdout if detail else ""
+        # 안의 저장소는 서로 독립이라 함께 돌려도 된다 (git 호출이 대부분 기다림 — 여덟 개를 차례로 돌리면 8배) — 결과 순서는 그대로
+        items = list(nested.items())
+        if len(items) > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=min(4, len(items))) as pool:
+                results = list(pool.map(lambda kv: self._nested_changes(kv[0], kv[1], detail), items))
+        else:
+            results = [self._nested_changes(rel, start, detail) for rel, start in items]
+        for got, d in results:
+            files += got
+            if len(diff) < MAX_DIFF:
+                diff += d
         return {"files": files, "diff": diff[:MAX_DIFF], "truncated": len(diff) > MAX_DIFF, "base": base}
+
+    def _nested(self, base: str) -> dict[str, str | None]:
+        """대상 폴더 안의 다른 git 저장소(여러 저장소 작업 공간·별도 작업 폴더) — {상대 경로: 비교할 시작 커밋}.
+        체크포인트는 이런 저장소를 그때 커밋 하나(gitlink)로만 남겨, 저장소 안의 파일 변경(특히 커밋하지 않은 것)이 '바뀐 파일'에 하나도
+        나오지 않았다 (실험: 바꾼 파일만 린트하려다 목록이 비어 저장소 전체를 린트해 시간 초과, 라운드 끝 규칙 검사도 저장소 안을 못 봄).
+        시작 커밋: 그 체크포인트의 gitlink, 그때 없던 저장소(실행 중에 받은 것)는 원격 기본 브랜치 (inbox.files_at_start 와 같은 기준)."""
+        from beom_workbench.core import workbranch
+        out: dict[str, str | None] = {}
+        for p in workbranch.child_repos(self.root):
+            try:
+                rel = p.relative_to(self.root).as_posix()
+            except ValueError:
+                continue
+            if hidden(rel):
+                continue
+            ls = _git(self.shadow, self.root, "ls-tree", base, "--", rel, check=False).stdout.split()
+            sha = ls[2] if len(ls) >= 3 and ls[0] == "160000" else None
+            if not sha:
+                sha = next((r for r in ("origin/HEAD", "origin/main", "origin/master")
+                            if workbranch._git(p, "rev-parse", "-q", "--verify", r).returncode == 0), None)
+            out[rel] = sha
+        return out
+
+    def _nested_changes(self, rel: str, start: str | None, detail: bool = True) -> tuple[list[dict], str]:
+        """안의 저장소 하나에서 시작 커밋 대비 지금 작업 트리의 변경 (커밋한 것·안 한 것·새 파일) — 대상 폴더 기준 경로로.
+        detail=False 면 경로·상태만 (줄 수·diff 본문은 만들지 않는다)."""
+        from beom_workbench.core import workbranch
+        repo = self.root / rel
+        files: list[dict] = []
+        if not start:
+            return files, ""
+        names = workbranch._git(repo, "diff", "--name-status", "--no-renames", start, "--", timeout=300).stdout
+        status = {ln.split("\t")[-1]: ln.split("\t")[0][:1] for ln in names.splitlines() if "\t" in ln}
+        if detail:
+            stat = workbranch._git(repo, "diff", "--numstat", "--no-renames", start, "--", timeout=300).stdout
+            for ln in stat.splitlines():
+                parts = ln.split("\t")
+                if len(parts) == 3:
+                    add, rem, path = parts
+                    files.append({"path": f"{rel}/{path}", "added": None if add == "-" else int(add),
+                                  "removed": None if rem == "-" else int(rem), "status": status.get(path, "M")})
+        else:
+            files += [{"path": f"{rel}/{p}", "added": None, "removed": None, "status": st} for p, st in status.items()]
+        for path in workbranch._git(repo, "ls-files", "--others", "--exclude-standard", timeout=300).stdout.splitlines():
+            if path.strip():
+                files.append({"path": f"{rel}/{path.strip()}", "added": None, "removed": 0, "status": "A"})
+        diff = workbranch._git(repo, "diff", "--no-renames", f"--src-prefix=a/{rel}/", f"--dst-prefix=b/{rel}/", start, "--",
+                               timeout=300).stdout if detail else ""
+        return files, diff
 
     def found_at(self, base: str, needles: list[str]) -> set[str]:
         """그 체크포인트의 파일들에 있던 글자 — 찾는 글 중 어느 것이 그때 이미 있었나 (git grep 한 번)."""
@@ -160,17 +268,37 @@ class Checkpoints:
     def revert_paths(self, base: str, paths: list[str]) -> list[str]:
         """파일 몇 개만 그 체크포인트 상태로 — 그때 없던 파일은 지운다. 툴킷 작업 파일(.beom)은 건드리지 않는다."""
         done = []
+        _forget()  # 파일을 되돌린다 — 구해 둔 변경 계산은 낡았다
+        nested = self._nested(base) if any("/" in str(r) for r in paths) else {}
         for rel in paths:
             if hidden(rel):
                 continue
             target = (self.root / rel).resolve()
-            if not str(target).startswith(str(self.root.resolve())) or target == self.root.resolve():
+            if not target.is_relative_to(self.root.resolve()) or target == self.root.resolve():  # 문자열 접두어가 아니라 경로 경계로 (app 과 app2 를 가른다)
                 continue
+            top = next((n for n in nested if str(rel).startswith(n + "/")), None)
+            if top is not None:
+                # 안의 저장소 파일 — 체크포인트에는 커밋 하나로만 있어 그 저장소의 시작 커밋에서 되살린다 (체크포인트에 없다고 지우면
+                # 원래 있던 파일을 지운다). 시작 커밋을 모르면 손대지 않는다
+                start, inner = nested[top], str(rel)[len(top) + 1:]
+                if not start:
+                    continue
+                from beom_workbench.core import workbranch
+                repo = self.root / top
+                if workbranch._git(repo, "cat-file", "-e", f"{start}:{inner}").returncode == 0:
+                    if workbranch._git(repo, "checkout", "-q", start, "--", inner).returncode == 0:
+                        done.append(rel)
+                elif target.is_file():
+                    target.unlink()
+                    done.append(rel)
+                continue
+            # 실제로 되돌린 것만 센다 — 폴더(따로 쓰는 저장소 등)처럼 되돌릴 수 없는 것을 '되돌렸다'고 알리면 에이전트가 없는 일을 믿는다
             if _git(self.shadow, self.root, "cat-file", "-e", f"{base}:{rel}", check=False).returncode == 0:
-                _git(self.shadow, self.root, "checkout", "-q", base, "--", rel)
+                if _git(self.shadow, self.root, "checkout", "-q", base, "--", rel, check=False).returncode == 0:
+                    done.append(rel)
             elif target.is_file():
                 target.unlink()
-            done.append(rel)
+                done.append(rel)
         return done
 
     def restore(self, checkpoint: str) -> dict:
@@ -185,7 +313,7 @@ class Checkpoints:
         added = [rel for rel in added if not hidden(rel)]
         for rel in added:
             p = (self.root / rel)
-            if p.is_file() and str(p.resolve()).startswith(str(self.root.resolve())):
+            if p.is_file() and p.resolve().is_relative_to(self.root.resolve()):  # 경로 경계로 — 접두어만 같은 옆 폴더의 파일을 지우지 않는다
                 p.unlink()
         _git(self.shadow, self.root, "checkout", "-q", checkpoint, "--", ".", *HIDDEN)
         after = self.snapshot("되돌림")

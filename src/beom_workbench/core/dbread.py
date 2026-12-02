@@ -123,8 +123,12 @@ def _props_tree(text: str) -> dict:
     return tree
 
 
-def _line_of(text: str, needle: str) -> int:
-    i = text.find(needle)
+def _line_of(text: str, needle: str, start: int = 0) -> int:
+    """needle 이 처음 나오는 줄 — start(그 설정 문서가 시작하는 글자 위치)부터 찾는다. 같은 주소가 여러 프로필 문서에 있으면 처음부터
+    찾을 때 늘 첫 프로필의 줄을 가리켜, 다른 프로필의 접속이 엉뚱한 줄(다른 프로필 구역)로 보였다."""
+    i = text.find(needle, start)
+    if i < 0 and start:
+        i = text.find(needle)
     return text.count("\n", 0, i) + 1 if i >= 0 else 0
 
 
@@ -176,6 +180,64 @@ def _envfile(folder: Path) -> dict[str, str]:
     return got
 
 
+def _flat(node, prefix: str = "") -> dict[str, str]:
+    """설정 트리 → 점으로 이은 키 {a.b.c: 값} (Spring 이 ${a.b.c} 로 찾는 이름)."""
+    out: dict[str, str] = {}
+    if isinstance(node, dict):
+        for k, v in node.items():
+            out.update(_flat(v, f"{prefix}{k}." if not isinstance(v, (str, int, float, bool)) and v is not None else ""))
+            if isinstance(v, (str, int, float, bool)):
+                out[f"{prefix}{k}"] = str(v)
+    return out
+
+
+def _imports(doc: dict, envf: dict[str, str]) -> dict[str, str]:
+    """설정 문서가 불러오는 파일의 값 — Spring 의 spring.config.import(optional:file:${user.home}/… 등). 비밀번호를 저장소 밖 로컬 파일에
+    두고 이렇게 불러오는 프로젝트가 많다 — 그 파일을 보지 않으면 접속 정보의 ${…} 를 풀지 못해 개발 DB 를 읽지 못했다.
+    값은 툴킷 안에서만 쓴다 (_secret — 에이전트에 주지 않는다)."""
+    import yaml
+    try:
+        spec = ((doc.get("spring") or {}).get("config") or {}).get("import")
+    except AttributeError:
+        spec = None
+    if spec is None:
+        flat = doc.get("spring.config.import") if isinstance(doc, dict) else None
+        spec = flat
+    items = spec if isinstance(spec, list) else [x for x in str(spec or "").split(",")]
+    got: dict[str, str] = {}
+    for raw in items:
+        s = re.sub(r"^\s*optional:", "", str(raw)).strip()
+        if not s.startswith("file:"):
+            continue  # classpath:·configserver: 등은 이 PC 의 파일이 아니다
+        s = s[5:]
+        s = re.sub(r"\$\{user\.home\}", str(Path.home()).replace("\\", "/"), s)
+        s = re.sub(r"\$\{([\w.\-]+)(?::([^}]*))?\}", lambda m: os.environ.get(m.group(1)) or envf.get(m.group(1)) or (m.group(2) or ""), s)
+        p = Path(os.path.expanduser(s))
+        # 설정 형식 파일만 — 저장소 설정이 아무 로컬 파일(~/.aws/credentials·키 파일)이나 불러오게 적혀 있어도 그 값을 꺼내 쓰지 않는다
+        from beom_workbench.core import classify as _cls
+        if p.suffix.lower() not in (".properties", ".yml", ".yaml", ".env") or _cls.classify(p.as_posix())[0] == "secret" \
+                and p.suffix.lower() != ".env":
+            continue
+        try:
+            if not p.is_file() or p.stat().st_size > 1_000_000:
+                continue
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if p.suffix.lower() in (".yml", ".yaml"):
+            try:
+                for d in yaml.safe_load_all(text):
+                    got.update(_flat(d))
+            except yaml.YAMLError:
+                continue
+        else:  # .properties · .env 꼴 (키=값)
+            for ln in text.splitlines():
+                m = re.match(r"\s*(?:export\s+)?([\w.\-]+)\s*[=:]\s*(.*)$", ln)
+                if m and not ln.lstrip().startswith(("#", "!")):
+                    got[m.group(1)] = m.group(2).strip().strip("'\"")
+    return got
+
+
 def discover(roots: list[Path]) -> list[dict]:
     """프로젝트 설정의 DB 접속 — [{id, kind, profile, host, port, database, schema, user, at, has_password, prod?, unsupported?,
     _secret}]. 같은 접속(종류·호스트·포트·DB·사용자)은 하나로 — 처음 나온 자리를 at 에. _secret 는 툴킷만 쓴다 (에이전트에 주지 않는다)."""
@@ -191,9 +253,15 @@ def discover(roots: list[Path]) -> list[dict]:
             continue
         envf = _envfile(f.parent)
         docs: list = []
+        starts: list[int] = []  # 문서마다 파일 안에서 시작하는 글자 위치 (접속이 적힌 줄을 그 문서 안에서 찾는다)
         if f.suffix.lower() in (".yml", ".yaml"):
             try:
-                docs = [d for d in yaml.safe_load_all(text) if isinstance(d, dict)]
+                nodes = list(yaml.compose_all(text, Loader=yaml.SafeLoader))  # 문서마다 시작 위치 (파서가 아는 그대로)
+                for i, d in enumerate(yaml.safe_load_all(text)):
+                    if isinstance(d, dict):
+                        docs.append(d)
+                        node = nodes[i] if i < len(nodes) else None
+                        starts.append(node.start_mark.index if node is not None else 0)
             except yaml.YAMLError:
                 continue
         elif f.name.lower().startswith(".env"):
@@ -206,12 +274,17 @@ def discover(roots: list[Path]) -> list[dict]:
             docs = [{"url": v} for k, v in env.items() if re.search(r"(DATABASE|DB)_?URL$", k, re.I)]
         else:
             docs = [_props_tree(text)]
-        for doc in docs:
+        base_env = envf
+        for n, doc in enumerate(docs):
+            start = starts[n] if n < len(starts) else 0
+            # 이 문서(프로필)가 불러오는 로컬 설정 파일의 값은 계정(사용자 이름·비밀번호)의 ${…} 에만 — 접속 주소(호스트)에 넣지 않는다:
+            # 불러온 파일의 값이 주소에 들어가면 그 값이 엉뚱한 서버로 나갈 수 있다
+            envf = {**base_env, **_imports(doc, base_env)}
             prof = "default" if f.name.lower().startswith(".env") else _profile(doc, f.name)
             if f.name.lower().startswith(".env") and f.name != ".env":
                 prof = f.name[5:] or "default"
             for _path, url, sib in _walk_cfg(doc):
-                url, ok_url = _env(url, envf)
+                url, ok_url = _env(url, base_env)
                 if not ok_url or not url:
                     continue
                 c = _parse_url(url)
@@ -221,15 +294,26 @@ def discover(roots: list[Path]) -> list[dict]:
                 pw, known = _env(str(sib.get("password") or c.get("password") or ""), envf)
                 rel = next((f.relative_to(t).as_posix() for t in tops if f.is_relative_to(t)), f.as_posix())
                 rel_top = next((t for t in tops if f.is_relative_to(t)), None)
-                where = f"{rel}:{_line_of(text, url.split('?')[0][-40:]) or 1}"
-                cid = _cid(c.get("kind"), c.get("host"), c.get("port"), c.get("database"), user, prof)
+                where = f"{rel}:{_line_of(text, url.split('?')[0][-40:], start) or 1}"
+                # 같은 접속(종류·호스트·포트·DB·사용자)은 프로필이 달라도 하나다 — 프로필마다 따로 두면, 비밀번호를 로컬 파일에서 불러오는
+                # 프로필(local)과 배포 환경 변수로 받는 프로필(dev)이 같은 DB 인데 둘로 보여, 비밀번호를 풀지 못한 쪽을 고른 에이전트가 읽지 못했다
+                cid = _cid(c.get("kind"), c.get("host"), c.get("port"), c.get("database"), user)
+                names = " ".join(str(x) for x in (prof, c.get("host"), c.get("database"), f.name))
+                has_pw = bool(pw) and known
                 if cid in seen:
+                    old = seen[cid]
+                    have = [p.strip() for p in old["profile"].split(",") if p.strip()]
+                    old["profile"] = ",".join(dict.fromkeys(have + [p.strip() for p in str(prof).split(",") if p.strip()]))
+                    if PROD_RX.search(names):
+                        old["prod"] = True  # 합친 프로필 중 하나라도 운영이면 운영으로 본다 (읽기 안전 쪽)
+                    if has_pw and not old["has_password"]:  # 비밀번호를 푼 프로필의 것을 쓴다 — 같은 서버·DB·계정이다
+                        old.update(at=where, has_password=True,
+                                   _secret={"password": pw, "folder": str(f.parent), "top": str(rel_top or "")})
                     continue
                 item = {"id": cid, "kind": c.get("kind"), "profile": prof,
                         **{k: c[k] for k in ("host", "port", "database", "schema") if c.get(k)},
-                        **({"user": user} if user else {}), "at": where, "has_password": bool(pw) and known,
+                        **({"user": user} if user else {}), "at": where, "has_password": has_pw,
                         "_secret": {"password": pw, "folder": str(f.parent), "top": str(rel_top or "")}}
-                names = " ".join(str(x) for x in (prof, c.get("host"), c.get("database"), f.name))
                 if PROD_RX.search(names):
                     item["prod"] = True
                 if c.get("unsupported") or c.get("kind") not in ("postgresql", "mysql", "sqlite"):

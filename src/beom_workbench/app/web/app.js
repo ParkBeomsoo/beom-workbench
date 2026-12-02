@@ -661,6 +661,16 @@ function renderHome() {
               ? ` 커밋하지 않은 변경 ${d.git.dirty}개는 실험이라 가져가지 않고 stash 에 보관합니다 (나중에 그 브랜치에서 git stash pop).`
               : ` 커밋하지 않은 변경 ${d.git.dirty}개는 새 브랜치의 첫 커밋으로 따로 담깁니다.`) : "") }),
       h("label", { class: "fnt" }, h("span", { text: "새 브랜치에서 작업" }), toggle(d.new_branch !== false, (v) => { d.new_branch = v; renderHome(); }))) : null,
+    // 격리 작업 — 고칠 저장소를 고르면 원래 체크아웃(지금 브랜치·커밋 안 된 변경·다른 작업)은 그대로 두고, 같은 저장소의 별도 작업 폴더(git worktree)에서 일한다
+    d.git && d.git.workspace && d.target_root && S.mode !== "plan" && d.new_branch !== false ? h("div", { class: "fnote git" }, ico("branch"),
+      h("div", { class: "nl" },
+        h("span", { text: "별도 작업 폴더에서 고칠 저장소 — 고르면 같은 저장소에 두 번째 작업 폴더(git worktree)를 열어 feature/작업명 브랜치에서 일합니다. 원래 폴더의 지금 브랜치·커밋 안 된 변경은 그대로이고(원래 폴더는 읽기만), 작업 브랜치는 원래 저장소에 남아 거기서 checkout·병합할 수 있습니다. 같은 이름의 브랜치가 있으면 이어서 씁니다. 고르지 않으면 위처럼 원래 폴더에서. • 는 지금 다른 브랜치이거나 커밋 안 된 변경이 있는 저장소입니다." }),
+        h("div", { class: "seg isolate" }, ...(d.git.all || []).map((r) => {
+          const on = (d.isolate || []).includes(r.name);
+          return h("button", { class: on ? "on" : "", title: `지금 ${r.branch || "브랜치 아님"}${r.dirty ? ` · 커밋 안 된 변경 ${r.dirty}개` : ""}`,
+            onclick: () => { d.isolate = on ? (d.isolate || []).filter((x) => x !== r.name) : [...(d.isolate || []), r.name]; renderHome(); } },
+            r.name + (r.dirty || (r.branch && !["main", "master"].includes(r.branch)) ? " •" : ""));
+        })))) : null,
     (d.needs || []).length && d.target_root ? h("div", { class: "fnote needs" }, ico("alert"),
       h("div", { class: "nl" }, h("span", { text: "빌드에 필요한데 이 PC 에 없는 것 — 시작 전에 설치하면 작업 중간에 막히지 않습니다" }),
         ...d.needs.map((n) => h("div", { class: "ni" }, h("b", { text: n.name }), h("span", { text: ` ${n.why} · ${n.repos.join(", ")}` }),
@@ -883,6 +893,7 @@ async function create() {
   const payload = { mode: S.mode, request: d.request, target_root: d.target_root, context_dir: d.context_dir, source: d.source,
     feature: d.feature, agent: d.agent, model: d.model, effort: d.effort, confirm_at: d.confirm_at, manual: !!d.manual && MANUAL_MODES.includes(S.mode), depth: d.depth || "standard", attachments: d.attachments || [], max_rounds: d.max_rounds, auth: d.auth,
     plan_approval: d.plan_approval === true || d.plan_approval === "true", policy: d.policy || S.policy, new_branch: d.new_branch !== false,
+    isolate: d.git && d.git.workspace && d.new_branch !== false && S.mode !== "plan" ? (d.isolate || []) : [],
     sandbox: (d.agent === "codex" ? d.codex_sandbox : d.sandbox) ?? null,
     name: d.name || autoName(d.request || d.feature), auto_name: !d.name };  // 같은 요청으로 새 작업이면 원래 이름
   S.preparing = true; renderHome();
@@ -1464,6 +1475,13 @@ function structureList(plan) {  // 코드를 짜기 전에 정한 구조 — 파
     h("span", { class: "fr" }, x.role, x.shared || x.existing ? h("span", { class: "dmark", text: x.existing ? (x.shared ? "기존 공통 부품" : "기존 부품") : "공통" }) : null),
     h("span", { class: "fe" }, h("code", { text: x.path })))));
 }
+function screensList(plan) {  // 화면별 단추 — 화면 구성을 정할 때 함께 정한 것 (단추마다 누르는 합격 기준이 있다)
+  const items = plan.screens || [];
+  if (!items.length) return null;
+  return h("ul", { class: "follows" }, ...items.map((s) => h("li", {},
+    h("span", { class: "fr", text: s.name }),
+    h("span", { class: "fe" }, (s.controls || []).map((c) => c.name + (c.does ? " — " + c.does : "")).join(" · ")))));
+}
 function followList(plan) {  // 읽은 규칙 문서와 다른 화면에서 확인한 규칙 — 규칙마다 근거(파일:줄)
   const docs = plan.rules_checked || [], rules = plan.follows || [];
   if (!docs.length && !rules.length) return null;
@@ -1574,6 +1592,7 @@ function startDetails(plan) {
       ...researchGroups(plan.research)) : null,
     (plan.decisions || []).some((d) => d.settled) ? sec("앞에서 정한 것", "이미 승인한 결정 — 그대로 따릅니다", decisionTable(plan, true, "settled")) : null,
     structureList(plan) ? sec("구조와 공통 부품", "파일마다 맡는 일 — 공통 부품은 먼저 만들어 여러 곳에서 씁니다", structureList(plan)) : null,
+    screensList(plan) ? sec("화면과 단추", "화면마다 누르는 것 — 단추마다 눌러 보는 합격 기준이 있습니다", screensList(plan)) : null,
     followList(plan) ? sec("기존 규칙 따름", "규칙 문서와 다른 화면들에서 확인한 방식 그대로 만듭니다", followList(plan)) : null,
     layoutList(plan) ? sec("폴더 구조", "", layoutList(plan)) : null,
     h("div", { class: "cf left" }, h("span", { class: "hint", text: "개발자용 — 합격 기준(입력·기대값)과 단계별 파일·명령을 직접 고칩니다" }),
@@ -1612,6 +1631,7 @@ function planCard(plan, asking) {
     lookList(plan) ? h("div", { class: "ssec" }, h("div", { class: "sh" }, h("b", { text: "디자인 컨셉" })), lookList(plan)) : null,
     followList(plan) ? h("div", { class: "ssec" }, h("div", { class: "sh" }, h("b", { text: "기존 규칙 따름" })), followList(plan)) : null,
     structureList(plan) ? h("div", { class: "ssec" }, h("div", { class: "sh" }, h("b", { text: "구조와 공통 부품" })), structureList(plan)) : null,
+    screensList(plan) ? h("div", { class: "ssec" }, h("div", { class: "sh" }, h("b", { text: "화면과 단추" })), screensList(plan)) : null,
     layoutList(plan) ? h("div", { class: "ssec" }, h("div", { class: "sh" }, h("b", { text: "폴더 구조" })), layoutList(plan)) : null,
     sharedList(plan) ? h("div", { class: "ssec" }, h("div", { class: "sh" }, h("b", { text: "공통 부품 변경" })), sharedList(plan)) : null,
     h("div", { class: "sub", text: `진행 순서 · ${plan.steps.length}단계` }),
@@ -1649,10 +1669,22 @@ function decisionTable(plan, bare, only) {
               for (const x of row.querySelectorAll(".opt")) x.classList.toggle("on", x === b);
             } }, pic, h("span", { class: "lt", text: o }), i === 0 && open ? h("span", { class: "rec", text: d.settled ? "앞에서 정함" : d.changed_by_user ? "바꿈" : "추천" }) : null);
           return b;
-        })), d.why ? h("div", { class: "why", text: (d.compare || []).length && !fixed ? `추천하는 까닭 — ${d.why}` : d.why }) : null,
+        })), refShots(d), d.why ? h("div", { class: "why", text: (d.compare || []).length && !fixed ? `추천하는 까닭 — ${d.why}` : d.why }) : null,
         fixed ? null : compareTable(d)));
       return row;
     }));
+}
+// 디자인 방향을 끌어낸 실제 서비스 화면 — 시안과 함께 보고, 어디서 무엇을 가져왔는지(why) 견준다
+function refShots(d) {
+  const items = Object.entries(d.ref_shots || {});
+  if (!items.length) return d.refs_none ? h("div", { class: "why", text: "참고한 실제 화면 없음 — " + d.refs_none }) : null;
+  return h("div", { class: "why" }, h("div", { text: "참고한 실제 화면" }),
+    h("div", { style: "display:flex;gap:8px;flex-wrap:wrap;margin-top:4px" }, ...items.map(([url, path]) => {
+      const pic = h("img", { alt: url, style: "width:160px;border:1px solid var(--line, #ddd);border-radius:6px" });
+      call("runImage", S.current, path).then((r) => { if (r.ok) pic.src = r.data.url; });
+      let host = url; try { host = new URL(url).host.replace(/^www\./, ""); } catch (e) { /* 주소 그대로 */ }
+      return h("figure", { style: "margin:0" }, pic, h("figcaption", { class: "f", text: host }));
+    })));
 }
 function licenseCard(L) {
   return h("div", { class: "card warn" },
@@ -2495,7 +2527,8 @@ function progressPane(p) {
     h("span", { class: "k", text: r.id }), h("span", { class: "x" }, r.text, r.target ? h("span", { class: "f", text: r.target }) : null),
     h("span", { class: "s " + (r.status === "ported" ? "ok" : r.status === "omitted" ? "" : "wait"), text: { ported: "구현됨", omitted: "제외", pending: "남음", replaced: "대체" }[r.status] || r.status })))));
   if (gates.length) p.append(h("div", { class: "sec" }, h("h4", { text: "완료 조건" }),
-    ...gates.map((g) => h("div", { class: "gate" + (g.ok ? " ok" : ""), title: g.name }, g.ok ? ico("check", "gi") : h("i"), g.label || g.name))));
+    ...gates.map((g) => h("div", { class: "gate" + (g.ok ? " ok" : ""), title: g.why ? g.name + " — " + g.why : g.name }, g.ok ? ico("check", "gi") : h("i"),
+      g.why ? h("span", {}, g.label || g.name, h("span", { class: "f", style: "display:block", text: g.why })) : (g.label || g.name)))));
   // 막지 않는 참고 — 원본에 라이선스 표기가 없을 때 (완료 조건은 아니다)
   if (D.license_note) p.append(h("div", { class: "sec" }, h("h4", { text: "참고" }), h("p", { class: "f", text: D.license_note })));
 }

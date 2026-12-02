@@ -100,11 +100,14 @@ def _diff(target: Path, base: dict) -> dict[str, tuple[list[tuple[int, int]], se
         if hashlib.sha256(now).hexdigest() == ent["sha"]:
             continue
         new_l = now.decode("utf-8", "replace").splitlines()
-        if "text" not in ent:
+        old_text = ent.get("text")
+        if old_text is None:
+            old_text = _old_text(Path(target) / rel, ent["sha"])
+        if old_text is None:
             out[rel] = ([(1, max(1, len(new_l)))], None)
             continue
         ranges, added = [], set()
-        old_l = ent["text"].splitlines()
+        old_l = old_text.splitlines()
         sm = difflib.SequenceMatcher(None, old_l, new_l, autojunk=False)
         for tag, i1, i2, j1, j2 in sm.get_opcodes():
             if tag == "equal":
@@ -117,6 +120,33 @@ def _diff(target: Path, base: dict) -> dict[str, tuple[list[tuple[int, int]], se
         if ranges:
             out[rel] = (ranges, added)
     return out
+
+
+def _old_text(p: Path, sha: str, depth: int = 40) -> str | None:
+    """원문을 남기지 않은 파일(크기 한도로 지문만 기록)의 시작 때 원문 — 그 파일이 든 git 저장소의 기록에서 지문(sha256)이 정확히 같은
+    버전을 찾는다. 지문으로 맞춰 보므로 짐작이 아니다. 못 찾으면 None (그때만 파일 전체를 바뀐 것으로 본다).
+    원문이 없다고 파일 전체를 바뀐 것으로 보던 탓에, 큰 작업 공간에서 필드 몇 줄을 더한 엔티티의 모든 메서드가 '바꾼 기존 함수'가 되고
+    그 메서드들을 부르는 기존 코드 15곳이 '확인 안 된 영향'으로 사용자 확인 항목에 올랐다."""
+    import subprocess
+
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.quotepath=off", *args], cwd=str(p.parent),
+                              capture_output=True, timeout=60)
+
+    try:
+        top = git("rev-parse", "--show-toplevel").stdout.decode("utf-8", "replace").strip()
+        if not top:
+            return None
+        inner = p.resolve().relative_to(Path(top).resolve()).as_posix()
+        revs = git("log", "--format=%H", f"-n{depth}", "--", f":(top){inner}").stdout.decode().split()
+        for ref in [":" + inner, *[f"{r}:{inner}" for r in revs]]:  # 색인(스테이지)에 둔 것도 본다
+            # 작업 폴더에 꺼낼 때와 같은 변환(줄바꿈 등)을 거친 내용과 저장소 그대로의 내용 — 지문은 작업 폴더의 파일로 잰 것이다
+            for data in (git("cat-file", "--filters", ref).stdout, git("cat-file", "-p", ref).stdout):
+                if data and hashlib.sha256(data).hexdigest() == sha:
+                    return data.decode("utf-8", "replace")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return None
 
 
 def _abs(target: Path, rel: str) -> Path:

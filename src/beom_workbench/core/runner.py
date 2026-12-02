@@ -359,6 +359,9 @@ RULES = """너는 beom-workbench 툴킷의 자동 실행 단계에서 일하는 
   expect — "status"(CLI 는 종료 코드, HTTP 는 상태 코드, 함수는 "ok"(정상 반환)·"raised"(예외) — 숫자 아님),
   "body"(출력·반환값 전체가 같음), "equals"({"a.b": 값} 일부 필드), "match"(정규식).
   정해진 키 밖의 키는 거절된다 (조용히 무시되면 다른 입력으로 검증되기 때문).
+- 화면 구성을 정할 때 단추도 함께 정한다 — 화면마다 사용자가 누르거나 고르는 것(탭·메뉴·목록 항목·빈 화면의 첫 행동 단추, 알림·확인
+  창·입력 창의 단추와 닫기)을 계획의 screens 에 적고, 단추마다 그것을 누르고 결과를 보는 화면 케이스를 기준과 함께 둔다 (구현한 뒤에
+  케이스를 더하면 사용자가 기준을 다시 확인해야 한다).
 - 화면이 있는 작업(웹·앱 화면)은 화면 케이스도 둔다: {"name": "home", "description": "첫 화면 — 주문 버튼이 보인다",
   "screen": {"path": "/"} (서버) 또는 {"file": "index.html"} (파일 — "index.html#q=패딩"·"?q=" 처럼 조각·질의도 됨), 모바일은 screen 안에 "mobile": true, "req": "R3",
   "expect": {"visible": ["주문하기"], "selectors": ["form button"], "no_errors": true}}. 없어야 하는 것은 "absent": ["선택자"] 로
@@ -380,8 +383,8 @@ RULES = """너는 beom-workbench 툴킷의 자동 실행 단계에서 일하는 
      관련 사례의 좋은 방식을 활용하는 안과 직접 구성하는 안을 비교한다. 사례가 비교에 도움이 되고 웹을 쓸 수 있으면 실제 페이지를
      mcp__beom-workbench__wb_design_refs(urls=[…]) 로 찍어, 정보 배치·글꼴·상태 표현 중 무엇이 이 작업에도 맞는지 본다. 맞는 사례가
      없거나 다른 배치가 더 나으면 도구로 독자 시안을 만든다. 선택한 방향과 비교 이유, 활용한 사례가 있으면 출처를 '디자인 방향' 결정의 why 에 남긴다.
-  2) 정체성: 분야와 쓰는 사람에서 성격 키워드 3개를 뽑고(예: 동네 빵집 → 따뜻함·손맛·아침), 거기서 시각 언어를 정한다:
-     · 색: 분야의 분위기에서 나온 주조색 하나와 보조색 1~2개 + 의미 색 (예: 빵집은 구운 갈색과 밀 노랑, 병원은 차분한 청록). 채도가
+  2) 정체성: 분야와 쓰는 사람, 1)에서 찍어 본 실제 사례에서 성격 키워드 3개를 뽑고, 거기서 시각 언어를 정한다:
+     · 색: 분야의 분위기(찍어 본 사례들이 공통으로 쓰는 것과 이 사용자의 쓰임)에서 나온 주조색 하나와 보조색 1~2개 + 의미 색. 채도가
        높은 색은 한 화면에 하나만 넓게 쓰고, 회색은 주조색 쪽으로 살짝 기울인다 (순수 회색은 고르지 않은 티가 난다). 서로 어울리지
        않는 원색 여러 개(파랑 바탕에 분홍·초록 표지 등)는 화면을 싸 보이게 한다. 무채색 + 강조 1색은 금융·업무 도구처럼 분야가 그것을
        원할 때만. 크림·베이지 바탕 + 명조 제목 + 테라코타 강조, 보라·파랑 그라데이션은 요즘 AI 가 기본으로 고르는 모습이다 — 분야가
@@ -390,7 +393,11 @@ RULES = """너는 beom-workbench 툴킷의 자동 실행 단계에서 일하는 
        대체로 둔다. 제목 글꼴이 분야의 성격을 드러내게.
      · 사진·그림: 분야에 맞는 그림을 쓴다 — 직접 그린 인라인 SVG 그림·패턴·아이콘(일관된 한 벌), 또는 자유 이용 사진(출처 남김).
        상품·음식·장소가 주인공인 분야에서 그림이 하나도 없으면 실패다.
-     · 기억에 남는 요소 하나: 그 분야다운 작은 표현 하나 (예: 빵집의 '갓 구운 시간' 표시, 도서 앱의 책등 모양 목록).
+     · 기억에 남는 요소 하나: 그 분야 사람이 알아볼 작은 표현 하나 — 사례와 사용자의 쓰임에서 찾는다.
+     이 규칙은 정답을 주지 않는다 — 색·그림·요소는 이번 요청과 찍어 본 사례에서 끌어낸다 (같은 분야라도 사용자의 쓰임이 다르면
+     화면도 다르다). 시안끼리는 서로 다른 사례나 다른 근거에서 나와야 한다. 찍은 사례의 주소는 '디자인 방향' 결정의 refs 에,
+     시안마다 어느 사례의 무엇을 가져왔는지는 why 에 적는다 — 툴킷이 찍은 기록과 맞춰 보고, 사용자가 계획 카드에서 참고 화면과
+     시안을 함께 본다. 맞는 사례가 정말 없으면 refs_none 에 찾아본 곳과 까닭을.
      시안: 새로 만드는 화면이고 사용자가 정한 브랜드·기존 디자인이 없으면, 방향이 확실히 다른 시안 2~3개를 만든다 — 핵심 화면 한
      장씩(실제 문구·숫자, 가짜 글 없이), .beom/looks/ 의 HTML 로, 정체성(색·글꼴·그림·기억에 남는 요소)이 서로 달라야 한다.
      시안에는 요청한 기능만 그린다 (요청에 없는 기능을 그리면 사용자는 그것까지 만든다고 읽는다). 기존 제품의 디자인을 바꾸는
@@ -402,8 +409,7 @@ RULES = """너는 beom-workbench 툴킷의 자동 실행 단계에서 일하는 
      확인한다 — 사용자가 브랜드·디자인을 정해 주었으면(요청 문장·첨부) 시안 대신 wb_plan_set 의 design_basis 에 그
      근거를 적는다. 사용자 확인을 마지막에 받는 실행이면 시안 중 추천
      (choice)으로 구현하고, 완성 후 확인 카드에서 사용자가 시안들을 본다.
-     계획(wb_plan_set)의 look 에 이것을 사용자가 알아듣는 말로 1~2줄 쓴다 (예: "아침 빵집처럼 크림색 바탕에 구운 갈색, 빵 그림과
-     손글씨 느낌 제목"). 수치는 계획에 쓰지 않는다 — 구현할 때 디자인 토큰 파일 하나에 두고 그것만 쓴다 (색·글꼴·글자 크기 단계·
+     계획(wb_plan_set)의 look 에 이것을 사용자가 알아듣는 말로 1~2줄 쓴다 (색 분위기·그림·제목 글꼴의 느낌을 사용자의 말로). 수치는 계획에 쓰지 않는다 — 구현할 때 디자인 토큰 파일 하나에 두고 그것만 쓴다 (색·글꼴·글자 크기 단계·
      4 배수 간격·모서리). 이미 쓰는 프레임워크·컴포넌트 라이브러리·디자인 시스템이 있으면 그것이 먼저다.
   3) 화면의 주인공을 정한다: 화면마다 사용자가 가장 먼저 봐야 할 것 하나(예: 이번 달 남은 돈)를 가장 크게, 나머지는 위계를 낮춘다.
      숫자·금액은 고정폭 숫자(tabular-nums)와 단위, 표는 오른쪽 정렬, 수입·지출 같은 의미는 색만이 아니라 기호(+, −)로도.
@@ -484,6 +490,27 @@ RULES = """너는 beom-workbench 툴킷의 자동 실행 단계에서 일하는 
      무엇을 공통으로 두는가(이미 있는 것은 그대로 쓰고, 여러 곳에서 쓸 새 공통 함수·부품은 한 파일에 두어 그것을 쓰는 단계보다 앞
      단계에서 만든다). 정한 구조는 계획의 structure 에 파일마다 맡는 일 한 줄과 공통 여부로 남긴다 — 사용자가 코드를 짜기 전에 본다.
      결과가 갈리는데 정해지지 않은 것만 결정으로 — 먼저 묻고(위 '사전 설계') 계획의 decisions 에 싣는다.
+     첨부 문서가 이미 설계를 정한 문서면(요구사항·규칙·화면·시험 방법·바꿀 파일 같은 것을 정해 둔 기획서·명세) 1)·2)는 다시
+     설계하는 일이 아니라 그 문서를 지금 코드에 대조하는 일이다 — 아래 [첨부 기획 패키지] 를 따른다. 문서의 형식·절 이름·번호 체계는
+     문서마다 다르다 — 정해진 모양을 가정하지 말고 그 문서가 쓰는 말·번호를 그대로 쓴다.
+  [첨부 기획 패키지] 문서가 정한 것은 사용자가 이미 결정한 것이다. 처음부터 다시 설계하지 않는다 — 문서를 버리고 새 구조로 짜거나,
+     묻지 않고 구조·이름·테이블·화면·문구·흐름을 바꾸지 않는다. 문서를 기준으로 두고 고칠 곳만 짚는다.
+     · 요구사항: 문서가 요구사항을 정해 두었으면 그 문장(번호가 있으면 번호도)을 그대로 옮기고, 다시 쪼개거나 합치거나 고쳐 쓰지
+       않는다. 출처는 from="request" + quote(문서 문장 그대로 — 첨부 원문과 그것을 글로 바꾼 사본 모두 사용자의 말이다). 문서에 없는
+       요구사항은 만들지 않는다 — 구현에 꼭 필요한 것만 from="needed" 로.
+     · 합격 케이스: 문서에 시험 시나리오·기대 결과가 있으면 그것을 옮기고(케이스 이름에 문서의 시나리오 표시), 기대값은 문서 그대로.
+     · 계획: 문서가 바꿀 파일·새로 만들 것·순서를 정해 두었으면 steps·files·structure 는 그것을 따른다. 문서가 범위를 나눴으면
+       사용자가 고른 범위만.
+     · 할 일은 문서를 지금 코드에 대조해 검토하는 것이다:
+       ① 특이사항 — 문서가 가리키는 파일·줄·함수·테이블·코드값이 지금 코드에 없거나 달라짐, 문서끼리 어긋남(값·이름·출처가 다름),
+         문서에 빠져 구현이 막히는 값.
+       ② 검토 의견 — 문서대로 하면 이 시스템에 맞지 않거나(기존 공통 모듈·규칙·테이블 관례·화면 방식과 어긋남, 이미 있는 기능과 겹침)
+         문제가 생기는 부분(성능·데이터 정합·보안·운영). 항목마다 '무엇을 · 왜(근거: 문서 위치와 코드 '경로:줄'·규칙 문서) · 어떻게
+         고치면 좋은지' 한 줄씩. 문서 일부를 고치자는 의견이지 전체를 갈아엎는 대안이 아니다.
+       둘 다 계획 전에 한 번에 묻는다 (wb_person_ask — 항목마다 '문서대로'와 '고침' 중 추천을 골라 둔다). 사용자가 고른 것만 반영하고,
+       답이 없거나 '문서대로'면 문서대로 만든다. 의견이 많으면 영향이 큰 것부터 묻고 나머지는 인계 follow_ups 에 남긴다.
+     · 문서가 정하지 않고 남긴 질문은 문서에 추천안이 있으면 그대로 하고 계획의 decisions 에 '문서 추천대로'로 싣는다 (사용자가
+       바꿀 수 있게). 추천안도 없으면 위 '사전 설계'대로 묻는다.
   3) 기준 — 요구사항(wb_make_requirements) → 합격 케이스(.beom/cases.json → wb_port_capture). 새 디자인을 정할 때만(따를 기존 화면이
      없거나 디자인을 바꾸는 작업) 방향 비교 → 디자인 방향 시안 .beom/looks/*.html. 도움이 되는 참고 화면은 실제로 찍어 본다.
   4) 계획(wb_plan_set) — 쉬지 않고 한 번에 내고 라운드를 끝낸다. 사용자는 기준·계획·결정을 한 장으로 한 번에 확인한다.
@@ -534,6 +561,10 @@ RULES = """너는 beom-workbench 툴킷의 자동 실행 단계에서 일하는 
   값·코드를 새로 만들지 않고 명세에 있는 것으로 처리한다. 계약을 바꿔야 하면 결정으로 묻는다 (정해지면 명세도 맞춘다).
   설명이 거의 없는 README(제목 한 줄 등)를 제품 문서로 새로 쓰지 않는다 — 새 명령·실행 방법이 생겼으면 그 몇 줄만 더하고, 나머지는
   인수인계에 쓴다. 요청 밖의 설정·빌드 파일·스타일을 손보지 않는다 (검증에 꼭 필요하면 계획에 적는다).
+- 기존 코드는 요구사항에 필요한 곳만 고친다 — 요구사항이 요구하지 않는 기존 동작·공통 부품·다른 기능의 파일은 바꾸지 않는다(정리·
+  리팩터링·이름 바꾸기 포함). 고칠 기존 파일은 계획의 steps.files 에 모두 적는다 — 계획에 없던 기존 파일을 고치면 툴킷이 그 파일과 영향을
+  사용자에게 묻는다. 기존 동작이 달라지는 변경(다른 기능이 쓰는 함수·화면·응답·설정·데이터)은 계획 decisions 에 '기존 동작 변경: 무엇이
+  어떻게 달라지는지 · 영향받는 곳'으로 실어 사용자가 계획 카드에서 확인하게 한다.
 - 이번 라운드에서 할 수 있는 만큼 진행한다 (끝 보고의 모양은 위 '라운드 끝 보고')."""
 
 
@@ -550,7 +581,8 @@ RULES = _with_scaffold(RULES)
 EDIT_TOOLS_RULE = """[파일 쓰기]
 - 파일을 만들거나 고칠 때(.beom/ 아래 파일 포함)는 셸 명령(Set-Content·Out-File·here-string·echo > 등) 대신 편집 도구(Write·Edit)를 쓴다.
   편집 도구로 대상 폴더 안을 고치는 것은 (계획·승인 뒤의 제품 파일과 .beom/ 은) 묻지 않고 바로 되지만, 셸로 쓰는 것은 매번
-  사용자에게 묻는다. 계획 전·승인 전의 제품 파일과 승인 안 된 공통 부품은 툴킷이 막는다 — 셸로 돌아가 쓰지 않는다."""
+  사용자에게 묻는다. 계획 전·승인 전의 제품 파일, 승인 안 된 공통 부품, 승인한 계획에 없던 기존 파일은 툴킷이 막거나 사용자에게
+  묻는다 — 여러 파일을 한꺼번에 고치려고 셸·스크립트(python·sed 등)로 돌아가 쓰지 않는다 (라운드가 끝나면 같은 규칙으로 다시 보고 되돌린다)."""
 
 
 # Codex 의 Windows 격리(제한된 토큰)에서는 Node 가 자식 프로세스를 만들지 못한다 (spawn EPERM) — Python 은 된다.
@@ -1603,6 +1635,10 @@ def agent_language_setting(agent: str | None) -> str | None:
 
 
 ATTACH_HEADS = ("첨부한 기획서대로 만든다.", "첨부한 파일을 보고 반영한다.")
+# 새 작업의 첨부 안내 — 기획 패키지를 첨부하면 다시 설계하지 않고 그대로 따르게 (규칙의 [첨부 기획 패키지]).
+# 앞머리 "[첨부 문서 — " 는 user_request 가 요청과 첨부 안내를 가르는 표시라 바꾸지 않는다
+ATTACH_DOCS_HEAD = ("[첨부 문서 — 먼저 모두 읽는다. 문서가 정해 둔 것은 그대로 따르고 다시 설계하지 않는다(규칙의 [첨부 기획 패키지]). "
+                    "문서와 요청·지금 코드가 다르거나 이 시스템에 맞지 않는 곳은 근거와 함께 묻는다]")
 
 
 def user_request(run: dict) -> str:
@@ -1786,6 +1822,22 @@ def _settings_of(run: dict) -> Settings:
     return load_settings()
 
 
+def _design_tools_line(run: dict, settings: Settings | None) -> str | None:
+    """화면 디자인이 필요한 실행이면 이 환경에 설치된 디자인 스킬 — 에이전트는 스킬 목록을 받지 않는다(--disable-slash-commands)."""
+    try:
+        if run.get("mode") not in ("request", "plan", "free") or not task_profile(run).get("ui"):
+            return None
+        from beom_workbench.core import designskills
+        found = designskills.find(settings or _settings_of(run), run, run.get("agent") or "claude")
+    except Exception:  # noqa: BLE001 — 찾지 못하면 줄을 싣지 않는다
+        return None
+    if not found:
+        return None
+    return ("[디자인 도구] 이 환경에 설치된 화면 디자인 스킬: " + "; ".join(f"{x['name']} — {x['description'][:120]}" for x in found)
+            + " — 시안·화면을 만들기 전에 wb_design_skill(name) 으로 지침을 받아 따른다 (색·글꼴·배치·AI 티 피하기는 스킬이, "
+              "참고 화면·시안 비교·디자인 점검으로 확인하는 것은 툴킷이 맡는다). 이번 작업에 맞지 않는 스킬은 쓰지 않는다")
+
+
 def _brief(run: dict, st: dict | None, settings: Settings | None = None) -> str:
     lines = [x for x in [lang_line(run, user_request(run) or run.get('feature'), "중간 메시지·보고·질문 모두"),
              f"[모드] {'요청사항 기반 만들기' if run['mode'] == 'request' else MODE_REF}",
@@ -1796,6 +1848,9 @@ def _brief(run: dict, st: dict | None, settings: Settings | None = None) -> str:
         lines.append(f"[이 PC] {machine.os_name()} — {note}")
     if run.get("request"):
         lines.append(f"[사용자 요청]\n{run['request']}")
+    design_tools = _design_tools_line(run, settings)
+    if design_tools:
+        lines.append(design_tools)
     allowed = _allowed_sites()
     if allowed:  # 앱 브라우저에서 로그인하고 허락한 사이트 — 모든 모드가 기존 화면을 근거로 쓸 수 있다
         lines.append("[로그인 허락된 사이트] " + ", ".join(allowed) + " — 사용자가 앱 브라우저에서 로그인하고 에이전트가 화면을 찍어도 된다고 "
@@ -1829,16 +1884,21 @@ def _brief(run: dict, st: dict | None, settings: Settings | None = None) -> str:
     plan = run.get("plan") or {}
     if plan.get("approved") and plan.get("decisions"):  # 사용자가 카드에서 고른 것 — 실험: 시안 A·B 중 무엇이 승인됐는지 모른 채 구현했다
         lines.append("[사용자가 승인한 결정 — 이대로 구현한다] " + "; ".join(
-            f"{d.get('topic')}: {d.get('choice')}" for d in plan["decisions"][:12] if d.get("topic") and d.get("choice")))
+            f"{d.get('topic')}: {d.get('choice')}" for d in plan["decisions"] if d.get("topic") and d.get("choice")))  # 구현하는 에이전트에게 가는 승인된 결정 — 자르지 않는다
     found = list(plan.get("research") or [])
     if found:  # 앞서 조사한 것 — 계획을 고칠 때 처음부터 다시 찾지 않게 (바뀐 부분만 다시 찾는다)
         lines.append("[앞서 조사한 것 — 계획이 바뀌면 바뀐 부분만 다시 찾고 나머지는 이것을 쓴다] " + " / ".join(
-            f"{r.get('area')}: {str(r.get('finding') or '')[:160]}" + (f" ({r['source']})" if r.get("source") else "") for r in found[:12]))
+            f"{r.get('area')}: {str(r.get('finding') or '')[:160]}" + (f" ({r['source']})" if r.get("source") else "") for r in found))
     locked = shared_locked(run)
     if locked:
         lines.append("[고치지 않을 공통 부품 — 다른 화면들이 쓴다. 꼭 바꿔야 하면 계획의 shared_changes 로 신고하고 승인을 받는다] "
                      + ", ".join(f"{k}({v}곳)" for k, v in list(locked.items())[:25]) + (" …" if len(locked) > 25 else ""))
     lines += _guides_lines(run.get("guides"))
+    if run.get("base_dir") and run["mode"] != "plan":  # 기획 모드는 라운드 지시에 따로 싣는다
+        # 사용자가 정한 기준 폴더 — 규칙 문서·정책·공통 코드가 대상 폴더 밖에 있을 때. 읽기는 묻지 않는다(내용에 비밀 값이 보이는 파일만 묻는다)
+        lines.append(f"[기준 폴더] {run['base_dir']} — 사용자가 정한 기준(규칙·정책 문서·공통 코드). 묻지 않고 읽어 근거(파일:줄)로 쓴다. "
+                     "고치지 않는다 — 고칠 곳은 대상 폴더 안이다")
+        lines += _guides_lines(run.get("base_guides"))
     if run["mode"] in ("request", "reference") and test_hint(run):
         lines.append(test_hint(run))
     if run.get("lessons"):  # 같은 폴더의 앞 작업에서 사용자가 가르친 것 (실행을 만들 때 툴킷 홈에서 읽어 둔다)
@@ -2016,6 +2076,13 @@ _COMMON_DIRS = {"desktop", "바탕 화면", "바탕화면", "documents", "문서
                 "music", "음악", "videos", "동영상"}
 
 
+def user_work_dir(sub: str) -> Path:
+    """툴킷이 사용자 대신 만드는 작업 폴더의 자리 — 문서\\beom-workbench\\<종류> (문서 폴더가 없으면 홈). 툴킷 홈(원장·질문함)은
+    에이전트가 쓸 수 없는 곳이라 작업 폴더를 두지 않는다. 새 작업(폴더를 안 고른 경우)·격리 작업의 별도 작업 폴더(worktree)가 같은 자리를 쓴다."""
+    docs_dir = Path.home() / "Documents"
+    return (docs_dir if docs_dir.is_dir() else Path.home()) / "beom-workbench" / sub
+
+
 def work_folder(target_root: str, name: str | None, mode: str) -> str:
     """바탕 화면·문서·다운로드·홈·드라이브 맨 위처럼 개인 파일이 섞인 공용 폴더를 고르면 그 안에 작업 이름으로 새 폴더를 만든다.
     (그대로 쓰면 개인 문서가 '기존 자산'으로 잡히고, .oss·결과물이 바탕 화면에 흩어진다.)"""
@@ -2080,16 +2147,31 @@ def create(settings: Settings, *, mode: str, target_root: str, request: str = ""
            auth: str = "subscription", policy: dict | None = None, agent: str = "claude",
            plan_approval: bool = True, effort: str | None = None, confirm_at: str = "start",
            new_branch: bool = True, sandbox: bool | None = None, depth: str = "standard", auto_name: bool = False,
-           base_dir: str | None = None, manual: bool = False) -> dict:
-    """실행 준비 — 요청사항 모드는 원장까지 만들고, 오픈소스 모드는 원본 저장소를 열어 둔다(인벤토리는 첫 단계에서)."""
+           base_dir: str | None = None, manual: bool = False, isolate: list[str] | None = None,
+           attachments: list[str] | None = None, urls: list[str] | None = None) -> dict:
+    """실행 준비 — 요청사항 모드는 원장까지 만들고, 오픈소스 모드는 원본 저장소를 열어 둔다(인벤토리는 첫 단계에서).
+    isolate: target_root(여러 저장소를 모은 작업 공간 또는 저장소 하나) 중 고칠 저장소 이름들 — 사용자 체크아웃은 그대로 두고, 툴킷이
+    같은 저장소의 별도 작업 폴더(git worktree)에서 작업 브랜치로 일한다(브랜치는 원래 저장소에 남는다). 원래 폴더는 기준 폴더(읽기만)가 된다.
+    attachments·urls: 첨부 — 에이전트가 실제로 일할 폴더(격리면 별도 작업 폴더)의 .beom/brief/ 에 둔다 (core.attach)."""
     if mode not in ("request", "reference", "plan", "free"):
         raise ToolError("invalid_request", "mode 는 request · reference(레퍼런스) · plan(기획) · free(자유 대화)")
     target_root = work_folder(target_root, name, mode)
+    if inbox._inside(str(Path(target_root).resolve()), Path(settings.home)):
+        # 툴킷 홈(원장·질문함·실행 기록)은 에이전트가 읽고 쓰지 못하게 막아 둔 곳이다 — 그 안을 작업 폴더로 쓰면 자기 작업 파일도 못 읽는다
+        raise ToolError("invalid_request", f"툴킷 폴더 안은 작업 폴더로 쓸 수 없습니다: {target_root}",
+                        recovery="다른 폴더를 고르세요 (별도 작업 폴더는 문서\\beom-workbench 아래에 만듭니다)")
     Path(target_root).mkdir(parents=True, exist_ok=True)
     # 기존 git 저장소면 새 브랜치를 만들어 그 안에서만 작업한다 (사용자가 끄지 않았다면). 저장소가 아니면(새 프로젝트) 그대로.
     # 브랜치를 먼저 옮기고 그 내용을 본다 — 기존 자산·규칙 문서는 작업할 브랜치(main 기준)의 것이어야 한다
     wb_new = None
-    if new_branch and mode != "plan":  # 기획은 문서(.beom/brief)만 쓴다 — 사용자 저장소의 브랜치를 바꾸거나 작업 브랜치를 보여 주지 않는다
+    if isolate and mode != "plan":
+        # 격리 작업 — 사용자가 지금 쓰는 체크아웃(다른 브랜치·커밋 안 된 변경·다른 세션)을 바꾸지 않는다
+        src = Path(target_root).resolve()
+        dest = user_work_dir("worktree") / f"{workbranch.branch_name(name).split('/', 1)[-1]}-{secrets.token_hex(3)}"
+        wb_new = workbranch.isolate(src, list(isolate), dest, name, secrets.token_hex(3))
+        base_dir = base_dir or str(src)
+        target_root = str(dest)
+    elif new_branch and mode != "plan":  # 기획은 문서(.beom/brief)만 쓴다 — 사용자 저장소의 브랜치를 바꾸거나 작업 브랜치를 보여 주지 않는다
         busy = _repo_busy(settings, target_root)
         if busy:
             raise ToolError("conflict", f"같은 저장소에서 돌고 있는 작업이 있습니다 ({busy}) — 두 작업이 브랜치를 번갈아 바꾸게 됩니다",
@@ -2098,6 +2180,11 @@ def create(settings: Settings, *, mode: str, target_root: str, request: str = ""
         if not Path(target_root).is_dir():
             raise ToolError("not_found", f"main 에서 만든 작업 브랜치에는 이 폴더가 없습니다: {target_root}",
                             recovery="저장소 맨 위 폴더를 고르거나 '새 브랜치에서 작업'을 끄세요")
+    attach_notes: list[str] = []
+    if attachments or urls:
+        from beom_workbench.core import attach as attach_mod
+        request, attach_notes = attach_mod.attach({"target_root": target_root, "request": request,
+                                                   "attachments": list(attachments or []), "urls": list(urls or [])})
     existing = existing_assets(target_root)
     from beom_workbench.core import lessons
     taught = lessons.brief_lines(settings, Path(target_root).resolve())  # 모든 모드 — 사용자의 말은 어느 일에나 따른다
@@ -2131,8 +2218,15 @@ def create(settings: Settings, *, mode: str, target_root: str, request: str = ""
         meta.update(project_id=opened["project"]["id"], source=source)
     meta["work_branch"] = wb_new
     run = inbox.new_run(settings, meta)
+    for note in attach_notes:
+        inbox.log(settings, run["id"], "note", text=note, tone="warn")
     wb = run.get("work_branch")
-    if wb and wb.get("workspace"):
+    if wb and wb.get("isolated"):
+        inbox.log(settings, run["id"], "note", tone="",
+                  text=f"원래 체크아웃은 그대로 두고 같은 저장소의 별도 작업 폴더(git worktree)에서 일합니다 ({wb['workspace']}) — 저장소마다 최신 main 에서 작업 브랜치 {wb['branch']} 를 "
+                       "만들었습니다: " + ", ".join(f"{r['name']}({r.get('base') or ''})" for r in wb.get("repos") or [])
+                       + f". 원래 폴더({run.get('base_dir')})는 읽기만 합니다. 라운드마다 작업 브랜치에 커밋합니다.")
+    elif wb and wb.get("workspace"):
         inbox.log(settings, run["id"], "note", tone="",
                   text=f"여러 저장소가 든 작업 공간입니다 — 에이전트가 고친 저장소마다 작업 브랜치 {wb['branch']} 를 만들어 그 안에서만 작업하고 "
                        "라운드마다 그 브랜치에 커밋합니다 (손대지 않은 저장소는 그대로).")
@@ -2149,6 +2243,24 @@ def create(settings: Settings, *, mode: str, target_root: str, request: str = ""
     elif not new_branch and (workbranch.repo_top(target_root) or workbranch.child_repos(target_root)):
         inbox.log(settings, run["id"], "note", tone="warn", text="'새 브랜치에서 작업'을 꺼서 지금 브랜치에서 그대로 작업합니다")
     return run
+
+
+def isolate_more(settings: Settings, run_id: str, repos: list[str]) -> dict:
+    """격리 작업 실행에 고칠 저장소를 더한다 — 같은 작업 브랜치 이름으로 같은 작업 폴더 아래에 열고 실행 기록에 넣는다 (라운드 커밋·
+    작업 브랜치 지키기·인계가 그 저장소도 본다). 진행 중이어도 된다 — 다음 도구 호출부터 그 폴더에서 일할 수 있다."""
+    run = inbox.load_run(settings, run_id)
+    added = workbranch.isolate_more(run.get("work_branch") or {}, repos)
+    if added:
+        def put(r):
+            r["work_branch"]["repos"] = list(r["work_branch"].get("repos") or []) + added
+            # 저장소 이름을 toolkit_paths(라운드 끝 점검 면제)에 넣지 않는다 — 이름 하나로 그 저장소 아래 모든 파일의 점검이 빠져, 셸로 쓴
+            # 계획 밖 기존 파일·승인 안 된 공통 부품이 되돌려지지 않았다. 예전엔 더한 저장소 전체가 '바뀐 파일'로 잡혀 넣었지만, 지금은
+            # 체크포인트가 저장소 안의 실제 변경만 계산한다 (더한 저장소 변경 0개 — 멀쩡한 파일이 위반으로 잡히지 않는다)
+        inbox.update_run(settings, run_id, put)
+        inbox.log(settings, run_id, "note", tone="",
+                  text="고칠 저장소를 더했습니다 — " + ", ".join(f"{a['name']}({a['branch']}, {a['base']})" for a in added)
+                       + f": {Path(added[0]['repo']).parent}")
+    return {"added": [a["name"] for a in added]}
 
 
 def prepare_source(settings: Settings, source: str, name: str | None = None) -> str:
@@ -2465,9 +2577,10 @@ def context_fresh() -> float:
 
 
 def context_window(agent: str | None, model: str | None) -> int:
-    """에이전트가 한도를 알려 주지 않을 때(Claude) — 모델 이름으로. 1M 표시가 있으면 1M, 아니면 200k."""
+    """에이전트가 한도를 아직 알려 주지 않았을 때 — 모델 이름에 1M 표시가 있을 때만 1M, 그 밖에는 0(모름).
+    예전엔 200k 로 짐작해 실제 1M 모델의 대화를 120k 에서 끊었다. 모르면 툴킷이 끊지 않고 에이전트 자체의 대화 정리(compact)에 맡긴다."""
     m = str(model or "").lower()
-    return 1_000_000 if "1m" in m else 200_000
+    return 1_000_000 if "1m" in m else 0
 
 
 def carry_over(settings: Settings, run: dict) -> str:
@@ -2478,7 +2591,18 @@ def carry_over(settings: Settings, run: dict) -> str:
              "계획을 다시 읽고 이어 간다. 이미 한 일을 처음부터 다시 하지 않는다]"]
     plan = run.get("plan") or {}
     if plan.get("steps"):
-        lines.append("계획 단계: " + " / ".join(f"{i + 1}. {s.get('title')} ({s.get('status') or '할 일'})" for i, s in enumerate(plan["steps"][:12])))
+        lines.append("계획 단계: " + " / ".join(f"{i + 1}. {s.get('title')} ({s.get('status') or '할 일'})" for i, s in enumerate(plan["steps"])))
+        # 단계마다 고칠 파일과 결정까지 — 제목만 주면 앞 대화를 모르는 에이전트가 계획을 다시 낼 때 '바뀐 것만 고친다'를 지키려다 앞 계획의
+        # 구체적인 파일 목록을 폴더로 뭉치고 결정을 빠뜨린다 (한 실행에서 파일 17~20개씩이던 단계가 1~8개와 저장소 폴더 통째가 되고 결정이 11개에서 4개가 됐다)
+        for i, s in enumerate(plan["steps"]):
+            fs = [str(f) for f in s.get("files") or []]
+            if fs:
+                lines.append(f"  단계 {i + 1} 고칠 파일 {len(fs)}개: " + ", ".join(fs))
+        ds = [f"{d.get('topic')} → {str(d.get('choice') or '')[:120]}" for d in plan.get("decisions") or [] if d.get("topic")]
+        if ds:
+            lines.append("계획의 결정: " + " / ".join(ds))
+        lines.append("계획을 다시 낼 때는 위 파일·결정을 바탕으로 바뀐 곳만 더하고 뺀다. 폴더는 새로 만들 파일의 자리이고 이미 있는 파일은 "
+                     "파일 경로로 적는다 — 저장소나 폴더 이름 하나로 뭉치지 않는다.")
     said = [m.get("text") for m in run.get("messages") or [] if m.get("delivered") and m.get("text") and not m.get("undone")]
     if said:
         lines.append("앞에서 사용자가 보낸 말 (반영했어야 한다):\n" + "\n".join(f"- {str(t)[:300]}" for t in said[-6:]))
@@ -2489,7 +2613,7 @@ def carry_over(settings: Settings, run: dict) -> str:
         from beom_workbench.core import tasks
         from beom_workbench.core.checkpoints import Checkpoints
         base = tasks._start_checkpoint(settings, run)
-        files = [f["path"] for f in Checkpoints(inbox.run_dir(settings, run["id"]), run["target_root"]).changes(base).get("files") or []] if base else []
+        files = [f["path"] for f in Checkpoints(inbox.run_dir(settings, run["id"]), run["target_root"]).changes(base, detail=False).get("files") or []] if base else []
     except Exception:  # noqa: BLE001
         files = []
     files = [f for f in files if not f.startswith(".beom/")]
@@ -2531,6 +2655,7 @@ class Runner:
         self.agent = agents_mod.get(inbox.load_run(settings, run_id).get("agent"), exe)
         self.exe = self.agent.exe
         self._stop = threading.Event()
+        self._out_seq = 0  # 에이전트 출력 줄 수 — 결과 뒤에 이어 가는지 본다 (_close_after_result)
         self.proc: subprocess.Popen | None = None
         self._token = f"{os.getpid()}-{id(self)}-{time.time_ns()}"
         self._released = threading.Event()
@@ -2623,7 +2748,11 @@ class Runner:
                       "wb_task·wb_deps·wb_port_verify 를 쓰고, 직접 옮겨 돌리지 않는다. 형제 폴더에 구현한 위치는 "
                       "'../goods/goods.py:8' 처럼 이 폴더 기준 경로로 매핑한다.")
         if wb:
-            where = (f"여러 저장소 작업 공간 — 고친 저장소마다 라운드가 끝나면 앱이 같은 이름의 브랜치({wb['branch']})를 지금 커밋에서 "
+            where = (("별도 작업 폴더(git worktree) — 이 폴더의 저장소들(" + ", ".join(r["name"] for r in wb.get("repos") or []) + ")은 툴킷이 최신 main 에서 만든 "
+                      f"작업 브랜치({wb['branch']})에 이미 있다. 고치는 것은 이 폴더 안에서만 — 원래 저장소(기준 폴더)는 읽기만 한다. 여기에 없는 "
+                      "저장소도 고쳐야 하면 이 폴더 안에 그 저장소를 받아(git clone — 사용자가 알려 준 주소) 고친다. 고친 저장소에는 툴킷이 같은 이름의 작업 브랜치를 만들고 라운드마다 커밋한다. 원래 저장소(기준 폴더)에는 받거나 쓰지 않는다")
+                     if wb.get("isolated") else
+                     f"여러 저장소 작업 공간 — 고친 저장소마다 라운드가 끝나면 앱이 같은 이름의 브랜치({wb['branch']})를 지금 커밋에서 "
                      "만들어 변경을 옮긴다. 고칠 저장소가 main 이 아닌 브랜치에 있으면 고치기 전에 wb_person_ask 로 확인한다"
                      if wb.get("workspace") else f"git 브랜치 {wb['branch']} 에서만 일한다 (원래 브랜치는 건드리지 않는다)")
             rules += (f"\n\n[작업 브랜치] {where}. "
@@ -2637,13 +2766,17 @@ class Runner:
     def _close_after_result(self, proc: subprocess.Popen) -> None:
         """에이전트가 이번 차례를 끝냈다(결과를 보냈다) — 그런데도 프로세스가 남아 있으면 라운드를 닫는다.
         백그라운드로 띄운 미리보기·개발 서버가 남아 있으면 에이전트가 그것이 끝날 때까지(수 분) 살아 있어서, 할 일을 다 하고
-        승인만 남았는데도 '진행 중'으로 보였다. 남은 일이 있으면 다음 라운드가 이어 간다."""
+        승인만 남았는데도 '진행 중'으로 보였다. 남은 일이 있으면 다음 라운드가 이어 간다.
+        결과 뒤에 에이전트가 다시 출력하면 닫지 않는다 — 결과는 '이번 차례 끝'일 뿐, 백그라운드로 맡긴 하위 작업이 끝났다는 알림을 받으면
+        에이전트가 스스로 다음 차례를 이어 간다 (실험: 이어 가던 에이전트를 결과 10초 뒤 꺼서 라운드가 일 하나 못 하고 끝났다).
+        그 차례가 끝나면 다시 결과를 보내고, 그때 다시 이 기다림이 시작된다."""
+        seen = self._out_seq
         deadline = time.monotonic() + RESULT_GRACE_SEC
         while time.monotonic() < deadline:
-            if proc.poll() is not None:
+            if proc.poll() is not None or self._out_seq != seen:
                 return
             time.sleep(0.5)
-        if proc.poll() is None and not self._stop.is_set():
+        if proc.poll() is None and not self._stop.is_set() and self._out_seq == seen:
             inbox.log(self.settings, self.run_id, "note", tone="",
                       text="에이전트가 일을 마쳤지만 백그라운드 작업이 남아 있어 라운드를 닫았습니다 (남은 서버도 함께 껐습니다)")
             kill_tree(proc)
@@ -2862,8 +2995,10 @@ class Runner:
 
         threading.Thread(target=watchdog, daemon=True).start()
         stream = {"chars": 0, "tool": None, "thinking": False, "t": 0.0}
+        self._out_seq = 0
         for raw in self.proc.stdout:
             last["t"] = time.monotonic()
+            self._out_seq += 1  # 결과 뒤에도 에이전트가 무엇이든 내보내면 이어 가는 중이다 (_close_after_result) — 해석하지 않는 줄도 센다
             try:
                 ev = json.loads(raw.decode("utf-8", "replace"))
             except json.JSONDecodeError:
@@ -2884,8 +3019,14 @@ class Runner:
                     stream.update(chars=0, tool=None)
                     self._set(streaming=None)
                 if kind == "context":
-                    self.context = {"tokens": int(e.get("tokens") or 0), "window": int(e.get("window") or 0)
-                                    or context_window(run.get("agent"), run.get("model"))}
+                    # 대화 크기(매 호출)와 기억 한도(결과에서 — 에이전트가 알려 줄 때만)를 따로 받는다. 한도는 에이전트가 알려 준 값만 쓰고
+                    # (실행에 남겨 다음 라운드도), 모르면 0 — 툴킷이 짐작한 한도로 대화를 끊지 않는다 (context_window)
+                    prev = self.context or {}
+                    window = int(e.get("window") or 0) or int(prev.get("window") or 0) or int(run.get("agent_window") or 0) \
+                        or context_window(run.get("agent"), run.get("model"))
+                    if e.get("window") and int(e["window"]) != int(run.get("agent_window") or 0):
+                        run = self._set(agent_window=int(e["window"]))
+                    self.context = {"tokens": int(e.get("tokens") or 0) or int(prev.get("tokens") or 0), "window": window}
                     continue
                 if kind == "init":
                     inbox.log(self.settings, self.run_id, "agent_init", **e)
@@ -2958,13 +3099,14 @@ class Runner:
         err_file.close()
         # 앞과 끝을 함께 — 까닭은 앞에 쓰고 긴 목록이 뒤에 붙는 오류가 있다 (끝만 남겨 까닭이 지워졌다)
         err = tail[-1500:] if size <= 1500 else head[:700] + "\n…\n" + tail[-800:]
+        if self._stop.is_set():
+            # 사용자가 멈춰서 툴킷이 에이전트를 끝낸 것 — 오류가 아니다 (예전엔 멈출 때마다 '에이전트가 까닭을 남기지 않고 끝났습니다 …
+            # 로그인·업데이트 상태를 확인하세요'가 빨간 줄로 남았다)
+            return result
         if code != 0 and not result:
             # 까닭을 stderr 에 남기지 않고 끝나는 경우가 있다 (로그인 만료·업데이트 중) — 마지막으로 한 말이라도 남겨 화면이 '오류'만 띄우지 않게
             inbox.log(self.settings, self.run_id, "agent_error", exit_code=code, stderr=err,
                       **({"last_output": texts[-1].strip()[-600:]} if texts and texts[-1].strip() else {}))
-        if self._stop.is_set():
-            return result
-        if code != 0 and not result:
             result = {"is_error": True, "subtype": "exit", "text": ""}
         # 실패 분류용 — 결과 문장 + 마지막 출력 + stderr (어느 쪽에 한도·로그인 문구가 오는지는 에이전트마다 다르다)
         result["_why"] = "\n".join(x for x in (result.get("text") or "", (texts[-1] if texts else ""), err) if x)[-4000:]
@@ -3020,7 +3162,7 @@ class Runner:
         from beom_workbench.core.sharedlock import shared_locked
         try:
             cp = Checkpoints(inbox.run_dir(self.settings, self.run_id), run["target_root"])
-            files = [f["path"] for f in cp.changes(base).get("files") or []]
+            files = [f["path"] for f in cp.changes(base, detail=False).get("files") or []]
         except (ToolError, OSError):
             return []
         if not files:
@@ -3028,16 +3170,24 @@ class Runner:
         root = Path(run["target_root"])
         locked = shared_locked(run)
         own = {str(Path(p).resolve()).lower() for p in run.get("outside_edits") or [] if isinstance(p, str)}
+        made = [str(p).replace("\\", "/").strip("/") for p in run.get("toolkit_paths") or [] if p]  # 툴킷이 직접 만든 것 (저장소 더하기 등)
         bad: dict[str, str] = {}
         for rel in files:
             if Path(rel).name in GUARD_SKIP or GUARD_SKIP_DIRS & set(Path(rel).parts[:-1]) or str((root / rel).resolve()).lower() in own:
                 continue  # 툴킷이 설치하며 바꾼 잠금 파일 등
+            if any(rel == m or rel.startswith(m + "/") for m in made):
+                continue
             if rel in locked:
                 bad[rel] = f"승인 안 된 공통 부품 (다른 화면 {locked[rel]}곳이 쓴다)"
                 continue
             why = hookgate.verdict(run, "Write", {"file_path": str(root / rel)})
             if why:
                 bad[rel] = "계획·승인 전의 제품 파일"
+                continue
+            # 승인한 계획에 없던 기존 파일 — 편집 도구로 고치면 카드로 묻는 것(inbox.unplanned_existing)을 셸·스크립트로 고쳐 돌아갔다
+            # (실험: 계획 승인 뒤 python 스크립트로 여러 파일을 한꺼번에 고쳐, 계획에 없던 기존 타입 파일이 카드 없이 바뀌었다)
+            if inbox.unplanned_existing(self.settings, run, "Write", {"file_path": str(root / rel)}):
+                bad[rel] = "승인한 계획에 없던 기존 파일 (편집 도구로 고치면 사용자에게 묻는다)"
         if not bad:
             return []
         undone = cp.revert_paths(base, list(bad))
@@ -3047,7 +3197,8 @@ class Runner:
                       text=f"규칙을 거쳐 쓰지 않은 변경을 라운드 앞 상태로 되돌렸습니다: {lines}")
             self._guard_note = (f"\n\n[툴킷이 되돌림] 지난 라운드에 규칙을 거치지 않고 바뀐 파일을 되돌렸다: {lines}. "
                                 "셸 명령·스크립트로 쓰면 편집 직전 확인을 돌아가 되돌려진다 — 계획(·승인) 뒤에 편집 도구(Write·Edit)로 쓰고, "
-                                "공통 부품은 계획의 shared_changes 로 신고해 사용자 승인을 받는다.")
+                                "공통 부품은 계획의 shared_changes 로 신고해 사용자 승인을 받는다. 계획에 없던 기존 파일은 편집 도구로 고치면 "
+                                "사용자에게 묻는 카드가 뜬다 — 꼭 필요하면 그 카드로 확인받는다.")
         return undone
 
     def _checkpoint(self, run: dict, label: str) -> None:
@@ -3098,6 +3249,11 @@ class Runner:
             raise ToolError("conflict", f"같은 폴더(저장소)에서 '{busy}' 작업이 진행 중입니다 — 함께 돌면 서로의 변경을 덮어씁니다",
                             recovery="그 작업을 멈춘 뒤 이어서 진행하세요")
         self._acquire()
+        if not integrity.IN_APP["on"]:
+            # 사람 결정 무결 검사(앱 밖에서 바뀐 승인·규칙·카드 답 찾기)는 앱 프로세스가 결정을 기록해야 돈다 — 명령줄 실행기는 볼 수 없다.
+            # 모른 채 돌리지 않게 실행 기록에 남긴다 (앱에서 시작·이어 가기하면 켜진다)
+            inbox.log(self.settings, self.run_id, "note", tone="warn",
+                      text="명령줄에서 실행 중이라 사람 결정 무결 검사(앱 밖에서 바뀐 승인·규칙·카드 답 찾기)가 꺼져 있습니다 — 앱에서 이어 가면 켜집니다")
         self._session_t0 = time.time()  # 이 실행기가 맡은 동안 — 손을 놓을 때 이 뒤에 생긴 고아 프로세스만 정리한다
         self._end_orphan_agent(cur)
         unlock_shared(self.settings, cur)  # 앞선 실행기가 비정상 종료해 남은 읽기 전용 잠금 — 승인을 기다리는 동안 사용자가 고칠 수 있게
@@ -3257,7 +3413,22 @@ class Runner:
                         lic = (port.status_(conn_, r["port_id"], brief=True).get("license") or {}) if license_wait else {}
                         return not lic or bool(lic.get("acked"))
 
-                    if not self._wait(lambda: self._new_messages() or settled() or self._answered()):
+                    idle = {"stamp": None}
+
+                    def ready():
+                        # 기다리는 동안 매초 run.json(수백 KB)을 읽고 해석하던 것 — 새 말·질문 답·확인은 run.json·질문함·원장이 바뀌어야 생기니
+                        # 그 지문이 그대로면 아무것도 읽지 않는다 (몇 시간을 기다려도 디스크를 거의 건드리지 않는다)
+                        ws = project.workspace(self.settings, run["project_id"])
+                        d = inbox.run_dir(self.settings, self.run_id)
+                        stamp = tuple(_mtime(f) for f in (d / "run.json", d / "inbox", ws / "ledger.db", ws / "ledger.db-wal"))
+                        if stamp == idle["stamp"]:
+                            return False
+                        got = self._new_messages() or settled() or self._answered()
+                        if not got:
+                            idle["stamp"] = stamp
+                        return got
+
+                    if not self._wait(ready):
                         break
                     run = self._set(status="running")
                     continue
@@ -3530,9 +3701,28 @@ class Runner:
                 stalls = 0
         return self._set(status="stopped")
 
+    def _requeue_cut_round(self, result: dict, sent: list[dict] | None) -> None:
+        """사용자가 멈춰 에이전트가 끝내기 전에 끊긴 라운드 — 그 라운드에 실었던 사용자 메시지를 '전달 안 됨'으로 되돌린다.
+        끊긴 라운드의 말을 전달됨으로 두면 이어서 진행할 때 앱이 그 일이 끝난 줄 안다: 새 메시지가 없고 확인 대기 항목과 앞 계획이 남아
+        있으면 곧장 승인 대기로 넘어가, 반쯤 고친 요구사항 위에 앞 계획이 그대로 걸린다 (계획은 요구사항을 고친 뒤에 다시 내는데 그 전에
+        끊겼다). 되돌리면 다음 라운드가 같은 말을 '고칠 점 반영'으로 이어 받고, 에이전트는 같은 대화에서 한 일을 기억한다.
+        에이전트가 이미 라운드를 끝냈으면(결과가 있음) 끊긴 것이 아니라 건드리지 않는다."""
+        if result or not sent:
+            return
+        keys = {(m.get("at"), m.get("text")) for m in sent}
+
+        def put(r):
+            for m in r.get("messages") or []:
+                if (m.get("at"), m.get("text")) in keys:
+                    m["delivered"] = False
+        inbox.update_run(self.settings, self.run_id, put)
+        inbox.log(self.settings, self.run_id, "note", tone="",
+                  text=f"멈춘 라운드에서 에이전트가 끝내지 못했습니다 — 그 라운드에 실었던 말 {len(keys)}건을 이어서 진행할 때 다시 전합니다")
+
     def _after_failure(self, result: dict, sent: list[dict] | None = None) -> str | None:
         """오류로 끝난 라운드 처리. "retry" = 라운드를 되돌리고 다시, "stop" = 멈춤(상태 기록됨), None = 보통 라운드."""
         if self._stop.is_set():
+            self._requeue_cut_round(result, sent)
             return None
         # 툴킷 도구 서버가 도구 묶음 일부를 못 불러온 채 떴다 (실험 142: 권한 처리 도구가 없어 Claude Code 가 1초 만에 끝났다) —
         # 에이전트의 오류 문구가 아니라 도구 서버가 남긴 기록으로 안다. 오류 없이 끝난 라운드라도 도구가 빠진 채 돈 라운드다
@@ -3753,7 +3943,7 @@ class Runner:
         if not base:
             return False
         try:
-            files = [f["path"] for f in Checkpoints(inbox.run_dir(self.settings, self.run_id), run["target_root"]).changes(base).get("files") or []]
+            files = [f["path"] for f in Checkpoints(inbox.run_dir(self.settings, self.run_id), run["target_root"]).changes(base, detail=False).get("files") or []]
         except Exception:  # noqa: BLE001
             return False
         return not [f for f in files if not str(f).replace("\\", "/").startswith(".beom/")]
@@ -3764,7 +3954,7 @@ class Runner:
         if not before_cp:
             return False
         try:
-            files = [f["path"] for f in Checkpoints(inbox.run_dir(self.settings, self.run_id), run["target_root"]).changes(before_cp).get("files") or []]
+            files = [f["path"] for f in Checkpoints(inbox.run_dir(self.settings, self.run_id), run["target_root"]).changes(before_cp, detail=False).get("files") or []]
         except Exception:  # noqa: BLE001
             return False
         out_ext = (".json", ".db", ".sqlite", ".sqlite3", ".log", ".csv", ".tmp")
@@ -3801,12 +3991,49 @@ class Runner:
         """
         d = inbox.run_dir(self.settings, self.run_id) / "inbox"
         left = inbox.pending(self.settings, self.run_id)
+        deps: dict[str, tuple] = {}  # 카드마다 마지막 판정이 읽은 칸과 값
+
+        def settle() -> None:
+            # 묻던 동안 규칙이 바뀌어(참고 폴더 지정·권한 모드 변경·'항상') 지금 규칙으로는 묻지 않고 허용되는 권한 요청 — 사용자 답을
+            # 기다리지 않고 거둔다. 누가 대신 '허용'을 누르는 것이 아니라 사용자가 정한 지금 규칙으로 다시 판정한 것이다 (다시 시도하면
+            # 규칙대로 통과한다). 판정은 MCP 서버의 카드 대기와 같은 inbox.judge(→ action_kind) 하나로, 그 판정이 읽은 칸이 바뀐 카드만
+            withdrawn = []
+            try:
+                now_run = inbox.load_run(self.settings, self.run_id)
+            except (ToolError, OSError, ValueError):
+                return
+            for q in list(left):
+                if q.get("kind") != "permission" or str(q.get("tool", "")).startswith("mcp:") \
+                        or (d / f"{q['id']}.answer.json").exists():
+                    continue
+                if q["id"] in deps and not inbox.deps_changed(now_run, deps[q["id"]]):
+                    continue  # 판정 기준이 그대로 — 결과도 그대로다
+                kind, deps[q["id"]] = inbox.judge(self.settings, self.run_id, str(q.get("tool") or ""), q.get("input") or {})
+                if kind:
+                    (d / f"{q['id']}.json").unlink(missing_ok=True)
+                    inbox.log(self.settings, self.run_id, "withdrawn", id=q["id"], why="지금 규칙으로 허용됨", permission_kind=kind)
+                    withdrawn.append({"text": f"앞서 한 권한 요청은 지금 규칙으로 묻지 않고 허용된다: {q.get('summary', '')[:300]} — 같은 작업을 다시 시도한다",
+                                      "at": inbox._now(), "delivered": False, "answer_to": q["id"]})
+                    left.remove(q)
+            if withdrawn:
+                inbox.update_run(self.settings, self.run_id, lambda r: r.setdefault("messages", []).extend(withdrawn))
+
+        settle()
         if not left:
             return True
         self._set(status="waiting_answer")
         inbox.log(self.settings, self.run_id, "waiting_answer", items=len(left))
-        if not self._wait(lambda: all((d / f"{q['id']}.answer.json").exists() or not (d / f"{q['id']}.json").exists()
-                                      for q in left)):
+        run_f = d.parent / "run.json"
+        seen = {"mtime": inbox._mtime(run_f)}
+
+        def ready() -> bool:
+            m = inbox._mtime(run_f)
+            if m != seen["mtime"]:  # 실행 기록이 바뀌었을 때만 — 그중 판정이 읽은 칸이 바뀐 카드만 다시 판정한다 (settle)
+                seen["mtime"] = m
+                settle()
+            return all((d / f"{q['id']}.answer.json").exists() or not (d / f"{q['id']}.json").exists() for q in left)
+
+        if not self._wait(ready):
             return False
         add, cmds = [], []
         for q in left:
@@ -3814,7 +4041,7 @@ class Runner:
             if ans is None:
                 continue  # 다른 쪽(살아 있던 에이전트)이 이미 받아 갔다
             (d / f"{q['id']}.json").unlink(missing_ok=True)
-            inbox.log(self.settings, self.run_id, "answer", id=q["id"], answer=ans)
+            inbox.log(self.settings, self.run_id, "answer", id=q["id"], answer=ans, via="file")
             self._apply_late(q, ans)  # 묻던 쪽은 끝났다 — 답이 뜻하는 규칙·동작을 툴킷이 직접 (글로만 전하면 다시 물었다)
             if q.get("kind") == "question":
                 text = ans.get("text") or ans.get("choice") or ""
