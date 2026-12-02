@@ -26,7 +26,7 @@ TOOL_TEXT = {
     "wb_port_create": "원장 만들기", "wb_features": "기능 목록 확인", "wb_person_ask": "질문", "wb_scope": "작업 범위 알림", "wb_machine": "PC 사양 확인", "wb_person_step": "사용자에게 할 단계 요청", "wb_media_look": "만든 결과 보기", "wb_model_fetch": "모델 내려받기", "wb_job": "긴 작업",
     "wb_port_accept": "차이 허용 제안", "wb_port_finish": "완료 판정", "wb_inventory_build": "저장소 분석",
     "wb_activity": "진행 상황 알림", "wb_fetch_doc": "공식 문서 받기", "wb_brief_check": "기획 패키지 점검", "wb_brief_screens": "화면 그림 만들기",
-    "wb_screen_shot": "화면 찍기", "wb_design_refs": "참고 화면 찍기", "wb_design_check": "디자인 점검", "wb_review": "독립 리뷰", "wb_ui_conventions": "기존 화면 규칙 확인", "wb_run": "격리 밖 실행", "wb_license_scan": "라이선스 확인", "wb_capabilities": "쓸 수 있는 기능 확인",
+    "wb_screen_shot": "화면 찍기", "wb_design_refs": "참고 화면 찍기", "wb_design_tokens": "색 계산", "wb_design_check": "디자인 점검", "wb_review": "독립 리뷰", "wb_ui_conventions": "기존 화면 규칙 확인", "wb_run": "격리 밖 실행", "wb_license_scan": "라이선스 확인", "wb_capabilities": "쓸 수 있는 기능 확인",
     "wb_repo_open": "저장소 열기", "wb_repo_status": "저장소 상태 확인", "wb_repo_list": "저장소 목록 확인",
     "wb_graph_query": "구조 지도 찾기", "wb_impact_analyze": "영향 범위 확인", "wb_extension_points": "확장 지점 찾기",
     "wb_report_features": "기능 목록 확인", "wb_report_coverage": "커버리지 확인", "wb_runtime_run": "실행해서 확인",
@@ -60,7 +60,7 @@ def sig(value) -> str:
 
 def plan_core(plan: dict) -> dict:
     return {"steps": [{k: s.get(k) for k in ("title", "files", "commands", "requirements")} for s in plan.get("steps") or []],
-            "summary": plan.get("summary"), "design": plan.get("design"), "structure": plan.get("structure"), "decisions": plan.get("decisions"), "look": plan.get("look"), "previews": plan.get("previews"), "at": plan.get("at"),
+            "summary": plan.get("summary"), "design": plan.get("design"), "structure": plan.get("structure"), **({"screens": plan["screens"]} if plan.get("screens") else {}), **({"features": plan["features"]} if plan.get("features") else {}), "decisions": plan.get("decisions"), "look": plan.get("look"), "previews": plan.get("previews"), "at": plan.get("at"),
             **({"research": plan["research"]} if plan.get("research") else {})}
 
 
@@ -837,6 +837,7 @@ def _detail(settings, run_id: str) -> dict:
         # 완료할 때 채워지지 않았던 조건이 있으면 '수락으로 완료'라고만 적는다.
         out.update(gates=[{"name": k, "label": _gate_label(k, mode, bool(at_finish)), "ok": True if accepted else v,
                            **({"by_accept": True} if accepted and not v else {}),
+                           **({"why": (st.get("gate_why") or {}).get(k)} if not v and not at_finish and (st.get("gate_why") or {}).get(k) else {}),
                            **({"now_ok": st["gates"].get(k)} if at_finish and not accepted and st["gates"].get(k) != v else {})}
                           for k, v in sorted(shown.items(), key=lambda kv: order.get(kv[0], 99))], next_step=st["next_step"],
                    gates_at=(fin or {}).get("created_at") if at_finish else None, accepted_done=accepted,

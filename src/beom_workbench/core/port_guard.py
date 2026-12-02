@@ -96,6 +96,9 @@ def _walk_files(root: Path) -> list[str]:
 _DIGEST: dict[str, tuple[int, int, bytes]] = {}
 
 
+RACY_SEC = 2.0  # 방금 바뀐 파일 — 같은 시각 틱 안에 같은 크기로 또 바뀔 수 있어 (크기, 시각)만으로는 같은 내용이라 못 한다
+
+
 def _file_digest(p: Path, st) -> bytes:
     key = str(p)
     hit = _DIGEST.get(key)
@@ -104,7 +107,11 @@ def _file_digest(p: Path, st) -> bytes:
     d = hashlib.sha256(p.read_bytes()).digest()
     if len(_DIGEST) > 200_000:
         _DIGEST.clear()
-    _DIGEST[key] = (st.st_size, st.st_mtime_ns, d)
+    # git 의 'racy' 항목과 같은 판단 — 방금 바뀐 파일은 기억하지 않고 다음에도 다시 읽는다 (기억하면 그 틱 안의 다음 수정을 못 본다:
+    # 바뀐 파일을 그대로라고 보고 지난 검증 결과를 다시 쓸 수 있다)
+    import time
+    if time.time() - st.st_mtime >= RACY_SEC:
+        _DIGEST[key] = (st.st_size, st.st_mtime_ns, d)
     return d
 
 

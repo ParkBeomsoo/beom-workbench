@@ -376,7 +376,7 @@ def run_review(settings, run: dict, diff: str, files: list[str], others: list[st
     return {**res, "langs": languages(files)} if res.get("ok") else res
 
 
-def _run(settings, run: dict, prompt: str, plan: bool = False) -> dict:
+def _run(settings, run: dict, prompt: str, plan: bool = False, timeout: int | None = None) -> dict:
     from beom_workbench.core import agenthome
     tmp = Path(tempfile.mkdtemp(prefix="wb-review-"))
     out_file = tmp / "last.txt"
@@ -388,7 +388,7 @@ def _run(settings, run: dict, prompt: str, plan: bool = False) -> dict:
     agent_id = run.get("agent") or "claude"
     try:
         cp = subprocess.run(argv, input=stdin, cwd=run["target_root"], env=env, capture_output=True, text=True, encoding="utf-8",
-                            errors="replace", timeout=TIMEOUT)
+                            errors="replace", timeout=timeout or TIMEOUT)
         text = out_file.read_text(encoding="utf-8", errors="replace") if out_file.is_file() else cp.stdout
         cost = 0.0
         if agent_id == "claude":  # 결과는 JSON — 글은 result, 비용은 total_cost_usd (실행 비용에 더한다)
@@ -397,13 +397,13 @@ def _run(settings, run: dict, prompt: str, plan: bool = False) -> dict:
                 text, cost = str(j.get("result") or ""), float(j.get("total_cost_usd") or 0)
                 if j.get("is_error"):  # 턴 한도·오류로 끝난 리뷰 — 깨끗한 리뷰로 세지 않는다
                     return {"ok": False, "error": f"리뷰어가 끝까지 하지 못함 ({j.get('subtype') or 'error'})", "findings": [],
-                            "cost_usd": round(cost, 4)}
+                            "cost_usd": round(cost, 4), "text": text}
             except (ValueError, TypeError):
                 pass
         if cp.returncode != 0 and not text.strip():
             return {"ok": False, "error": (cp.stderr or "")[-300:] or f"종료 코드 {cp.returncode}", "findings": []}
     except subprocess.TimeoutExpired:
-        return {"ok": False, "error": f"{TIMEOUT}초 안에 끝나지 않음", "findings": []}
+        return {"ok": False, "error": f"{timeout or TIMEOUT}초 안에 끝나지 않음", "findings": [], "timeout": True}
     except OSError as e:
         return {"ok": False, "error": str(e), "findings": []}
     finally:
@@ -414,5 +414,5 @@ def _run(settings, run: dict, prompt: str, plan: bool = False) -> dict:
         shutil.rmtree(tmp, ignore_errors=True)
     found = parse(text)
     if found is None:  # 결과 객체를 읽지 못했다 — '지적 없음'으로 넘기지 않고 사실대로 남긴다
-        return {"ok": False, "error": "리뷰 결과를 읽지 못함 (결과 JSON 이 없다)", "findings": [], "cost_usd": round(cost, 4)}
-    return {"ok": True, "findings": found, "cost_usd": round(cost, 4)}
+        return {"ok": False, "error": "리뷰 결과를 읽지 못함 (결과 JSON 이 없다)", "findings": [], "cost_usd": round(cost, 4), "text": text}
+    return {"ok": True, "findings": found, "cost_usd": round(cost, 4), "text": text}
