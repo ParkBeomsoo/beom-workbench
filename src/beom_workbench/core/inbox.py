@@ -1269,6 +1269,15 @@ def ask(settings: Settings, run_id: str, kind: str, payload: dict, timeout: floa
                 changed = False
             if changed:  # 판정이 읽은 칸이 바뀌었다 — 그때만 다시 판정한다
                 now, deps = judge(settings, run_id, str(payload["tool"]), payload.get("input") or {})
+                if now:
+                    # 규칙 판정은 편집 직전 확인(계획 순서 — 계획 승인 전의 제품 파일·승인 안 된 공통 부품)을 보지 않는다. 카드를 기다리는 사이 계획
+                    # 승인이 풀렸는데 규칙만으로 허용해 버리면 그 확인을 건너뛴다 — 확인에 걸리면 자동으로 거두지 않고 사람의 답을 기다린다
+                    try:
+                        from beom_workbench import hookgate
+                        if hookgate.verdict(load_run(settings, run_id), str(payload["tool"]), payload.get("input") or {}):
+                            now = None
+                    except Exception:  # noqa: BLE001 — 확인하지 못하면 자동으로 허용하지 않는다
+                        now = None
                 if now and (d / f"{rid}.json").exists():
                     (d / f"{rid}.json").unlink(missing_ok=True)
                     log(settings, run_id, "withdrawn", id=rid, why="지금 규칙으로 허용됨", permission_kind=now)
