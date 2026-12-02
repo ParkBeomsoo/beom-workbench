@@ -1165,3 +1165,6 @@ body.resizing iframe { pointer-events: none; }
 .ho-out-h .muted { flex: 1; min-width: 160px; font-size: 12px; }
 .ho-out-pics { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; margin-top: 8px; }
 .ho-out-pics .lookimg { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: var(--r-xs); border: 1px solid var(--line); background: var(--bg); }
+
+/* 격리 작업 — 고칠 저장소 고르기 (segmented 단추를 여러 줄로) */
+.seg.isolate { flex-wrap: wrap; gap: 4px; margin-top: 6px; }

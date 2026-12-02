@@ -538,11 +538,51 @@ def choose(tool: str, root: Path) -> tuple[str, str, Path | None] | None:
         sysv = _sys_cache(tool)
         if sysv and (not spec or spec == "lts" or satisfies(sysv, spec)):
             return "system", sysv, None
+    if tool == "java":
+        # 기본(JAVA_HOME·PATH) JDK 가 요구 버전에 못 미쳐도 이 PC 에 맞는 JDK 가 따로 깔려 있으면 그것을 쓴다 — IDE 가 받아 둔 것
+        # (~/.jdks)·여러 판을 나란히 둔 것(Program Files\Java\jdk-25 등). 기본 하나만 보고 '없음'이라 해 설치를 묻거나 받았다
+        local = next(((v, h) for v, h in local_jdks() if not spec or spec == "lts" or satisfies(v, spec)), None)
+        if local:
+            return "local", local[0], local[1]
     if tool in FETCH:
         got = pick(tool, spec or ">=0")
         if got:
             return "managed", got[0], got[1]
     return None
+
+
+def local_jdks() -> list[tuple[str, Path]]:
+    """이 PC 에 깔린 JDK [(버전, JDK 폴더)] — 높은 버전부터. 흔한 설치 자리를 보고, 버전은 JDK 폴더의 release 파일(JAVA_VERSION)로
+    읽는다 (실행하지 않는다). javac 가 있는 것(JRE 가 아닌 JDK)만."""
+    homes: list[Path] = []
+    pf = [os.environ.get(k) for k in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)") if os.environ.get(k)]
+    roots = [Path.home() / ".jdks", Path.home() / ".sdkman" / "candidates" / "java", Path.home() / ".gradle" / "jdks",
+             Path("/usr/lib/jvm"), Path("/Library/Java/JavaVirtualMachines"), Path.home() / "Library" / "Java" / "JavaVirtualMachines"]
+    for base in pf:
+        roots += [Path(base) / v for v in ("Java", "Eclipse Adoptium", "Microsoft", "Zulu", "Amazon Corretto", "BellSoft", "OpenJDK")]
+    for r in roots:
+        try:
+            for d in r.iterdir():
+                if d.is_dir() and not d.is_symlink():
+                    homes.append(d / "Contents" / "Home" if (d / "Contents" / "Home").is_dir() else d)
+        except OSError:
+            continue
+    out, seen = [], set()
+    for h in homes:
+        try:
+            if not any((h / "bin" / f"javac{s}").is_file() for s in ("", ".exe")):
+                continue
+            m = re.search(r'^JAVA_VERSION="([^"]+)"', (h / "release").read_text(encoding="utf-8", errors="replace"), re.M)
+        except OSError:
+            continue
+        if not m:
+            continue
+        v = m.group(1)[2:] if m.group(1).startswith("1.") else m.group(1)  # 1.8.0_311 → 8.0_311
+        key = os.path.normcase(str(h.resolve()))
+        if key not in seen:
+            seen.add(key)
+            out.append((v, h))
+    return sorted(out, key=lambda x: _ver(x[0]), reverse=True)
 
 
 def env_for(root: Path, base: dict | None = None) -> dict:
@@ -560,6 +600,10 @@ def env_for(root: Path, base: dict | None = None) -> dict:
             jh = src.get("JAVA_HOME") or os.environ.get("JAVA_HOME")
             if tool == "java" and jh and Path(jh, "bin").is_dir():
                 front.append(str(Path(jh, "bin")))
+            continue
+        if c[0] == "local":  # 이 PC 에 따로 깔린 JDK — 그 폴더가 곧 JAVA_HOME
+            front.append(str(Path(c[2]) / "bin"))
+            env["JAVA_HOME"] = str(c[2])
             continue
         b = _bin(tool, c[2])
         front.append(str(b))

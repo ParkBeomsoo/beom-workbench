@@ -31,6 +31,9 @@ def approve_reviews(settings: Settings, run_id: str, shown_sig: str, channel: st
     reviews = port.pending_reviews(conn, run["port_id"])
     if _sig(reviews) != shown_sig:  # 화면을 본 뒤 에이전트가 내용을 바꿨다 — 본 것만 승인한다
         raise ToolError("conflict", "확인하는 사이에 내용이 바뀌었습니다. 새 내용을 보고 다시 승인해 주세요")
+    if channel not in guard.HUMAN_CHANNELS:
+        # 기록(앱이 승인함)을 남기기 전에 거절한다 — 남긴 뒤 승인이 실패하면 그 기록이 앱 밖에서 바꾼 승인을 정상으로 보이게 한다
+        raise ToolError("denied", f"사람 확인 채널이 아님: {channel}")
     integrity.record(run_id, "reviews")
     guard.approve(conn, run["port_id"], reviews, channel=channel, approved_by=getpass.getuser())
     inbox.log(settings, run_id, "approved", items=[r["item_id"] for r in reviews], channel=channel, reqs=_req_lines(conn, run["port_id"]))
@@ -41,7 +44,7 @@ def _req_lines(conn, port_id: str) -> list[str]:
     """승인한 그 순간의 요구사항 — 카드가 사라진 뒤에도 대화창에서 무엇을 승인했는지 그대로 보이게 남긴다."""
     try:
         from beom_workbench.core import make
-        return [f"{r['id']} {r['text']}" for r in make.requirements(conn, port_id)][:60]
+        return [f"{r['id']} {r['text']}" for r in make.requirements(conn, port_id)]  # 승인한 순간의 증거 — 자르지 않는다
     except Exception:  # noqa: BLE001 — 기록이 없어도 승인은 그대로
         return []
 
@@ -118,7 +121,7 @@ def approve_plan(settings: Settings, run_id: str, shown_sig: str, changes: dict 
     summary = ([f"만들 것: {plan['summary']}"] if plan.get("summary") else [])
     summary += [f"{d['topic']}: {d['choice']}" for d in plan.get("decisions") or []]
     summary += [f"{i + 1}단계 — {s.get('title')}" for i, s in enumerate(plan.get("steps") or [])]
-    inbox.log(settings, run_id, "plan_approved", channel=channel, **({"changed": changed} if changed else {}), summary=summary[:40])
+    inbox.log(settings, run_id, "plan_approved", channel=channel, **({"changed": changed} if changed else {}), summary=summary)
     if changed:  # 추천 대신 고른 안 — 같은 폴더의 다음 계획이 추천할 때 참고한다 (규칙으로 쓰지 않는다)
         try:
             from beom_workbench.core import lessons
@@ -141,8 +144,9 @@ def _web_read(settings: Settings, run_id: str, request_id: str) -> bool:
 
 
 def answer(settings: Settings, run_id: str, request_id: str, data: dict) -> dict:
+    integrity.record(run_id, f"answer:{request_id}")  # 이 카드의 답은 앱이 썼다 — 라운드 뒤 앱 밖에서 쓴 답(위조)과 가른다
     if data.get("allow"):
-        integrity.record(run_id, "shared")  # 공통 부품 카드의 허락 — 도구 서버가 그 파일을 승인 목록에 넣는다
+        integrity.record(run_id, "shared")  # 공통 부품·계획에 없던 기존 파일 카드의 허락 — 도구 서버가 그 파일을 승인 목록에 넣는다
     if data.get("allow") and _web_read(settings, run_id, request_id):
         # 툴킷의 공개 페이지 읽기는 한 번 허락하면 그 작업 동안 다시 묻지 않는다 — 도구 서버가 그렇게 기록하므로 앱이 자기 결정으로
         # 남긴다 (남기지 않으면 앱이 자기가 하지 않은 권한 변경으로 보고 실행을 멈췄다 — 실험 151)
@@ -200,7 +204,9 @@ def approve_with_note(settings: Settings, run_id: str, text: str, review_sig: st
                       channel: str = "desktop-app") -> dict:
     """본 카드 그대로 승인하고 고칠 점을 함께 넘긴다 — 그 고칠 점 때문에 고치는 요구사항·케이스·계획은 사용자가 이 자리에서 맡긴 것이라
     다음 라운드에 자동 승인한다 (예전엔 '다 승인할게 만들어줘'라고 적어도 고칠 점 반영 → 다시 확인 → 또 기다림이었다)."""
-    text = (text or "").strip()[:4000]
+    text = (text or "").strip()
+    if len(text) > 4000:  # 말없이 자르면 사용자가 쓴 뒷부분이 에이전트에게 전해지지 않는다
+        raise ToolError("invalid_request", f"고칠 점이 너무 깁니다 ({len(text)}자 — 4000자까지). 나눠서 보내 주세요")
     if not text:
         raise ToolError("invalid_request", "고칠 점이 비어 있습니다")
     run = inbox.load_run(settings, run_id)
@@ -227,7 +233,9 @@ def approve_with_note(settings: Settings, run_id: str, text: str, review_sig: st
 
 def send_message(settings: Settings, run_id: str, text: str) -> dict:
     """고칠 점 — 진행 중이면 다음 라운드에, 멈춰 있으면 이어서 진행할 때 전한다 (끝난 작업이면 다시 수락받는다)."""
-    text = (text or "").strip()[:4000]
+    text = (text or "").strip()
+    if len(text) > 4000:  # 말없이 자르면 사용자가 쓴 뒷부분이 에이전트에게 전해지지 않는다
+        raise ToolError("invalid_request", f"내용이 너무 깁니다 ({len(text)}자 — 4000자까지). 나눠서 보내 주세요")
     if not text:
         raise ToolError("invalid_request", "내용이 비어 있습니다")
 

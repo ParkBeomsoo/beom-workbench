@@ -17,6 +17,7 @@ import re
 import sys
 import secrets
 import shlex
+import subprocess
 import tempfile
 import time
 from datetime import datetime, timezone
@@ -26,14 +27,15 @@ from beom_workbench.common.response import ToolError
 from beom_workbench.config import Settings
 from beom_workbench.core import workbranch
 
-RUN_SCHEMA = 1  # run.json 형식 — 바뀌면 load_run 에서 올린다
+RUN_SCHEMA = 2  # run.json 형식. 2: push·브랜치 이동·폴더 밖 삭제가 '거절 고정'에서 '그때마다 사용자 확인'으로 (decide 참고)
 DECISIONS = ("allow", "ask", "refuse")
 KINDS = {
     "edit": "대상 폴더 안 파일 수정",
     "build": "정해진 빌드·테스트 명령",
     "commands": "그 밖의 명령 실행",
     "web": "웹 접속",
-    "outside": "대상 폴더 밖 파일 읽기·쓰기",
+    "outside": "대상 폴더 밖 파일 쓰기 · 비밀 값이 든 로컬 파일 읽기",
+    "outside_read": "대상 폴더 밖 파일 읽기 (비밀 값이 든 로컬 파일·툴킷 기록은 따로 묻거나 막음)",
     "publish": "push·배포·패키지 게시",
     "branch": "작업 브랜치 밖으로 (브랜치 바꾸기·병합·pull·reset --hard)",
     "delete": "대상 폴더 밖 삭제",
@@ -41,15 +43,23 @@ KINDS = {
     "other": "그 밖의 도구",
     "unsandboxed": "격리 없이 실행 (Node 빌드 도구는 Windows 격리 안에서 돌지 않음)",
     "shared": "다른 화면들이 쓰는 기존 공통 부품 수정 (계획에서 승인하지 않음)",
+    "existing": "계획에 없던 기존 파일 고치기 (다른 기능에 영향이 갈 수 있음)",
     "db": "개발 DB 읽기 (읽기 전용 조회 — 운영으로 보이는 DB 는 열지 않음)",
     "db_write": "DB 바꾸기 (명령으로 DB 에 데이터·구조를 씀 — 다른 사람도 쓰는 DB 일 수 있음)",
 }
+# 사용자만 정하는 일 — push·배포, 작업 브랜치 밖으로(브랜치 바꾸기·병합·pull·reset --hard), 대상 폴더 밖 삭제.
+# 에이전트가 제 판단으로 하지 않고, 사용자가 카드에서 그 일 하나하나를 허락할 때만 한다. 어느 모드·'항상'·승인한 계획의 명령으로도
+# 자동 허용되지 않는다 (decide·wb_action_approve·hookgate 가 같은 기준). 예전에는 거절로 고정해, 사용자가 시켜도 할 수 없었다.
+USER_ONLY = ("publish", "branch", "delete")
+# 읽기만 하는 일 — 규칙을 따로 정하지 않았으면 모드를 따른다 (decide)
+READ_KINDS = ("outside_read", "db")
 DEFAULT_POLICY = {"edit": "allow", "build": "allow", "commands": "ask", "web": "ask", "outside": "ask",
-                  "publish": "refuse", "branch": "refuse", "delete": "refuse", "system": "refuse", "other": "ask",
+                  "publish": "ask", "branch": "ask", "delete": "ask", "system": "refuse", "other": "ask",
                   "unsandboxed": "ask"}
 STRICTNESS = {"allow": 0, "ask": 1, "refuse": 2}
 # 권한 모드 — 대부분은 셋 중 하나로 충분하다. 세부(종류별) 규칙은 "직접 설정"으로.
-_NEVER = {"publish": "refuse", "branch": "refuse", "delete": "refuse", "system": "refuse"}
+# system(툴킷 원장·질문함·시스템 설정)은 거절 고정 — 에이전트가 툴킷 기록을 고치면 자기 승인 카드를 스스로 답할 수 있다
+_NEVER = {"publish": "ask", "branch": "ask", "delete": "ask", "system": "refuse"}
 PERMISSION_MODES = {
     "ask": {"label": "모두 물어보기", "desc": "파일 수정·명령 실행마다 확인합니다",
             "policy": {"edit": "ask", "build": "ask", "commands": "ask", "web": "ask", "outside": "ask", "other": "ask",
@@ -76,9 +86,10 @@ def native_permissions(run: dict) -> bool:
 
 
 def mode_of(policy: dict) -> str:
-    """규칙이 어느 모드와 같은지 — 어느 것과도 다르면 custom."""
+    """규칙이 어느 모드와 같은지 — 어느 것과도 다르면 custom. 사용자만 정하는 일(USER_ONLY)은 모드와 상관없이 같은 기준이라 견주지
+    않는다 (예전 실행·저장된 기본값에는 'refuse' 로 남아 있다 — 그것 때문에 '사용자 지정'으로 보이면 권한 처리 방식이 바뀐다)."""
     for k, m in PERMISSION_MODES.items():
-        if all(policy.get(kind) == v for kind, v in m["policy"].items()):
+        if all(policy.get(kind) == v for kind, v in m["policy"].items() if kind not in USER_ONLY):
             return k
     return "custom"
 
@@ -115,7 +126,7 @@ BUILD_COMMANDS = re.compile(
     # 테스트 실행기에 넘기는 옵션은 아니다. 경로는 상위(..)로 나가지 않는다
     r"npm run build -- (?:(?:--outDir|--out-dir|--base)(?:=| )(?!\S*\.\.)[\w./\\-]+|--emptyOutDir|--mode [\w-]+)"
     r"(?: (?:(?:--outDir|--out-dir|--base)(?:=| )(?!\S*\.\.)[\w./\\-]+|--emptyOutDir|--mode [\w-]+))*|"
-    r"cargo (build|test|check|fmt|clippy)" + _CARGO_OPT + r"|" + _TS_TOOLS + r"go (build|test|vet)( \./\.\.\.)?|(?:mvn|mvnw|mvnw\.cmd|\./mvnw)( -q)? (test|package|verify|compile)|(?:gradlew?|gradlew\.bat) (test|build)|"
+    r"cargo (build|test|check|fmt|clippy)" + _CARGO_OPT + r"|" + _TS_TOOLS + r"go (build|test|vet)( \./\.\.\.)?|(?:mvn|mvnw|mvnw\.cmd|\./mvnw|\.\\mvnw\.cmd)( -q)? (test|package|verify|compile)|(?:gradlew?|gradlew\.bat|\.\\gradlew\.bat) (test|build)|"
     r"\./gradlew (test|build)|pip install -e \.|dotnet (build|test)|"
     # 의존성 설치(requirements 파일·현재 패키지)와 대상 폴더 안 가상 환경 만들기
     r"(?:pip|" + _PY + r" -m pip) install(?: -q| --quiet| -U| --upgrade)* (?:-r requirements[\w.-]*\.txt|-e \.(?:\[[\w,-]+\])?)(?: -q| --quiet)*|"
@@ -140,7 +151,8 @@ OUTPUT_FILTER = re.compile(r"(?:\s*2>&1)?(?:\s*\|\s*(?:Select-Object|select|Sele
 CD_PREFIX = re.compile(r"^(?:cd|chdir|Set-Location|sl|Push-Location|pushd)\s+(?:-LiteralPath\s+|-Path\s+)?"
                        r"(?:\"([^\"$`;|&<>]*)\"|'([^'$`;|&<>]*)'|([^\s\"'$`;|&<>]+))"
                        r"(?:\s+2>\s*(?:&1|/dev/null|\$null))?\s*(?:;|&&)\s*", re.I)  # 'cd 경로 2>&1 &&' 도 같은 이동
-PUBLISH = re.compile(r"\bgit(?:\.exe)?\b[^;&|\n]*\bpush\b|\b(?:npm|pnpm|yarn|bun)\s+publish\b|\bcargo\s+publish\b|\btwine\s+upload\b"
+# git push 는 여기서 낱말로 찾지 않고 workbranch.pushes(하위 명령 해석)로 본다 — 'git log --grep push' 를 push 로 잡았다
+PUBLISH = re.compile(r"\b(?:npm|pnpm|yarn|bun)\s+publish\b|\bcargo\s+publish\b|\btwine\s+upload\b"
                      r"|\bdocker\s+push\b|\bgh\s+(?:release|pr\s+(?:create|merge)|repo\s+create)\b|\bkubectl\s+apply\b|\bhelm\s+(?:install|upgrade)\b", re.I)
 # 시스템·설정 — 레지스트리·예약 작업·서비스, git 설정 바꾸기(훅 경로·fsmonitor 로 앱의 커밋 때 명령을 심을 수 있다)
 SYSTEM = re.compile(r"\b(?:setx|reg(?:\.exe)?\s+(?:add|delete|import)|sudo|chmod\s+-R\s+/|systemctl|launchctl|netsh|Set-ExecutionPolicy"
@@ -257,6 +269,85 @@ def update_run(settings: Settings, run_id: str, fn) -> dict:
         fn(run)
         save_run(settings, run)
         return run
+
+
+def _mtime(f: Path) -> int:
+    try:
+        return f.stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+class _Reads(dict):
+    """판정이 실행 기록의 어느 칸을 읽었나 기록하는 사본. 통째로 훑으면(keys·items·복사) '*'(전부)."""
+
+    def __init__(self, src: dict):
+        super().__init__(src)
+        self.read: set[str] = set()
+
+    def __getitem__(self, k):
+        self.read.add(k)
+        return super().__getitem__(k)
+
+    def get(self, k, default=None):
+        self.read.add(k)
+        return super().get(k, default)
+
+    def __contains__(self, k):
+        self.read.add(k)
+        return super().__contains__(k)
+
+    def setdefault(self, k, default=None):
+        self.read.add(k)
+        return super().setdefault(k, default)
+
+    def _all(self):
+        self.read.add("*")
+
+    def keys(self):
+        self._all()
+        return super().keys()
+
+    def items(self):
+        self._all()
+        return super().items()
+
+    def values(self):
+        self._all()
+        return super().values()
+
+    def __iter__(self):
+        self._all()
+        return super().__iter__()
+
+    def copy(self):
+        self._all()
+        return dict(super().items())
+
+
+def _deps_view(run: dict, keys: frozenset) -> str:
+    """판정이 읽은 칸들의 지금 값 — 이것이 그대로면 판정 결과도 그대로다."""
+    pick = run if "*" in keys else {k: run.get(k) for k in keys}
+    return json.dumps(pick, ensure_ascii=False, sort_keys=True, default=str)
+
+
+def judge(settings, run_id: str, tool: str, tool_input: dict) -> tuple[str | None, tuple[frozenset, str] | None]:
+    """allowed_now 와 같은 판정 + 그 판정이 읽은 실행 기록의 칸과 값(deps). 떠 있는 권한 카드는 deps 가 바뀔 때만 다시 판정한다 —
+    몇 초마다 다시 판정하지 않는다 (기준이 그대로면 결과도 그대로). 칸 목록을 따로 적어 두지 않고 판정이 실제로 읽은 칸을 쓰므로,
+    판정 코드가 새 칸을 읽게 되어도 따라간다. 실행 기록 밖의 사실(시작 때 파일 목록·프로젝트 설정)이 바뀐 것은 보지 않는다."""
+    try:
+        run = load_run(settings, run_id)
+        tr = _Reads(run)
+        kind = action_kind(settings, tr, tool, tool_input or {})
+        ok = kind if kind not in USER_ONLY and decide(tr, kind) == "allow" else None
+        keys = frozenset(tr.read)
+        return ok, (keys, _deps_view(run, keys))
+    except (ToolError, OSError, ValueError, KeyError):
+        return None, None
+
+
+def deps_changed(run: dict, deps: tuple[frozenset, str] | None) -> bool:
+    return deps is None or _deps_view(run, deps[0]) != deps[1]
 
 
 _LIST: dict[str, tuple[int, dict]] = {}
@@ -416,12 +507,125 @@ def shared_target(run: dict, tool: str, tool_input: dict) -> int:
     return runner.shared_locked(run).get(rel, 0)
 
 
+def files_at_start(settings, run: dict) -> set[str] | None:
+    """실행을 시작할 때 대상 폴더에 있던 파일들(대상 폴더 기준 경로) — 모르면 None. 사실로만:
+    - 시작 전 체크포인트의 파일. 폴더 안의 다른 git 저장소(여러 저장소 작업 공간·별도 작업 폴더)는 체크포인트가 그 저장소의 그때 커밋
+      하나로만 남기므로, 그 커밋의 파일 목록을 읽는다 (예전엔 저장소 속 파일을 하나도 몰라 기존 코드를 근거로 든 계획을 돌려보냈다).
+    - 실행 중에 들어온 저장소(툴킷이 더한 것·에이전트가 받은 것)는 원격 기본 브랜치의 파일 — 에이전트가 쓴 것이 아니다 (원격에 올리려면
+      push 를 사용자가 허락해야 한다).
+    체크포인트는 바뀌지 않으므로 실행 폴더에 기억해 둔다 (편집마다 다시 읽지 않게) — 저장소 구성이 바뀌면 다시 읽는다."""
+    from beom_workbench.core import checkpoints, tasks
+    cid = tasks._start_checkpoint(settings, run)
+    if not cid:
+        return None
+    root = Path(run["target_root"])
+    kids = sorted(p.relative_to(root).as_posix() for p in workbranch.child_repos(root) if p.is_relative_to(root))
+    cache = run_dir(settings, run["id"]) / "start_files.json"
+    try:
+        c = json.loads(cache.read_text(encoding="utf-8"))
+        if c.get("cid") == cid and c.get("repos") == kids:
+            return set(c.get("files") or [])
+    except (OSError, ValueError):
+        pass
+    try:
+        out = checkpoints._git(run_dir(settings, run["id"]) / "shadow.git", root, "ls-tree", "-r", cid, check=False).stdout
+    except Exception:  # noqa: BLE001
+        return None
+    files: set[str] = set()
+    for ln in out.splitlines():
+        meta, _, path = ln.partition("\t")
+        parts = meta.split()
+        if not path or len(parts) < 3:
+            continue
+        path = path.strip()
+        if parts[0] != "160000":
+            files.add(path)
+            continue
+        sub = workbranch._git(root / path, "ls-tree", "-r", "--name-only", parts[2], timeout=60)
+        if sub.returncode == 0:
+            files |= {f"{path}/{x.strip()}" for x in sub.stdout.splitlines() if x.strip()}
+    have = {f.split("/", 1)[0] for f in files if "/" in f}
+    for rel in kids:
+        if rel.split("/", 1)[0] in have:
+            continue
+        top = root / rel
+        ref = next((r for r in ("origin/HEAD", "origin/main", "origin/master")
+                    if workbranch._git(top, "rev-parse", "-q", "--verify", r).returncode == 0), None)
+        if ref:
+            sub = workbranch._git(top, "ls-tree", "-r", "--name-only", ref, timeout=60)
+            if sub.returncode == 0:
+                files |= {f"{rel}/{x.strip()}" for x in sub.stdout.splitlines() if x.strip()}
+    try:
+        cache.write_text(json.dumps({"cid": cid, "repos": kids, "files": sorted(files)}, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+    return files
+
+
+def plan_key(plan: dict) -> str:
+    """승인한 계획 하나를 가리키는 값 — 승인 시각(없으면 단계·파일의 지문). 다시 내고 다시 승인한 계획은 다른 값이다."""
+    if plan.get("approved_at"):
+        return str(plan["approved_at"])
+    import hashlib
+    return hashlib.sha1(json.dumps([[s.get("title"), s.get("files")] for s in plan.get("steps") or []], ensure_ascii=False,
+                                   sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def existing_ok(run: dict, rel: str) -> bool:
+    """계획에 없던 기존 파일 rel 을 사용자가 '지금 승인된 계획' 아래에서 허락했나. 허락은 그때 계획의 범위다 — 기준을 바꿔 새 계획을
+    승인하면 앞 계획 때의 허락은 쓰지 않는다 (실험: 기획서를 바꿔 다시 낸 계획에 기존 파일 여럿이 빠졌는데, 앞 계획 때 허락이 남아
+    카드 없이 고칠 수 있었다). 어느 계획 아래 허락인지 적히지 않은 예전 기록도 지금 계획의 허락으로 보지 않는다."""
+    if rel not in (run.get("existing_approved") or []):
+        return False
+    return (run.get("existing_approved_plan") or {}).get(rel) == plan_key(run.get("plan") or {})
+
+
+def unplanned_existing(settings, run: dict, tool: str, tool_input: dict) -> str | None:
+    """승인한 계획에 없던 기존 파일을 고치려 하는가 — 그 파일(대상 폴더 기준 경로), 아니면 None.
+    기존 코드는 요구사항에 필요한 곳만 고친다 — 계획에 적힌 파일(사용자가 계획 카드에서 본 것)은 묻지 않고, 그 밖의 기존 파일을 고치면
+    다른 기능에 영향이 갈 수 있으니 사용자에게 묻는다 (실행마다 '기존 것은 건드리지 말라'고 적지 않아도 앱이 지킨다).
+    계획 전·승인 전에는 제품 파일 편집 자체가 막혀 있으므로 보지 않는다. 사용자가 한 번 허락한 파일은 다시 묻지 않는다."""
+    if tool not in FILE_TOOLS:
+        return None
+    plan = run.get("plan") or {}
+    if not plan.get("steps") or not plan.get("approved"):
+        return None
+    path = (tool_input or {}).get("file_path") or (tool_input or {}).get("notebook_path")
+    root = Path(run["target_root"])
+    if not path or not _inside(path, root):
+        return None
+    try:
+        rel = Path(path).resolve().relative_to(root.resolve()).as_posix()
+    except (OSError, ValueError):
+        return None
+    if rel.startswith(".beom/") or existing_ok(run, rel):
+        return None
+    planned = [str(f).replace("\\", "/").strip().removeprefix("./") for s in plan.get("steps") or [] for f in s.get("files") or [] if f]
+    if rel in planned:
+        return None
+    # 계획에 적은 폴더는 그 아래에 새로 만들 파일의 자리다 — 이미 있는 파일까지 허락하는 것이 아니다. 폴더 한 줄(심지어 저장소 이름
+    # 하나)이 그 아래 기존 파일 전부를 카드 없이 고치게 열어 주면, 사용자가 계획 카드에서 본 것과 허락한 범위가 달라진다.
+    # 이미 있는 파일은 파일 경로로 적어야 계획의 허락이고, 아니면 아래처럼 사용자에게 묻는다
+    before = files_at_start(settings, run)
+    if before is None or rel not in before:
+        return None  # 새로 만드는 파일·시작 때 없던 파일 — 기존 기능이 쓰던 것이 아니다
+    return rel
+
+
 def decide(run: dict, kind: str) -> str:
     """종류별 규칙으로 허용·물어보기·거절. 'branch' 는 작업 브랜치가 있을 때만 — 새 프로젝트(저장소 아님)나
     사용자가 '새 브랜치에서 작업'을 끈 실행에서는 그 밖의 명령과 같이 본다."""
     if kind == "branch" and not run.get("work_branch"):
         kind = "commands"
-    if kind in ("shared", "db", "db_write"):  # 어느 모드에서도 묻는다 — 사용자가 '항상'(허용)이나 '거절'로 정했을 때만 그대로
+    if kind in USER_ONLY:
+        # 허용·'항상'은 없다 — 그때마다 묻는다. 거절은 사용자가 직접 고른 것만: schema 1 실행의 'refuse' 는 고를 수 없던 고정값이었다
+        v = run["policy"].get(kind)
+        return "refuse" if v == "refuse" and int(run.get("schema") or 1) >= 2 else "ask"
+    if kind in READ_KINDS and kind not in run["policy"]:
+        # 읽기만 하는 일(대상 폴더 밖 파일 읽기·개발 DB 읽기 전용 조회) — 사용자가 따로 정하지 않았으면 모드를 따른다: '모두 묻기'만 묻고
+        # 편집 자동 허용·자동은 묻지 않는다. 읽기는 일을 제대로 하는 데 필요하고 아무것도 바꾸지 않는다 (비밀 값 파일·운영 DB 는 따로 막는다)
+        return "allow" if kind in (run.get("always_allow") or []) or mode_of(run["policy"]) in ("edits", "auto") else "ask"
+    if kind in ("shared", "existing", "db", "db_write"):  # 바꾸는 일은 어느 모드에서도 묻는다 — 사용자가 '항상'(허용)이나 '거절'로 정했을 때만 그대로
         v = run["policy"].get(kind)
         if v not in ("allow", "refuse"):
             v = "allow" if kind in (run.get("always_allow") or []) else "ask"
@@ -433,7 +637,10 @@ def decide(run: dict, kind: str) -> str:
 
 
 def allow_always(settings, run_id: str, kind: str) -> None:
-    """사용자가 카드에서 '항상'을 골랐다 — 그 종류를 이 실행에서 묻지 않는다 (권한 규칙·모드는 바꾸지 않는다)."""
+    """사용자가 카드에서 '항상'을 골랐다 — 그 종류를 이 실행에서 묻지 않는다 (권한 규칙·모드는 바꾸지 않는다).
+    사용자만 정하는 일(USER_ONLY)은 '항상'이 없다 — 한 번 허락이 다음 push·병합까지 넘어가지 않게."""
+    if kind in USER_ONLY:
+        return
     update_run(settings, run_id, lambda r: r.update(always_allow=sorted(set(r.get("always_allow") or []) | {kind})))
 
 
@@ -442,7 +649,7 @@ def repo_roots(run: dict) -> list[str]:
     return [r["repo"] for r in ((run.get("work_branch") or {}).get("repos") or []) if r.get("repo") and (r.get("path") or ".") != "."]
 
 
-def read_roots(run: dict, settings=None) -> list[str]:
+def read_roots(run: dict, settings=None, home=None) -> list[str]:
     """묻지 않고 읽어도 되는 곳 — 대상 폴더를 품은 저장소, 그리고 오픈소스 참고 모드의 원본 (옮길 코드를 읽는 것이 그 모드의 일이다).
     원본이 주소(git URL)면 툴킷이 받아 둔 사본 폴더. 고치기는 그대로 '대상 폴더 밖'으로 묻는다."""
     roots = repo_roots(run)
@@ -463,7 +670,31 @@ def read_roots(run: dict, settings=None) -> list[str]:
                     roots.append(str(Path(proj["repo_dir"]).resolve()))
             except (ToolError, OSError, ValueError):
                 pass
+    roots += own_outputs(run, settings.home if settings is not None else home)
     return roots
+
+
+def own_outputs(run: dict, home=None) -> list[str]:
+    """이 실행의 에이전트가 지금 대화에서 남긴 출력 파일 폴더 — 출력이 길면 Claude Code 가 결과를 <대화 폴더>/projects/<폴더>/<세션>/
+    tool-results/ 에 저장하고 '이 파일을 읽으라'고 한다. 대화 폴더가 툴킷 홈(agent-home) 아래라 '툴킷 기록'으로, 사용자 홈(~/.claude)이면
+    '대상 폴더 밖'으로 분류돼 자기 출력을 다시 읽지 못했다. 이 실행의 세션 것만 — 같은 대화 폴더의 로그인 파일·다른 실행의 기록은 그대로 막는다."""
+    sid = str(run.get("session_id") or "")
+    if not re.fullmatch(r"[\w-]{8,}", sid):
+        return []
+    from beom_workbench.core import agenthome
+    agent = run.get("agent") or "claude"
+    bases = [agenthome.user_home(agent)]
+    if home:
+        bases.append(Path(str(home)) / "agent-home" / agent)
+    out = []
+    for b in bases:
+        if not b:
+            continue
+        try:
+            out += [str(p.resolve()) for p in (Path(b) / "projects").glob(f"*/{sid}/tool-results") if p.is_dir()]
+        except OSError:
+            continue
+    return out
 
 
 def action_label(kind: str, tool: str, tool_input: dict, target_root: Path, read_roots: list | tuple = ()) -> str:
@@ -502,6 +733,65 @@ def writes_db(cmd: str) -> bool:
     return bool(DB_CLIENT.search(cmd) and DB_WRITE.search(cmd))
 
 
+SECRET_SCAN_MAX = 2 * 1024 * 1024
+
+
+def secret_content(path) -> bool:
+    """파일 내용에 비밀 값(토큰·비밀번호·개인 키·접속 문자열의 비밀번호)이 보이나 — 기록·명령을 가릴 때 쓰는 규칙(mask)과 같은 기준.
+    이름이 아니라 내용(사실)으로 본다: 이름만 보면 .mcp.json(토큰)·accounts.local.md(계정) 같은 파일이 빠진다.
+    폴더·없는 파일·너무 큰 파일은 볼 수 없어 False (폴더 검색의 출력은 미리 거를 수 없다 — 남는 위험)."""
+    try:
+        p = Path(str(path))
+        if not p.is_file() or p.stat().st_size > SECRET_SCAN_MAX:
+            return False
+        from beom_workbench.core import mask
+        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        # 확실한 신호만 (guess=False) — 무작위처럼 보이는 문자열 짐작은 기획서의 긴 경로·해시에도 걸려 읽기마다 묻게 했다
+        return any(changed for _, changed in mask.mask_lines(p.as_posix(), lines, guess=False))
+    except (OSError, ValueError):
+        return False
+
+
+def git_tracked(path) -> bool:
+    """git 저장소가 추적하는(커밋된) 파일인가 — 팀과 함께 쓰는 파일이다."""
+    try:
+        p = Path(str(path))
+        if not p.is_file():
+            return False
+        out = workbranch._git(p.parent, "ls-files", "--error-unmatch", "--", p.name, timeout=15)
+        return out.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def private_secret(path) -> bool:
+    """읽기 전에 물어야 할 비밀 보관 파일인가 — 저장소에 커밋되지 않은(이 PC 에만 있는) 파일이면서 내용에 비밀 값이 보일 때.
+    커밋된 파일은 이미 팀에 공유된 것이라 비밀 보관 파일이 아니다 — 내용만 보면 규칙 문서의 '금지 예시'(API_SECRET = \"sk-…\")까지
+    걸려 기준 폴더의 문서를 읽을 때마다 물었다. 실제 비밀은 .mcp.json·*.local.md·.env 처럼 커밋하지 않는 파일에 둔다."""
+    return not git_tracked(path) and secret_content(path)
+
+
+def allowed_now(settings, run_id: str, tool: str, tool_input: dict) -> str | None:
+    """이 권한 요청이 지금 규칙으로는 묻지 않고 허용되나 — 그 종류(kind), 아니면 None. 카드가 떠 있는 동안 사용자가 규칙을 바꾸면
+    (기준 폴더 지정·'항상'·모드) 기다리던 카드를 거두는 데 쓴다 (실행기의 남은 카드 정리와 MCP 서버의 카드 대기가 같은 기준).
+    사용자만 정하는 일(USER_ONLY)은 규칙으로 거두지 않는다."""
+    return judge(settings, run_id, tool, tool_input)[0]
+
+
+def action_kind(settings, run: dict, tool: str, tool_input: dict) -> str:
+    """에이전트가 하려는 일 하나의 권한 종류 — 권한 처리기(wb_action_approve)·떠 있는 카드 다시 판정(allowed_now)·사전 검사가 모두
+    이것 하나로 본다. 기본 분류(classify) 위에, 편집이면 '다른 화면들이 쓰는 기존 공통 부품'(shared)·'승인한 계획에 없던 기존 파일'
+    (existing) 을 가린다. 따로 판정하던 탓에, 카드 다시 판정이 이 둘을 모르고 '그냥 편집이라 허용'으로 보고 아무도 답하지 않은 카드를
+    거둬 편집이 진행됐다 (실험: 계획에 없던 기존 파일 카드 다섯 장이 5초씩 뒤 스스로 거둬졌다)."""
+    kind = classify(tool, tool_input or {}, Path(run["target_root"]), [Path(settings.home)], read_roots=read_roots(run, settings))
+    if kind == "edit":
+        if shared_target(run, tool, tool_input or {}):
+            return "shared"
+        if unplanned_existing(settings, run, tool, tool_input or {}):
+            return "existing"
+    return kind
+
+
 def classify(tool: str, tool_input: dict, target_root: Path, protected: list[Path], read_roots: list | tuple = ()) -> str:
     """권한 요청을 종류로 나눈다. protected: 툴킷 홈·실행 폴더 — 여기 닿으면 system.
     read_roots: 대상 폴더를 품은 저장소 — 작업 폴더가 저장소의 하위 폴더일 때 같은 저장소의 다른 폴더는 읽기만 묻지 않는다
@@ -510,25 +800,42 @@ def classify(tool: str, tool_input: dict, target_root: Path, protected: list[Pat
     if tool == "Read" and path and VERIFY_SHOT.search(os.path.normpath(str(path))) and ".." not in Path(os.path.normpath(str(path))).parts \
             and any(_inside(path, p) for p in protected):
         return "edit"  # 검증이 찍은 화면 그림을 보기만 — 툴킷 홈의 다른 것(원장·골든·질문함)은 그대로 막는다
-    if tool in READ_TOOLS and path and any(_inside(path, Path(r)) for r in read_roots):
-        return "edit"  # 원본·같은 저장소 읽기 — 툴킷이 받아 둔 원본 사본이 툴킷 홈 아래 있어도 읽기만은 된다
-    if path and any(_inside(path, p) for p in protected):
+    in_read_root = bool(tool in READ_TOOLS and path and any(_inside(path, Path(r)) for r in read_roots))
+    # 에이전트 자신의 명령 출력(tool-results — own_outputs 가 돌려주는 폴더)은 그 명령을 돌린 에이전트가 이미 본 결과다 — 다시 읽는다고
+    # 새로 드러나는 값이 없으니 비밀 값 내용 검사를 하지 않는다 (실험: 합격 케이스 출력의 'goodsNm': '…' 줄을 비밀 값으로 보고 물었다)
+    own_out = in_read_root and any(_inside(path, Path(r)) for r in read_roots if Path(r).name == "tool-results")
+    if own_out or (in_read_root and not (not _inside(path, target_root) and private_secret(path))):
+        return "edit"  # 원본·같은 저장소·참고 폴더 읽기 — 툴킷이 받아 둔 원본 사본이 툴킷 홈 아래 있어도 읽기만은 된다
+    if in_read_root:
+        return "outside"  # 참고 폴더여도 내용에 토큰·비밀번호가 보이는 파일은 묻는다 (값이 대화 기록에 남는다)
+    if path and any(_inside(path, p) for p in protected) and tool not in READ_TOOLS:
+        # 툴킷 기록(원장·질문함·실행 기록)을 고치는 것만 막는다 — 읽기는 위조가 아니다(사람 결정은 쓰기로만 바뀐다). 읽기는 아래 폴더 밖
+        # 읽기와 같게 보고, 비밀 값 파일(에이전트 로그인 파일 등)은 이름·내용으로 따로 묻는다
         return "system"
     if tool in FILE_TOOLS:
         if path and CONFIG_PATHS.search(str(path).replace("\\", "/")) and not _scratch(path):
             return "system"
         return "edit" if _inside(path, target_root) or _scratch(path) else "outside"
     if tool in READ_TOOLS:
-        if not path or _inside(path, target_root) or _scratch(path) or any(_inside(path, Path(r)) for r in read_roots):
+        if not path or _inside(path, target_root) or _scratch(path):
             return "edit"
-        return "outside"
+        # 대상 폴더 밖 읽기 — 쓰기와 따로 (읽기는 모드를 따른다: decide). 비밀 값이 든 로컬 파일은 쓰기와 같은 '대상 폴더 밖'으로 묻는다
+        from beom_workbench.core import classify as _cls
+        secret_name = _cls.classify(Path(str(path)).as_posix())[0] == "secret"
+        return "outside" if secret_name or private_secret(path) else "outside_read"
     if tool in ("WebFetch", "WebSearch"):
         return "web"
     if tool in ("Bash", "PowerShell"):
         cmd = str(tool_input.get("command", "")).strip()
+        if _touches(cmd, protected) and not SYSTEM.search(cmd):
+            # 툴킷 홈을 읽기만 하는 명령(목록·내용·검색) — 읽기는 위조가 아니다. 읽기 도구와 같게 폴더 밖 읽기로 본다 (비밀 값이 든 파일은
+            # _read_only_shell 이 내용으로 걸러 묻는다). 쓰거나 실행할 수 있는 명령만 아래에서 '시스템'으로 막는다
+            ro = _strip_cd(_unwrap_shell(_strip_cd(cmd, target_root)), target_root)
+            if _read_only_shell(ro, target_root, [*read_roots, *[str(p) for p in protected]]):
+                return "outside_read"
         if _touches(cmd, protected) or SYSTEM.search(cmd):
             return "system"
-        if PUBLISH.search(cmd):
+        if PUBLISH.search(cmd) or workbranch.pushes(cmd):
             return "publish"
         if writes_db(cmd):
             return "db_write"
@@ -670,10 +977,13 @@ def command_rule(cmd: str, root: Path) -> str | None:
     if not core or CHAINING.search(core) or re.search(r"[$`{}()]", core):  # 치환·스크립트 블록이 있으면 기억하지 않는다
         return None
     words = core.split()
+    # 코드·명령을 직접 넘기는 옵션(-c·-e·/c·-p …)은 명령 전체에서 본다 — 규칙에 들어가는 낱말만 보면 규칙 뒤 인자에 숨은 것이 통과한다
+    # (`cmd /d /c <아무 명령>` 이 규칙 `cmd /d` 로, `pytest -p 플러그인` 이 규칙 `python -m pytest` 로 앞서 허락한 명령과 같게 통과했다)
+    inline = {x.lower() for x in _INLINE}
+    if any(w in _INLINE or w.lower() in inline for w in words[1:]):
+        return None
     out = [words[0]]
     for w in words[1:]:
-        if w in _INLINE or w.lower() in {x.lower() for x in _INLINE}:
-            return None
         out.append(w)
         if w == "-m" or w.startswith("-"):
             continue  # python -m pkg · node --test 처럼 실행기 옵션 다음의 첫 대상까지
@@ -764,9 +1074,37 @@ def _inspect_only(cmd: str) -> bool:
     return bool(parts) and all(INSPECT_COMMANDS.match(p) for p in parts)
 
 
+def _work_base() -> Path:
+    """툴킷이 사용자 대신 만드는 작업 폴더의 자리 — runner.user_work_dir 와 같은 규칙 (문서\\beom-workbench, 문서 폴더가 없으면 홈 아래)."""
+    docs = Path.home() / "Documents"
+    return (docs if docs.is_dir() else Path.home()) / "beom-workbench"
+
+
+def _strip_work_base(low: str) -> str:
+    """명령(소문자·/ 로 바꾼 것)에서 툴킷 작업 폴더 경로를 지운다 — 드라이브(c:/·/c/)·~·$home·%userprofile%·$env:userprofile 표기 모두.
+    작업 폴더가 툴킷 홈 안이면(설정으로 홈을 옮긴 경우) 지우지 않는다."""
+    base = _work_base()
+    try:
+        if _inside(str(base), Path(os.environ.get("BEOM_WORKBENCH_HOME") or Path.home() / ".beom-workbench")):
+            return low
+        rel = base.relative_to(Path.home()).as_posix().lower()  # documents/beom-workbench
+    except (ValueError, OSError):
+        return low
+    home = Path.home().as_posix().lower()  # c:/users/beom
+    drive_rest = re.sub(r"^([a-z]):", r"/\1", home)  # /c/users/beom (Git Bash)
+    prefixes = [home, drive_rest, "~", "$home", "%userprofile%", "$env:userprofile", "${home}", "$userprofile"]
+    alt = "|".join(re.escape(p) for p in prefixes)
+    # 뒤에 / 나 경로 끝이 올 때만 (beom-workbench2 같은 다른 폴더는 지우지 않는다)
+    return re.sub(rf"(?:{alt})/{re.escape(rel)}(?=/|[\s\"'`;|&)]|$)", " <work> ", low)
+
+
 def _touches(cmd: str, protected: list[Path]) -> bool:
     """명령이 툴킷 홈(원장·질문함)을 건드리는지 — 슬래시 방향·~·환경 변수 표기까지."""
     low = cmd.lower().replace("\\", "/")
+    # 툴킷이 작업 폴더를 두는 자리(문서\beom-workbench\…)는 툴킷 홈이 아니다 — 그 경로만 정확히 지운 뒤 아래 넓은 검사를 한다.
+    # 예전엔 'beom…workbench' 글자만 보고 그 작업 폴더의 ls·cat 까지 '툴킷 기록 변경'으로 막았다. 검사를 좁히지 않고(돌려 적은 것도 그대로
+    # 잡는다) 사실로 알려진 작업 폴더 경로만 뺀다
+    low = _strip_work_base(low)
     # 이어 붙인 문자열('.beom-'+'workbench')·8.3 짧은 이름(BEOM-W~1)으로 돌려 적은 것도
     if ".beom-workbench" in low or "beom_workbench_home" in low or "beom-w~" in low or re.search(r"beom.{0,8}workbench", low):
         return True
@@ -810,7 +1148,8 @@ def _read_only_shell(cmd: str, root: Path, also: list | tuple = ()) -> bool:
     같은 저장소·참고 원본·기획 기준 폴더) 안이어야 한다."""
 
     def ok(p: str) -> bool:
-        return _inside(p, root) or _scratch(p) or any(_inside(p, Path(a)) for a in also)
+        # 참고 폴더(also)의 파일이어도 내용에 비밀 값이 보이면 읽기 도구와 같게 묻는다 (cat 으로 돌아가지 않게)
+        return _inside(p, root) or _scratch(p) or (any(_inside(p, Path(a)) for a in also) and not private_secret(p))
     cmd = _FORMAT_EACH.sub("", cmd or "")
     # 오류 출력 버리기(2>/dev/null · 2>$null · 2>&1)는 아무것도 쓰지 않는다 — 리다이렉트로 보아 읽기에도 카드가 떴다
     cmd = re.sub(r"\s2>\s*(?:/dev/null|\$null|&1)(?=\s|$|[;|&)])", " ", cmd, flags=re.I)
@@ -857,6 +1196,14 @@ def _read_only_shell(cmd: str, root: Path, also: list | tuple = ()) -> bool:
         if path.startswith("/") and sys.platform == "win32":
             continue  # PowerShell 안의 /옵션 따위 — Windows 경로가 아니다 (Git Bash 경로는 위에서 따로 본다)
         if not ok(path):
+            return False
+    # 위 검사는 절대 경로만 본다 — 드라이브·루트로 시작하지 않는 경로는 걸리지 않아 `cat ../../.ssh/config` 같은 명령이 '대상 폴더 안 읽기'로
+    # 카드 없이 통과했다 (같은 경로를 읽기 도구로 읽으면 대상 폴더 밖이라 묻는다 — 셸이 더 넓었다). 대상 폴더 안이라고 말할 수 없는 것은 묻는다:
+    # %VAR% (무엇으로 풀리는지 모른다) · UNC (\\host\share, //host/share — 네트워크 공유) · '..' 로 나가는 상대 경로
+    if re.search(r"%\w+%", cmd) or re.search(r"""(?:(?<=[\s'"=(])|^)(?:\\\\|//)[^\\/\s'"]+[\\/][^\\/\s'"]""", cmd):
+        return False
+    for w in re.findall(r"""[^\s'"`;|&()=]+""", cmd):
+        if re.search(r"(?:^|[\\/])\.\.(?:[\\/]|$)", w) and not ok(str((root / w.replace("\\", "/")).resolve())):
             return False
     return True
 
@@ -905,7 +1252,36 @@ def ask(settings: Settings, run_id: str, kind: str, payload: dict, timeout: floa
         **({"origin": origin} if origin else {}))
     ans_f = d / f"{rid}.answer.json"
     end = time.monotonic() + timeout
+    # 권한 카드를 기다리는 동안 사용자가 규칙을 바꾸면(기준 폴더 지정·'항상'·모드·계획 승인) 지금 규칙으로 다시 판정해 거둔다 — 사람이
+    # 대신 누르는 것이 아니라 사용자가 정한 규칙이 답한다. 판정이 읽은 칸이 바뀐 때(judge 의 deps)만 다시 판정한다: 카드를 띄울 때 이미 판정했고, 기준이
+    # 그대로면 결과도 그대로다. 같은 판정을 실행기가 끝난 라운드의 남은 카드에도 쓴다 (judge)
+    rechecks = kind == "permission" and payload.get("tool") and not str(payload["tool"]).startswith("mcp:")
+    run_f = run_dir(settings, run_id) / "run.json"
+    seen_mtime, deps = _mtime(run_f), None
+    if rechecks:
+        _, deps = judge(settings, run_id, str(payload["tool"]), payload.get("input") or {})  # 카드를 띄운 판정이 읽은 칸
     while time.monotonic() < end:
+        if rechecks and not ans_f.exists() and _mtime(run_f) != seen_mtime:  # run.json 이 바뀌었을 때만 본다
+            seen_mtime = _mtime(run_f)
+            try:
+                changed = deps_changed(load_run(settings, run_id), deps)
+            except (ToolError, OSError, ValueError):
+                changed = False
+            if changed:  # 판정이 읽은 칸이 바뀌었다 — 그때만 다시 판정한다
+                now, deps = judge(settings, run_id, str(payload["tool"]), payload.get("input") or {})
+                if now:
+                    # 규칙 판정은 편집 직전 확인(계획 순서 — 계획 승인 전의 제품 파일·승인 안 된 공통 부품)을 보지 않는다. 카드를 기다리는 사이 계획
+                    # 승인이 풀렸는데 규칙만으로 허용해 버리면 그 확인을 건너뛴다 — 확인에 걸리면 자동으로 거두지 않고 사람의 답을 기다린다
+                    try:
+                        from beom_workbench import hookgate
+                        if hookgate.verdict(load_run(settings, run_id), str(payload["tool"]), payload.get("input") or {}):
+                            now = None
+                    except Exception:  # noqa: BLE001 — 확인하지 못하면 자동으로 허용하지 않는다
+                        now = None
+                if now and (d / f"{rid}.json").exists():
+                    (d / f"{rid}.json").unlink(missing_ok=True)
+                    log(settings, run_id, "withdrawn", id=rid, why="지금 규칙으로 허용됨", permission_kind=now)
+                    return {"allow": True, "by_rule": True}
         if ans_f.exists():
             ans = take_answer(ans_f)
             if ans is None:
@@ -914,12 +1290,13 @@ def ask(settings: Settings, run_id: str, kind: str, payload: dict, timeout: floa
                 time.sleep(poll)
                 continue
             (d / f"{rid}.json").unlink(missing_ok=True)
-            log(settings, run_id, "answer", id=rid, answer=ans)
+            # via: 이 답을 어디서 받았는지 — 툴킷 코드가 정한다 (답 파일 내용이 아니다: 위조한 답에 timeout·by_rule 을 적어도 그대로 믿지 않게)
+            log(settings, run_id, "answer", id=rid, answer=ans, via="file")
             return ans
         time.sleep(poll)
     (d / f"{rid}.json").unlink(missing_ok=True)
     take_answer(ans_f)  # 시간이 지난 뒤 온 답 — 남겨 두지 않는다
-    log(settings, run_id, "answer", id=rid, answer={"timeout": True})
+    log(settings, run_id, "answer", id=rid, answer={"timeout": True}, via="timeout")
     return {"timeout": True}
 
 

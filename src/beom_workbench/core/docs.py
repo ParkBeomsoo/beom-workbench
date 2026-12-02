@@ -225,10 +225,118 @@ def _xlsx_append(path: Path, rows: list[list[str]]) -> dict:
     return {"added": added, "skipped": skipped}
 
 
+def js_strings(src: str) -> list[str]:
+    """자바스크립트 소스의 글자열 — "…" '…' `…`(템플릿의 고정 부분은 ${…} 자리를 ' … ' 로 이어 한 덩어리). 실행하지 않고 읽기만 한다.
+    주석은 건너뛰고, 템플릿 안 ${…} 식 속의 글자열도 따로 모은다. 정규식으로는 따옴표가 섞인 템플릿(HTML 조각)을 끊어 읽었다."""
+    out: list[str] = []
+    i, n = 0, len(src)
+
+    def read_quoted(q: str, j: int) -> tuple[str, int]:
+        buf = []
+        while j < n and src[j] != q and src[j] != "\n":
+            if src[j] == "\\" and j + 1 < n:
+                if src[j + 1] == "u" and re.fullmatch(r"[0-9a-fA-F]{4}", src[j + 2:j + 6]):
+                    buf.append(chr(int(src[j + 2:j + 6], 16)))
+                    j += 6
+                    continue
+                buf.append(_js_unescape(src[j:j + 2]))
+                j += 2
+                continue
+            buf.append(src[j])
+            j += 1
+        return "".join(buf), j + 1
+
+    def read_template(j: int) -> int:
+        parts, buf = [], []
+        while j < n and src[j] != "`":
+            if src[j] == "\\" and j + 1 < n:
+                buf.append(src[j + 1])
+                j += 2
+                continue
+            if src.startswith("${", j):
+                parts.append("".join(buf))
+                buf = []
+                j = read_code(j + 2, "}")
+                continue
+            buf.append(src[j])
+            j += 1
+        parts.append("".join(buf))
+        out.append(" … ".join(p for p in parts if p.strip()) if len(parts) > 1 else parts[0])
+        return j + 1
+
+    def read_code(j: int, close: str | None) -> int:
+        depth = 0
+        while j < n:
+            c = src[j]
+            if src.startswith("//", j):
+                j = src.find("\n", j)
+                j = n if j < 0 else j
+            elif src.startswith("/*", j):
+                k = src.find("*/", j + 2)
+                j = n if k < 0 else k + 2
+            elif c in "\"'":
+                s, j = read_quoted(c, j + 1)
+                out.append(s)
+            elif c == "`":
+                j = read_template(j + 1)
+            elif c == "{":
+                depth += 1
+                j += 1
+            elif c == "}":
+                if close == "}" and depth == 0:
+                    return j + 1
+                depth -= 1
+                j += 1
+            else:
+                j += 1
+        return j
+
+    read_code(0, None)
+    return out
+
+
+def _js_unescape(esc: str) -> str:
+    return {"\\n": "\n", "\\t": " ", "\\r": "", "\\\"": "\"", "\\'": "'", "\\\\": "\\", "\\/": "/"}.get(esc, esc[1:])
+
+
+def script_text(html: str) -> str:
+    """페이지 안 스크립트(src 없는 <script>)에 든 사람이 읽을 글 — 화면 목업·주석을 스크립트가 그리는 기획서는 그 내용이 HTML 본문에
+    없어 변환본에서 통째로 빠졌다 (실험: 기획서의 화면 목업 15만 자가 스크립트에 있어 에이전트가 직접 뽑아야 했다).
+    HTML 조각인 글은 글로 바꾸고, 짧은 코드 같은 글(키·클래스 이름 등)은 뺀다. 같은 글은 한 번만."""
+    seen, lines = set(), []
+    for m in re.finditer(r"(?is)<script(?![^>]*\bsrc\s*=)[^>]*>(.*?)</script>", html or ""):
+        for s in js_strings(m.group(1)):
+            if "<" in s and re.search(r"<\s*[a-zA-Z][^>]*>", s):
+                s = _tidy_text(html_to_md(s, "")[0])
+            s = re.sub(r"[ \t]+", " ", re.sub(r"\x00IMG\d+\x00", "", s)).strip()
+            # 사람이 읽는 글만: 한글·한자·가나 같은 글자가 있거나, 낱말이 셋 이상인 문장
+            if not s or s in seen or not (re.search(r"[^\x00-\x7f]", s) or len(re.findall(r"[A-Za-z]{2,}", s)) >= 3 and " " in s):
+                continue
+            seen.add(s)
+            lines.append(s)
+    return "\n".join(lines)
+
+
 def to_text(path: Path) -> str | None:
     """문서에서 글만 — 바꿀 수 없는 형식이면 None."""
     ext = path.suffix.lower()
     check_attachable(path)
+    if ext in (".html", ".htm"):
+        # 내려받은 기획서·정책서 HTML — 원본(그림·스크립트가 든 수 MB)을 그대로 주면 에이전트가 읽기 어렵고, 요구사항 출처(인용) 확인도
+        # 글(.md·.txt)만 보므로 기획서 문장을 인용한 요구사항이 모두 '사용자의 말에 없다'로 돌아갔다. 표·목록·제목을 살려 마크다운으로.
+        # 탭으로 가려 둔 문서(display:none)도 내용이므로 페이지 전체를 바꾼다
+        try:
+            html = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as e:
+            raise ToolError("invalid_request", f"{path.name} 을 읽지 못함 ({e})") from None
+        md, images, _title = html_to_md(html, "", whole_page=True)
+        md = re.sub(r"\x00IMG(\d+)\x00",
+                    lambda m: f"[그림: {(images[int(m.group(1))][1] if int(m.group(1)) < len(images) else '') or '본문 그림'}]", md)
+        extra = "\n".join(ln for ln in script_text(html).splitlines() if ln not in md)  # 본문에 이미 있는 글은 다시 싣지 않는다
+        if extra:
+            md += ("\n\n## 페이지 스크립트에 든 글 (화면 목업·주석처럼 페이지가 열릴 때 스크립트가 그리는 내용 — 스크립트는 실행하지 않고 "
+                   "글자만 뽑았다. 순서·묶음은 스크립트에 적힌 그대로)\n\n" + extra)
+        return _tidy_text(md)[:TEXT_LIMIT]
     if ext not in CONVERTIBLE:
         return None
     _budget["left"] = TOTAL_LIMIT

@@ -2002,10 +2002,13 @@ def parse_text(text: str, rel: str) -> dict:
 # ---------------------------------------------------------------- 계획의 근거 확인
 
 
-def check_evidence(target: Path, refs: list[str]) -> tuple[list[str], list[str]]:
-    """'파일:줄' 근거가 실제로 있는 기존 코드인지 — (맞는 것, 틀린 것). 경로는 대상 폴더 또는 저장소 맨 위 기준."""
+def check_evidence(target: Path, refs: list[str], roots: list | tuple = ()) -> tuple[list[str], list[str]]:
+    """'파일:줄' 근거가 실제로 있는 기존 코드·문서인지 — (맞는 것, 틀린 것). 경로는 대상 폴더 또는 저장소 맨 위 기준.
+    roots: 그 밖에 근거로 쓸 수 있는 곳 — 사용자가 정한 기준 폴더처럼 툴킷이 읽기를 허용한 곳 (실험: 기준 폴더의 규칙 문서
+    x2bee-rules/…/ui-rules.md 를 근거로 들자, 실제로 있는데도 '그런 파일이 없음'으로 계획을 돌려보냈다)."""
     t = Path(target).resolve()
     top = layout.repo_top(t) or t
+    bases = [top, *[Path(r).resolve() for r in roots if r]]
     ok, bad = [], []
     for r in refs:
         m = re.match(r"\s*(.+?)(?::(\d+)(?:[-:]\d+)?|#L(\d+)(?:-L?\d+)?)(?:\s.*)?$", str(r))
@@ -2014,7 +2017,8 @@ def check_evidence(target: Path, refs: list[str]) -> tuple[list[str], list[str]]
             continue
         rel, line = m.group(1).strip(), int(m.group(2) or m.group(3))
         rel = rel[2:] if rel.startswith(("./", ".\\")) else rel
-        f = next((c for c in ((t / rel).resolve(), (top / rel).resolve()) if c.is_file() and c.is_relative_to(top)), None)
+        cands = [(t / rel).resolve(), *[(b / rel).resolve() for b in bases]]  # 절대 경로면 t / rel 이 곧 그 경로다
+        f = next((c for c in cands if c.is_file() and any(c.is_relative_to(b) for b in bases)), None)
         if f is None:
             bad.append(f"{r} — 그런 파일이 없음")
             continue
@@ -2025,7 +2029,9 @@ def check_evidence(target: Path, refs: list[str]) -> tuple[list[str], list[str]]
         if not 1 <= line <= n:
             bad.append(f"{r} — 줄 번호가 파일 밖 (1~{n})")
             continue
-        ok.append(f"{os.path.relpath(f, t).replace(chr(92), '/')}:{line}")
+        # 대상 폴더 밖(기준 폴더)의 근거는 절대 경로로 — 다른 드라이브면 상대 경로를 만들 수 없다
+        shown = os.path.relpath(f, t) if f.is_relative_to(t) or f.is_relative_to(top) else str(f)
+        ok.append(f"{shown.replace(chr(92), '/')}:{line}")
     return ok, bad
 
 
@@ -2880,7 +2886,39 @@ def _f(at: str, summary: str, evidence: list[str]) -> dict:
     return {"at": at, "summary": summary, "evidence": [e for e in evidence if e][:3], "kind": "reuse"}
 
 
-def _dup_catalog(now: dict, before: dict, touched: set) -> list[dict]:
+# 어노테이션 인자가 컴파일 때 정해지는 상수여야 하는 언어 — 그 자리에는 메시지 목록을 읽는 코드를 쓸 수 없다
+_CONST_ANNOT = {".java": r"@[\w.]+\s*\(", ".kt": r"@[\w.:]+\s*\(", ".kts": r"@[\w.:]+\s*\(", ".cs": r"\[\s*[\w.]+\s*\("}
+
+
+_KEY_ATTR = re.compile(r"(\w+)\s*=\s*\"\{[\w.\-]+\}\"")  # 어노테이션 인자에 메시지 목록의 키를 "{키}" 꼴로 쓴 것
+
+
+def keyed_annotation_attrs(texts: dict) -> set[str]:
+    """이 프로젝트의 기존 코드가 어노테이션 인자에 "{키}" 꼴로 메시지 목록을 쓰는 속성 이름 (예: 검증 어노테이션의 message).
+    그런 속성은 상수 자리여도 목록의 키를 쓸 수 있다는 근거가 프로젝트 안에 있는 것이다."""
+    out: set[str] = set()
+    for rel, text in texts.items():
+        if Path(rel).suffix.lower() in _CONST_ANNOT and text:
+            out.update(m.group(1) for m in _KEY_ATTR.finditer(text))
+    return out
+
+
+def _in_const_annotation(rel: str, text: str, pos: int, keyed: set[str] | frozenset = frozenset()) -> bool:
+    """글이 어노테이션(특성) 인자 안에 있나 — Java·Kotlin·C# 은 그 인자가 상수여야 해 메시지 목록의 키로 바꿀 수 없다.
+    (실험: API 문서 설명 @Schema(description = "사이트번호") 36곳을 '목록의 키로 쓴다'로 짚어 사용자 확인 항목에 올렸다 —
+    이 프로젝트의 기존 DTO 도 모두 그렇게 쓴다.) 다만 이 프로젝트가 같은 속성에 "{키}" 꼴로 목록을 쓰고 있으면(keyed) 그대로 짚는다."""
+    rx = _CONST_ANNOT.get(Path(rel).suffix.lower())
+    if not rx:
+        return False
+    head = text[max(0, pos - 600):pos]
+    opens = list(re.finditer(rx, head))
+    if not opens:
+        return False
+    inside = re.sub(r"\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'", "", head[opens[-1].end():])  # 앞선 글자열 속 괄호는 세지 않는다
+    attr = re.search(r"(\w+)\s*=\s*$", head)
+    if attr and attr.group(1) in keyed:
+        return False  # 이 프로젝트가 이 속성에 목록의 키를 쓴다 — 그대로 짚는다
+    return inside.count("(") >= inside.count(")") and ";" not in inside and "{" not in inside
     """새 번역 값이 이미 있는 값과 같음 · 코드에 직접 쓴 글이 이미 메시지 목록에 있음."""
     out = []
     by_val: dict[str, tuple[str, str, int]] = {}
@@ -2902,6 +2940,7 @@ def _dup_catalog(now: dict, before: dict, touched: set) -> list[dict]:
                                          f"{hit[1]} 를 쓴다", [f"{hit[0]}:{hit[2]} {hit[1]}: {v[:60]}"]))
     # 코드에 직접 쓴 글 — 한글 같은 글자이거나 띄어쓰기가 있는 긴 글만 (키·이름처럼 생긴 짧은 영문은 빼고)
     vals = {v: h for v, h in by_val.items() if len(v) >= 2 and (re.search(r"[^\x00-\x7f]", v) or (len(v) >= 8 and " " in v))}
+    keyed = keyed_annotation_attrs(before)
     for rel in sorted(touched):
         if _is_catalog(rel) or not rel.lower().endswith(CODE_LIT_EXTS):
             continue
@@ -2912,7 +2951,7 @@ def _dup_catalog(now: dict, before: dict, touched: set) -> list[dict]:
             lit = (m.group(1) or m.group(2)).strip()
             h = vals.get(lit)
             ln = _lineno(text, m.start())
-            if not h or ln not in added or lit in seen:
+            if not h or ln not in added or lit in seen or _in_const_annotation(rel, text, m.start(), keyed):
                 continue
             seen.add(lit)
             out.append(_f(f"{rel}:{ln}", f"글 '{lit[:40]}' 을 직접 씀 — 이미 메시지 목록에 키 {h[1]} 로 있다 (목록의 키로 쓴다)",

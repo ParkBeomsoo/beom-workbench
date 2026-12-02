@@ -134,15 +134,8 @@ def _open_terminal(cmd, shell: bool = False) -> bool:
 
 
 def _unique_dest(folder: Path, src: Path) -> Path:
-    """folder 안에 src 를 둘 이름 — 같은 이름이 있고 내용이 다르면 name-2.ext, name-3.ext …"""
-    import filecmp
-
-    dest = folder / src.name
-    n = 2
-    while dest.exists() and not (dest.is_file() and filecmp.cmp(dest, src, shallow=False)):
-        dest = folder / f"{src.stem}-{n}{src.suffix}"
-        n += 1
-    return dest
+    from beom_workbench.core.attach import unique_dest
+    return unique_dest(folder, src)
 
 
 CHECKLIST_DOC = "__checklist__.md"  # 기획 패키지 보기의 '개발 인계 체크리스트' — 파일이 아니라 툴킷이 그때그때 모은다
@@ -313,9 +306,8 @@ class Api(QObject):
             title = (v.get("name") or v.get("request") or v.get("feature") or v.get("mode") or "work").replace("…", "").strip()
             slug = re.sub(r'[\\/:*?"<>|]+', " ", title)
             slug = re.sub(r"\s+", " ", slug).strip(" .")[:40].strip(" .") or "work"
-            docs_dir = Path.home() / "Documents"
             sub = {"plan": "기획", "request": "만들기", "reference": "레퍼런스", "free": "자유 대화"}.get(v.get("mode"), "작업")
-            base = (docs_dir if docs_dir.is_dir() else Path.home()) / "beom-workbench" / sub
+            base = runner.user_work_dir(sub)  # 격리 작업의 별도 작업 폴더(worktree)와 같은 자리 규칙
             stamp = time.strftime('%Y-%m-%d %H%M')
             folder = base / f"{stamp} {slug}"
             n = 2
@@ -352,15 +344,14 @@ class Api(QObject):
             # 처음 입력 그대로 — '같은 요청으로 새 작업'(다른 에이전트로 다시)이 첨부 안내가 붙기 전 요청과 첨부 목록을 되살릴 수 있게
             origin = {"request": (v.get("request") or "").strip(), "attachments": list(v.get("attachments") or []) + list(v.get("urls") or []),
                       "context_dir": v.get("context_dir") or ""}
-            request, notes = self._attach(v)
-            v["request"] = request
             context = None
-            if v.get("context_dir") and v["mode"] == "plan":
+            if v.get("context_dir"):
                 base = Path(v["context_dir"]).expanduser()
                 if not base.is_dir():
-                    raise ToolError("not_found", f"기획 기준 폴더가 없음: {base}", recovery="폴더를 다시 고르세요")
-                v["base_dir"] = str(base.resolve())  # 기획은 코드를 고치지 않는다 — 복사·분석 없이 그 폴더를 읽는다
-            elif v.get("context_dir"):
+                    raise ToolError("not_found", f"기준 폴더가 없음: {base}", recovery="폴더를 다시 고르세요")
+                # 사용자가 고른 기준 폴더 — 모든 모드에서 묻지 않고 읽는다 (예전엔 기획만: 만드는 모드는 분석만 하고 읽을 때마다 물었다)
+                v["base_dir"] = str(base.resolve())
+            if v.get("context_dir") and v["mode"] != "plan":
                 opened = project.open_repo(self.settings, v["context_dir"])
                 conn, proj = project.load(self.settings, opened["project"]["id"])
                 if not proj.get("inventory_at"):
@@ -378,10 +369,10 @@ class Api(QObject):
                                 new_branch=v.get("new_branch", True) is not False, depth=v.get("depth") or "standard",
                                 auto_name=bool(v.get("auto_name")), base_dir=v.get("base_dir") or None,
                                 sandbox=None if v.get("sandbox") is None else v.get("sandbox") is not False,
-                                manual=bool(v.get("manual")))
+                                manual=bool(v.get("manual")), isolate=v.get("isolate") or None,
+                                # 첨부는 실행을 만들며 — 격리 작업이면 별도 작업 폴더(worktree)에 둔다 (명령줄과 같은 처리)
+                                attachments=[f for f in v.get("attachments") or [] if f], urls=list(v.get("urls") or []))
             inbox.update_run(self.settings, run["id"], lambda r: r.update(origin=origin))
-            for note in notes:
-                inbox.log(self.settings, run["id"], "note", text=note, tone="warn")
             self.created.emit(json.dumps({"run_id": run["id"], "start": bool(v.get("start", True))}))
         except Exception as e:  # noqa: BLE001
             msg = getattr(e, "message", None) or f"{type(e).__name__}: {e}"
@@ -424,79 +415,9 @@ class Api(QObject):
                                            "manual") if run.get(k) is not None}}
 
     def _attach(self, v: dict, *, follow_up: bool = False) -> tuple[str, list[str]]:
-        """첨부한 기획서·문서·링크를 대상 폴더의 .beom/brief/ 에 두고 요청에 '먼저 읽으라'고 적는다 (에이전트 샌드박스 안).
-
-        docx·pptx·xlsx·hwpx 는 글로 바꾼 .md 를 함께 둔다. 링크는 공개 페이지면 글로 저장하고,
-        로그인이 필요한 링크는 화면이 먼저 앱 브라우저로 로그인을 요청해 글로 바꿔 둔다 — 그래도 남은 링크는 에이전트가 웹으로 읽게 한다.
-        """
-        from beom_workbench.core import docs, wfkit
-
-        files = [Path(f) for f in v.get("attachments") or [] if f and not re.match(r"https?://", str(f))]
-        urls = [str(f).strip() for f in (v.get("attachments") or []) + (v.get("urls") or []) if re.match(r"https?://", str(f))]
-        request = (v.get("request") or "").strip()
-        notes: list[str] = []
-        if not files and not urls:
-            return request, notes
-        brief = Path(v["target_root"]) / ".beom" / "brief"
-        names, links = [], []
-        for f in files:  # 모두 확인한 뒤에 복사한다 — 하나가 잘못돼도 앞의 파일만 반쯤 복사된 채 남지 않게
-            if not f.is_file():
-                raise ToolError("not_found", f"첨부 파일이 없습니다: {f}")
-            if f.stat().st_size > 20 * 1024 * 1024:
-                raise ToolError("invalid_request", f"첨부 파일이 너무 큽니다 (20MB 까지): {f.name}")
-            docs.check_attachable(f)  # .hwp 등 읽을 수 없는 형식은 복사하기 전에 거절
-        brief.mkdir(parents=True, exist_ok=True)
-        for f in files:
-            if docs.is_link_package(f) and not f.resolve().is_relative_to(brief.resolve()):  # 로그인 창으로 가져온 문서 — 그림·첨부와 함께
-                dest = brief / f"link-{f.parent.name}"
-                shutil.copytree(f.parent, dest, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".link.json"))
-                names.append(f".beom/brief/{dest.name}/{f.name} (로그인해 가져온 문서 · 그림·첨부는 같은 폴더의 files/)")
-                continue
-            if f.resolve().is_relative_to(brief.resolve()):  # 같은 폴더의 기획 패키지 — 그 자리에 있는 파일을 그대로 읽게
-                names.append(".beom/brief/" + f.resolve().relative_to(brief.resolve()).as_posix())
-                continue
-            wireframe = f.suffix.lower() in (".html", ".htm") and f.parent.parts[-3:] == (".beom", "brief", "wireframes")
-            content = (wfkit.inline(f.read_text(encoding="utf-8", errors="replace"), f.parent).encode("utf-8")
-                       if wireframe else None)
-            same = brief / f.name  # 같은 파일을 다시 첨부했다 — 내용이 같으면 또 복사하지 않고 있던 것을 쓴다
-            size = len(content) if content is not None else f.stat().st_size
-            if same.is_file() and same.stat().st_size == size and same.read_bytes() == (content if content is not None else f.read_bytes()):
-                dest = same
-            else:
-                dest = _unique_dest(brief, f)  # 같은 이름의 다른 파일(예: 두 번째 screenshot.png)이 앞의 첨부를 덮지 않게
-                if content is not None:
-                    dest.write_bytes(content)
-                else:
-                    shutil.copy2(f, dest)
-            text = docs.to_text(f)
-            if text:
-                md = brief / f"{dest.name}.md"  # spec.docx → spec.docx.md (spec.md 나 기획 결과 기획서.md 와 겹치지 않게)
-                md.write_text(f"<!-- {dest.name} 에서 뽑은 글 -->\n\n{text}", encoding="utf-8")
-                names.append(f".beom/brief/{md.name} (원본 {dest.name})")
-            else:
-                names.append(f".beom/brief/{dest.name}")
-        for i, url in enumerate(dict.fromkeys(urls), 1):
-            n = i
-            while (brief / f"link-{n}").exists():
-                n += 1
-            got = docs.fetch_link(url, brief / f"link-{n}")  # 본문(표·목록 구조 그대로) + 그림
-            if got.get("ok"):
-                md = Path(got["path"])
-                names.append(f".beom/brief/{md.parent.name}/{md.name} (출처 {url})")
-            else:
-                links.append(url)
-                why = "로그인이 필요한 페이지" if got.get("needs_login") else got.get("error", "가져오지 못함")
-                notes.append(f"{url} — {why}라 내용을 가져오지 못했습니다. 에이전트가 웹으로 읽으려 하면 권한을 묻습니다 "
-                                          "(첨부한 링크 옆 '로그인'을 누르면 앱 브라우저로 로그인해 내용을 가져옵니다).")
-        if follow_up:  # 진행 중·끝난 실행에 보내는 메시지의 첨부 — 기준을 새로 세우는 게 아니라 이 메시지의 근거
-            head = request or "첨부한 파일을 보고 반영한다."
-            out = head + "\n\n[이 메시지의 첨부 — 먼저 읽고 반영한다]\n" + "\n".join(f"- {n}" for n in names)
-        else:
-            head = request or "첨부한 기획서대로 만든다."
-            out = head + "\n\n[첨부 문서 — 먼저 모두 읽고 요구사항·합격 기준에 반영한다. 문서와 요청이 다르면 묻는다]\n" + "\n".join(f"- {n}" for n in names)
-        if links:
-            out += "\n[링크 — 내용을 미리 받지 못했다. 웹으로 읽을 수 있으면 읽고, 못 읽으면 사용자에게 내용을 요청한다]\n" + "\n".join(f"- {u}" for u in links)
-        return out, notes
+        """첨부한 기획서·문서·링크를 대상 폴더의 .beom/brief/ 에 둔다 — 명령줄과 같은 처리(core.attach)."""
+        from beom_workbench.core import attach as attach_mod
+        return attach_mod.attach(v, follow_up=follow_up)
 
     @Slot(str, result=str)
     @safe
@@ -887,8 +808,9 @@ class Api(QObject):
         """사용자가 고친 계획을 저장한다. 승인은 따로 — 저장하면 승인 전 상태가 된다."""
         self._editable(run_id)
         v = json.loads(payload)
-        steps = [{"title": str(s.get("title", "")).strip()[:200], "files": [str(f).strip() for f in s.get("files") or [] if str(f).strip()][:20],
-                  "commands": [str(c).strip() for c in s.get("commands") or [] if str(c).strip()][:10],
+        # 파일·명령은 자르지 않는다 — 앱에서 제목 한 글자만 고쳐 저장해도 21번째 파일부터 계획에서 사라지던 곳 (wb_plan_set 과 같은 문제)
+        steps = [{"title": str(s.get("title", "")).strip()[:200], "files": [str(f).strip() for f in s.get("files") or [] if str(f).strip()],
+                  "commands": [str(c).strip() for c in s.get("commands") or [] if str(c).strip()],
                   "requirements": s.get("requirements") or [], "status": s.get("status") or "todo"}
                  for s in v.get("steps") or [] if str(s.get("title", "")).strip()]
         if not steps:
@@ -1153,7 +1075,9 @@ class Api(QObject):
         return self._send(run_id, text, atts)
 
     def _send(self, run_id, text, atts="", queued: bool = False):
-        text = text.strip()[:4000]
+        text = text.strip()
+        if len(text) > 4000:  # 말없이 자르면 사용자가 쓴 뒷부분이 에이전트에게 전해지지 않는다 — 첨부 파일로 넘기거나 나눠 보내게 한다
+            raise ToolError("invalid_request", f"메시지가 너무 깁니다 ({len(text)}자 — 4000자까지). 나눠 보내거나 파일로 첨부해 주세요")
         files = [str(f) for f in json.loads(atts or "[]") if str(f).strip()]
         if not text and not files:
             raise ToolError("invalid_request", "내용이 비어 있습니다")

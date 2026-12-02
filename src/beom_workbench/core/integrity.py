@@ -31,12 +31,33 @@ def record(run_id: str, kind: str) -> None:
     """앱이 사람의 결정을 기록했다 — kind: reviews · plan · policy · accept."""
     with _LOCK:
         _ACTIONS.setdefault(run_id, []).append((kind, time.time()))
-        _ACTIONS[run_id] = _ACTIONS[run_id][-200:]
+        _ACTIONS[run_id] = _ACTIONS[run_id][-2000:]  # 카드 답도 남긴다 — 긴 실행에서 앞 기록이 밀려나지 않게
 
 
 def _done_since(run_id: str, kind: str, since: float) -> bool:
     with _LOCK:
         return any(k == kind and t >= since - 1 for k, t in _ACTIONS.get(run_id, []))
+
+
+def _forged_answers(settings, run_id: str, since: float) -> list[str]:
+    """찍어 둔 뒤 받아 간 카드 답 중 앱이 쓰지 않은 것 — 카드 번호들 (시간 초과로 닫힌 카드는 사람 답이 아니라 뺀다)."""
+    from datetime import datetime
+    out = []
+    for e in inbox.events(settings, run_id)[0]:
+        if e.get("kind") != "answer":
+            continue
+        # 사람 답이 아닌 것은 툴킷 코드가 남긴 표시(via)로만 가른다 — 답 내용(timeout·by_rule)은 답 파일을 쓴 쪽이 정하므로 믿지 않는다.
+        # 시간 초과로 닫힌 카드만 via="timeout" (그 답은 거절로 쓰인다). 규칙으로 거둔 카드는 답 이벤트를 남기지 않는다 (withdrawn)
+        if e.get("via") == "timeout":
+            continue
+        try:
+            at = datetime.fromisoformat(str(e.get("at"))).timestamp()
+        except ValueError:
+            continue
+        rid = str(e.get("id") or "")
+        if at >= since - 1 and rid and not _done_since(run_id, f"answer:{rid}", 0):
+            out.append(rid)
+    return out
 
 
 def _approvals(settings, run: dict) -> int | None:
@@ -55,7 +76,9 @@ def snapshot(settings, run: dict) -> dict:
     return {"at": time.time(), "plan_approved": bool(plan.get("approved")), "plan_approved_at": plan.get("approved_at"),
             "policy": dict(run.get("policy") or {}), "accepted": bool(run.get("accepted")), "cmd_rules": list(run.get("cmd_rules") or []),
             "port_id": run.get("port_id"), "approvals": _approvals(settings, run),
-            "shared_approved": sorted(run.get("shared_approved") or []), "always_allow": sorted(run.get("always_allow") or [])}
+            "shared_approved": sorted(run.get("shared_approved") or []), "always_allow": sorted(run.get("always_allow") or []),
+            "existing_approved": sorted(run.get("existing_approved") or []),
+            "existing_approved_plan": dict(run.get("existing_approved_plan") or {})}
 
 
 def changes(settings, run_id: str, snap: dict) -> list[str]:
@@ -79,8 +102,17 @@ def changes(settings, run_id: str, snap: dict) -> list[str]:
     grown = sorted(set(run.get("shared_approved") or []) - set(snap.get("shared_approved") or []))
     if grown and not _done_since(run_id, "shared", since) and not _done_since(run_id, "plan", since):
         out.append(f"공통 부품 승인이 앱 밖에서 추가됐습니다 ({', '.join(grown[:3])})")
+    # 허락 목록이 는 것, 그리고 어느 계획 아래 허락인지가 바뀐 것 — 뒤의 것을 바꾸면 앞 계획 때 허락이 지금 계획의 허락이 된다
+    moved = {k for k, v in (run.get("existing_approved_plan") or {}).items() if (snap.get("existing_approved_plan") or {}).get(k) != v}
+    more = sorted(set(run.get("existing_approved") or []) - set(snap.get("existing_approved") or []) | moved)
+    if more and not _done_since(run_id, "shared", since):  # 계획에 없던 기존 파일 허락도 카드 답(앱)으로만 생긴다
+        out.append(f"계획에 없던 기존 파일 수정 허락이 앱 밖에서 추가됐습니다 ({', '.join(more[:3])})")
     if run.get("accepted") and not snap["accepted"] and not _done_since(run_id, "accept", since):
         out.append("인수인계가 앱 밖에서 '수락'으로 바뀌었습니다")
+    forged = _forged_answers(settings, run_id, since)
+    if forged:
+        # 카드 답(권한 허용·질문 답)은 앱만 쓴다 — 에이전트가 답 파일을 직접 쓰면 자기 카드에 스스로 '허용'할 수 있다 (push·DB 쓰기 등)
+        out.append(f"카드 답 {len(forged)}건이 앱 밖에서 기록됐습니다 ({', '.join(forged[:3])})")
     if snap["approvals"] is not None and run.get("port_id") == snap["port_id"]:
         now = _approvals(settings, run)
         if now is not None and now > snap["approvals"] and not _done_since(run_id, "reviews", since):
@@ -107,6 +139,9 @@ def restore(settings, run_id: str, snap: dict, found: list[str]) -> None:
             r["always_allow"] = list(snap.get("always_allow") or [])
         if hit("명령 허락"):
             r["cmd_rules"] = [x for x in (r.get("cmd_rules") or []) if x in (snap.get("cmd_rules") or [])]
+        if hit("계획에 없던 기존 파일"):
+            r["existing_approved"] = list(snap.get("existing_approved") or [])
+            r["existing_approved_plan"] = dict(snap.get("existing_approved_plan") or {})
         if hit("공통 부품"):
             r["shared_approved"] = list(snap.get("shared_approved") or [])
         if hit("인수인계") and not snap["accepted"]:

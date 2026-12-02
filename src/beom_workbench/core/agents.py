@@ -570,9 +570,16 @@ class ClaudeCode(Agent):
             piece = d.get("text") or d.get("partial_json") or d.get("thinking") or ""
             return [{"kind": "progress", "chars": len(piece), "thinking": d.get("type") == "thinking_delta"}] if piece else []
         if t == "result":
-            return [{"kind": "result", "ok": not ev.get("is_error"), "subtype": ev.get("subtype"),
-                     "session_id": ev.get("session_id"), "cost_usd": ev.get("total_cost_usd"), "turns": ev.get("num_turns"),
-                     "usage": ev.get("usage"), "text": (ev.get("result") or "")[:2000]}]
+            out = []
+            # 실제 기억 한도 — Claude Code 가 결과에 모델별로 알려 준다 (modelUsage.contextWindow). 모델 이름으로 짐작하면(200k) 1M 모델의
+            # 멀쩡한 대화를 12% 에서 끊고 새 대화로 넘겨, 조사한 내용을 버리고 다시 했다
+            windows = [int(v.get("contextWindow") or 0) for v in (ev.get("modelUsage") or {}).values() if isinstance(v, dict)]
+            if any(windows):
+                out.append({"kind": "context", "window": max(windows)})
+            out.append({"kind": "result", "ok": not ev.get("is_error"), "subtype": ev.get("subtype"),
+                        "session_id": ev.get("session_id"), "cost_usd": ev.get("total_cost_usd"), "turns": ev.get("num_turns"),
+                        "usage": ev.get("usage"), "text": (ev.get("result") or "")[:2000]})
+            return out
         return []
 
 

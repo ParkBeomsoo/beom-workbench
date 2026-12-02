@@ -85,12 +85,13 @@ class serve_folder:
                 real, base = os.path.realpath(full), os.path.realpath(root_str)
                 if real != base and not real.startswith(base.rstrip(os.sep) + os.sep):
                     return os.path.join(base, "__outside__")
-                # 화면에 필요 없는 비밀·기록은 내보내지 않는다 — git 내부, .env, 툴킷 기록(.beom 의 brief 화면 설계·looks 디자인 시안은 예외)
+                # 화면에 필요 없는 비밀·기록은 내보내지 않는다 — git 내부, .env, 툴킷 기록(.beom 의 brief 화면 설계·looks 디자인 시안·
+                # design 디자인 스튜디오의 작업 시안은 예외 — 막혀 있어 스튜디오의 디자이너·리뷰어가 시안을 보지 못한 채 점수를 냈다)
                 parts = [x.lower() for x in os.path.relpath(real, base).split(os.sep)]
                 # .beom/tmp/baseline-… 는 시작 전 모습 그대로 꺼낸 대상 폴더 — 고친 기존 화면을 그때 모습으로 견줄 때 연다
                 start = parts[:2] == [".beom", "tmp"] and len(parts) > 2 and parts[2].startswith("baseline-")
                 if ".git" in parts or any(x.startswith(".env") for x in parts) or (
-                        parts[:1] == [".beom"] and parts[1:2] not in (["brief"], ["looks"]) and not start):
+                        parts[:1] == [".beom"] and parts[1:2] not in (["brief"], ["looks"], ["design"]) and not start):
                     return os.path.join(base, "__hidden__")
                 return full
 

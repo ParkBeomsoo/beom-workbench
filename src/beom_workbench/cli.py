@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,15 @@ from beom_workbench.core import license as license_mod
 
 def _print(data: object) -> None:
     sys.stdout.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+
+def _base_dir_arg(path: str) -> str:
+    """--base-dir 값 — 있는 폴더의 절대 경로. 없으면 실행을 만들지 않는다 (잘못 적은 경로로 '읽기 허용'이 엉뚱한 곳에 걸리지 않게)."""
+    from pathlib import Path
+    p = Path(path).expanduser()
+    if not p.is_dir():
+        raise ToolError("invalid_request", f"기준 폴더가 없습니다: {path}", recovery="있는 폴더 경로를 --base-dir 로 주세요")
+    return str(p.resolve())
 
 
 def _lang() -> str:
@@ -252,6 +262,12 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--request", default="", help="요청사항 (request 모드) 또는 추가 요청 (reference 모드)")
     p.add_argument("--source", help="참고할 저장소 (reference 모드)")
     p.add_argument("--feature", help="옮길 기능 (reference 모드)")
+    p.add_argument("--base-dir", help="기준 폴더 — 규칙·정책 문서·공통 코드가 있는 곳 (묻지 않고 읽기만, 고치지 않음). 이어서 할 때 주면 바꾼다")
+    p.add_argument("--isolate", metavar="저장소,…",
+                   help="고칠 저장소(--target-root 아래 폴더 이름, 쉼표로) — 원래 체크아웃은 그대로 두고 같은 저장소의 별도 작업 폴더(git worktree)에서 "
+                        "feature/<이름> 브랜치로 일한다(있으면 이어서). 브랜치는 원래 저장소에 남는다. 원래 폴더는 기준 폴더(읽기만)가 된다")
+    p.add_argument("--attach", action="append", default=[], metavar="파일 또는 주소",
+                   help="첨부 — 기획서·문서 파일이나 링크 (여러 번). 앱의 첨부와 같이 .beom/brief/ 에 두고 글로 바꾼다")
     p.add_argument("--max-rounds", type=int, default=0, help="0 = 제한 없음 (완료 조건을 채울 때까지, 헛돌면 멈춤)")
     p.add_argument("--confirm-at", choices=["start", "end"], default=None,
                    help="start: 계획 확인 후 개발 (기준·계획을 먼저 확인) / end: 추천대로 진행 (자잘한 결정은 추천으로, 다 만든 뒤 한 번 확인)")
@@ -270,6 +286,9 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--answer", choices=["terminal", "app"], default=None,
                    help="질문·승인을 어디서 답할지 — terminal: 이 터미널에서(앱에서도 됨) / app: 앱에서만. 기본은 터미널에서 돌리면 terminal")
     sub.add_parser("runs", help="실행 목록")
+    p = sub.add_parser("isolate-add", help="격리 작업(별도 작업 폴더) 실행에 고칠 저장소를 더한다 — 같은 작업 브랜치 이름, 진행 중이어도 된다")
+    p.add_argument("run_id")
+    p.add_argument("repos", help="저장소 폴더 이름 (쉼표로 여럿)")
     p = sub.add_parser("merge", help="작업 브랜치 합치기 — develop: 시험 (develop 에 합침), main: 적용 (main 에 합침). 작업 폴더는 그대로")
     p.add_argument("run_id")
     p.add_argument("into", choices=["develop", "main"])
@@ -439,6 +458,14 @@ def _run(args: argparse.Namespace) -> Any:
                     run[sandbox.option_key(run.get("agent"))] = args.sandbox
 
                 inbox.update_run(settings, run_id, set_sandbox)
+            if args.base_dir:
+                base = _base_dir_arg(args.base_dir)
+
+                def set_base(run):
+                    run["base_dir"] = base
+                    run["base_guides"] = runner.doc_texts(run["target_root"], runner.guides(base), base)
+
+                runner.inbox.update_run(settings, run_id, set_base)
         elif not (args.mode and args.target_root):
             raise ToolError("invalid_request", "새 실행에는 --mode 와 --target-root 가 필요함 (이어서 할 때는 --resume RUN_ID)")
         else:
@@ -454,6 +481,10 @@ def _run(args: argparse.Namespace) -> Any:
                                    name=args.name, source=args.source, feature=args.feature, max_rounds=args.max_rounds,
                                    model=args.model, auth=args.auth or "subscription", agent=args.agent or "claude",
                                    confirm_at=args.confirm_at or "start", effort=args.effort, manual=bool(args.manual), sandbox=args.sandbox,
+                                   base_dir=_base_dir_arg(args.base_dir) if args.base_dir else None,
+                                   isolate=[x for x in (args.isolate or "").split(",") if x.strip()] or None,
+                                   attachments=[a for a in args.attach if not re.match(r"https?://", a)] or None,
+                                   urls=[a for a in args.attach if re.match(r"https?://", a)] or None,
                                    policy=dict(runner.inbox.PERMISSION_MODES[perm]["policy"]))["id"]
             # 앱의 새 작업 창 기본값은 명령줄에서 직접 고른 것만 바꾼다 — 안 준 옵션(기본값)으로 앱 설정을 덮지 않게
             given = {k: v for k, v in {"agent": args.agent, "model": args.model, "effort": args.effort,
@@ -482,6 +513,9 @@ def _run(args: argparse.Namespace) -> Any:
             att.stop.set()
         att.finish()
         return result
+    if args.cmd == "isolate-add":
+        from beom_workbench.core import runner
+        return runner.isolate_more(settings, args.run_id, [x.strip() for x in args.repos.split(",") if x.strip()])
     if args.cmd == "make-create":
         from beom_workbench.core import make
 

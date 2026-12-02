@@ -82,9 +82,40 @@ def _hidden_here() -> frozenset:
     return _RUN_HIDDEN[0]
 
 
+def _unexpected(name: str, e: Exception):
+    """도구 안에서 예상하지 못한 예외 — MCP 서버 라이브러리는 자기 오류 종류가 아니면 글을 지우고 'Error executing tool …' 만 넘긴다.
+    그러면 에이전트도 사람도 까닭을 모른 채 같은 도구를 되풀이한다 (실험: 디자인 점검이 세 번 내리 그렇게 실패했고 까닭이 어디에도
+    남지 않았다). 종류·글을 툴킷 오류로 바꿔 넘기고, 실행 기록에 마지막 호출 위치와 함께 남긴다."""
+    import os
+    import traceback
+    from beom_workbench.common.response import ToolError
+    where = traceback.format_exception(type(e), e, e.__traceback__)
+    tail = "".join(where[-3:])[-1500:]
+    rid = os.environ.get("BEOM_WORKBENCH_RUN")
+    if rid:
+        try:
+            from beom_workbench.core import inbox
+            inbox.log(settings, rid, "tool_error", tool=name, error=f"{type(e).__name__}: {e}"[:500], where=tail)
+        except Exception:  # noqa: BLE001 — 기록을 못 남겨도 오류는 그대로 넘긴다
+            pass
+    return ToolError("internal", f"{name} 실행 중 오류 — {type(e).__name__}: {e}"[:800],
+                     recovery="오류 글로 까닭을 보고 고친 뒤 다시 부른다 (까닭을 모른 채 같은 호출을 되풀이하지 않는다 — 시간 초과처럼 "
+                              "일시적인 오류면 한 번 다시 불러도 된다). 고칠 수 없는 툴킷 오류면 이 확인을 하지 못한 까닭을 인계 risks 에 적는다")
+
+
 def _relaying_tool(*a, **k):
     import functools
     import inspect
+    from beom_workbench.common.response import ToolError
+    # 라이브러리가 일부러 그대로 넘기는 예외는 건드리지 않는다 — 툴킷 오류(까닭이 이미 있음), 프로토콜 오류(MCPError: 사용자
+    # 확인 창 요청 같은 정상 흐름), 서버 오류 종류(ResourceError 등). 까닭이 지워지는 '예상하지 못한 예외'만 바꾼다
+    passthrough: tuple = (ToolError,)
+    try:
+        from mcp.shared.exceptions import MCPError
+        from mcp.server.mcpserver.exceptions import MCPServerError
+        passthrough = (ToolError, MCPError, MCPServerError)
+    except Exception:  # noqa: BLE001 — 라이브러리 판이 달라 이름이 없으면 툴킷 오류만
+        pass
     deco = _plain_tool(*a, **k)
 
     def register(fn):
@@ -93,11 +124,23 @@ def _relaying_tool(*a, **k):
         if inspect.iscoroutinefunction(fn):
             @functools.wraps(fn)
             async def inner(*x, **y):
-                return relay_user_words(fn.__name__, await fn(*x, **y))
+                try:
+                    out = await fn(*x, **y)
+                except passthrough:
+                    raise
+                except Exception as e:  # noqa: BLE001 — 도구 경계: 까닭이 지워지지 않게 툴킷 오류로 바꾼다
+                    raise _unexpected(fn.__name__, e) from e
+                return relay_user_words(fn.__name__, out)
         else:
             @functools.wraps(fn)
             def inner(*x, **y):
-                return relay_user_words(fn.__name__, fn(*x, **y))
+                try:
+                    out = fn(*x, **y)
+                except passthrough:
+                    raise
+                except Exception as e:  # noqa: BLE001 — 도구 경계: 까닭이 지워지지 않게 툴킷 오류로 바꾼다
+                    raise _unexpected(fn.__name__, e) from e
+                return relay_user_words(fn.__name__, out)
         return deco(inner)
     return register
 

@@ -297,12 +297,20 @@ def wb_port_verify(project_id: str, port_id: str, target_url: str | None = None,
                             recovery=f'CLI 프로그램이면 {name}_cli 에 명령을 넣는다 (예: {name}_cli="python -m mytool"). '
                                      f'서버면 {name}_url="http://127.0.0.1:{{port}}" 를 함께 준다')
     _own_port(project_id, port_id)
+    run = inbox.load_run(settings, os.environ["BEOM_WORKBENCH_RUN"]) if os.environ.get("BEOM_WORKBENCH_RUN") else None
+    launched = None
+    if run is not None and run.get("port_id") == port_id and not (target_cmd or target_url or target_cli):
+        # 대상을 여는 방법을 빠뜨렸다 — 지난 검증이 쓴 서버로 연다 (디자인 점검·화면 찍기와 같은 규칙). 예전에는 빠뜨리면 대상 폴더를
+        # 정적 파일로 열어 화면 케이스가 모두 실패했고(폴더 목록이 화면으로 잡혔다), 새 라운드의 첫 검증이 그렇게 3분을 썼다 (실험)
+        la = run.get("screen_launch") or {}
+        if la.get("url"):
+            target_cmd, target_url = la.get("cmd") or None, la["url"]
+            launched = {"target_cmd": target_cmd, "target_url": target_url}
     inbox.gate_commands(settings, {"target_cmd": target_cmd, "target_cli": target_cli, "source_cmd": source_cmd,
                                    "source_cli": source_cli, "target_coverage_cmd": target_coverage_cmd,
                                    **port.commands_in_cases(settings, project_id, port_id, cases_file)})
     conn, proj = project.load(settings, project_id)
-    run = inbox.load_run(settings, os.environ["BEOM_WORKBENCH_RUN"]) if os.environ.get("BEOM_WORKBENCH_RUN") else None
-    if run is not None and run.get("port_id") == port_id and (target_cmd or target_url):
+    if run is not None and run.get("port_id") == port_id and (target_cmd or target_url) and not launched:
         # 화면을 여는 방법 — 디자인 점검·화면 찍기가 검증과 같은 서버·주소로 열게 남긴다 (경로가 달라 엉뚱한 화면을 잰 일이 되풀이됐다)
         inbox.update_run(settings, run["id"], lambda r: r.update(screen_launch={"cmd": target_cmd, "url": target_url}))
     if run is not None and kept:
@@ -329,6 +337,8 @@ def wb_port_verify(project_id: str, port_id: str, target_url: str | None = None,
                                                    source_cmd=source_cmd, source_cli=source_cli, trusted=t, source_image=source_image,
                                                    concurrency=concurrency, target_coverage_cmd=target_coverage_cmd,
                                                    target_coverage_report=target_coverage_report), trusted, source_image)
+    if launched and isinstance(res, dict):
+        res["launched_with"] = {**launched, "note": "대상 여는 방법을 주지 않아 지난 검증의 서버 명령·주소로 열었다"}
     if run is not None and run.get("port_id") == port_id and isinstance(res, dict):
         from beom_workbench.modules import run as run_tools
         left = run_tools.before_handoff(inbox.load_run(settings, run["id"]))
