@@ -1179,30 +1179,9 @@ class _Side:
 def run_tree(args, *, shell: bool = False, cwd=None, stdin: bytes = b"", timeout: float = 30, env=None) -> subprocess.CompletedProcess:
     """subprocess.run(capture_output, timeout) 과 같되, 시간이 넘으면 프로세스 트리 전체를 끝낸다.
     subprocess.run 은 직접 띄운 프로세스만 끝내서, 그 아래 손자(테스트가 띄운 서버·하위 pytest)가 출력 파이프를 쥐고 있으면
-    손자가 끝날 때까지 기다린다 — 실험에서 검증 도구가 30분 동안 돌아오지 않았다."""
-    kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
-    proc = subprocess.Popen(args, shell=shell, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, **kw)
-    try:
-        out, err = proc.communicate(input=stdin, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _kill_tree(proc)
-        try:
-            out, err = proc.communicate(timeout=5)
-        except (subprocess.TimeoutExpired, ValueError, OSError):
-            out, err = b"", b""  # 트리 밖으로 빠져나간 프로세스가 파이프를 쥐고 있으면 그 출력은 버린다
-        raise subprocess.TimeoutExpired(args, timeout, output=out, stderr=err) from None
-    return subprocess.CompletedProcess(args, proc.returncode, out, err)
-
-
-def _kill_tree(proc: subprocess.Popen) -> None:
-    try:
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=30)
-        else:
-            os.killpg(proc.pid, signal.SIGKILL)
-    except (OSError, subprocess.SubprocessError):
-        pass
+    손자가 끝날 때까지 기다린다 — 실험에서 검증 도구가 30분 동안 돌아오지 않았다. (procjob.run: the shared implementation)"""
+    from beom_workbench.core import procjob
+    return procjob.run(args, shell=shell, cwd=cwd, env=env, input=stdin, timeout=timeout)
 
 
 def free_port() -> int:
@@ -2202,6 +2181,11 @@ def _port_in_use(url: str) -> str | None:
         return None
 
 
+SERVER_START_MAX = 20 * 60  # runaway guard only — a server still printing or compiling is waited for up to this
+SERVER_SAMPLE_S = 5.0
+SERVER_BUSY_CPU = 0.05  # share of one core over a sample that counts as working
+
+
 class _Server:
     """검증용으로 잠깐 띄우는 서버. url 이 응답할 때까지(어떤 상태 코드든) 기다린다.
 
@@ -2250,9 +2234,44 @@ class _Server:
             self.close()  # 어떤 이유로든 기다리다 빠져나가면 띄운 서버를 끈다 — 남은 서버가 포트를 쥐고 다음 검증을 막는다
             raise
 
+    def _progress(self) -> tuple:
+        """What shows the server is still getting ready: its output growing, or its process tree using CPU (a first build compiles
+        quietly for minutes). The docker client's own CPU says nothing about the container, so there only the output counts."""
+        try:
+            size = os.fstat(self.log.fileno()).st_size
+        except OSError:
+            size = 0
+        cpu = 0.0
+        if not self.container:
+            try:
+                import psutil
+                root = psutil.Process(self.proc.pid)
+                for p in [root, *root.children(recursive=True)]:
+                    try:
+                        t = p.cpu_times()
+                        cpu += t.user + t.system
+                    except (psutil.NoSuchProcess, psutil.AccessDenied):
+                        pass
+            except Exception:  # noqa: BLE001 — no psutil reading means only the output counts
+                cpu = 0.0
+        return size, round(cpu, 1)
+
     def _wait_up(self, cmd: str, url: str, wait: float) -> None:
-        deadline = time.monotonic() + wait
-        while time.monotonic() < deadline:
+        """Wait until the url answers. `wait` is how long the server may sit idle (no output, no CPU) before we give up — not a cap on
+        how long it may take: a first gradle or webpack build working for minutes is not stuck. SERVER_START_MAX only stops a runaway."""
+        start = time.monotonic()
+        quiet_since = sample_at = start
+        sample = self._progress()
+        while True:
+            now = time.monotonic()
+            if now - sample_at >= SERVER_SAMPLE_S:
+                seen = self._progress()
+                # an idle server answering on another address still ticks a little CPU — only real work (a twentieth of a core) counts
+                if seen[0] > sample[0] or seen[1] - sample[1] >= SERVER_BUSY_CPU * (now - sample_at):
+                    quiet_since = now
+                sample, sample_at = seen, now
+            if now - quiet_since >= wait or now - start >= SERVER_START_MAX:
+                break
             if self.proc.poll() is not None:
                 raise ToolError("engine_error", f"서버가 바로 종료됨 (exit {self.proc.returncode}): {cmd}",
                                 data={"output_tail": self.tail()})
@@ -2270,7 +2289,10 @@ class _Server:
                                     data={"output_tail": self.tail()})
                 return
             time.sleep(0.5)
-        raise ToolError("timeout", f"{wait}초 안에 {url} 가 응답하지 않음: {cmd}", data={"output_tail": self.tail()})
+        took = int(time.monotonic() - start)
+        msg = (f"{int(SERVER_START_MAX // 60)}분 동안 {url} 가 응답하지 않음: {cmd}" if took >= SERVER_START_MAX
+               else f"{took}초 동안 {url} 가 응답하지 않았고 마지막 {int(wait)}초 동안 출력도 CPU 사용도 없음: {cmd}")
+        raise ToolError("timeout", msg, data={"output_tail": self.tail()})
 
     def alive(self) -> bool:
         return self.proc.poll() is None
@@ -2314,9 +2336,15 @@ class _Server:
                 self.graceful = False
         if self.proc.poll() is None:
             if self.container:
-                subprocess.run(self.side.engine.argv("kill", self.container), capture_output=True)
+                try:  # 엔진이 답하지 않으면 끝없이 기다렸다 — 끝내기는 몇십 초 안에 돌아온다
+                    subprocess.run(self.side.engine.argv("kill", self.container), capture_output=True, timeout=30)
+                except subprocess.TimeoutExpired:
+                    pass
             elif os.name == "nt":
-                subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.proc.pid)], capture_output=True)
+                try:
+                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.proc.pid)], capture_output=True, timeout=30)
+                except subprocess.TimeoutExpired:
+                    pass
             else:
                 os.killpg(self.proc.pid, signal.SIGKILL)
         try:
@@ -2988,18 +3016,26 @@ def _root_key(root: Path) -> str:
     return os.path.normcase(os.path.abspath(str(root)))
 
 
-def _rel_dep(root_n: str, path: str) -> str | None:
-    """프로세스가 거친 파일 → 대상 폴더 기준 상대 경로 (대상 밖·툴킷 작업 폴더·캐시는 None)."""
+def _rel_dep(root_n: str, path: str, top_n: str | None = None) -> str | None:
+    """프로세스가 거친 파일 → 대상 폴더 기준 상대 경로 (대상 밖·툴킷 작업 폴더·캐시는 None).
+    top_n: the repository holding the target folder. A file outside the target but inside that repository (a sibling package
+    the cases import, e.g. ../goods/goods.py) is code the cases ran — it comes back as a '../' path so a change to it makes
+    the cached result stale."""
     p = os.path.normcase(os.path.abspath(path))
     if not p.startswith(root_n + os.sep):
-        return None
+        if not top_n or not p.startswith(top_n + os.sep) or _CACHE_SKIP.search(p[len(top_n) + 1:].replace("\\", "/")):
+            return None
+        return os.path.relpath(p, root_n).replace("\\", "/")
     rel = p[len(root_n) + 1:].replace("\\", "/")
     return None if _CACHE_SKIP.search(rel) else rel
 
 
 def _facts(d: Path, names: list[str], root: Path) -> dict:
     """측정 파일들이 말하는 사실 — 감사 기록이 있었나, 거친 파일(대상 안), 쓰기·네트워크·실행, 대상 밖에서 읽은 파일, 실행 범위를 읽었나."""
+    from beom_workbench.core import layout
     root_n = _root_key(root)
+    top = layout.repo_top(root)
+    top_n = _root_key(top) if top is not None and _root_key(top) != root_n else None
     f = {"audited": False, "files": set(), "writes": False, "net": False, "spawn": False, "outside": [], "measured": True}
     for n in names:
         base = n.rsplit("/", 1)[-1]
@@ -3015,7 +3051,7 @@ def _facts(d: Path, names: list[str], root: Path) -> dict:
             f["spawn"] |= bool(a.get("spawn"))
             f["writes"] |= bool(a.get("writes"))
             for r in a.get("reads") or []:
-                rel = _rel_dep(root_n, r)
+                rel = _rel_dep(root_n, r, top_n)
                 if rel:
                     f["files"].add(rel)
                 elif not os.path.normcase(os.path.abspath(r)).startswith(root_n + os.sep):
@@ -3029,7 +3065,7 @@ def _facts(d: Path, names: list[str], root: Path) -> dict:
                     # 실행한 줄이 있는 파일만 — 측정 도구는 측정 범위 안의 불러오지도 않은 파일도 빈 기록으로 남긴다
                     if not (cd.lines(m) or cd.arcs(m)):
                         continue
-                    rel = _rel_dep(root_n, m)
+                    rel = _rel_dep(root_n, m, top_n)
                     if rel:
                         f["files"].add(rel)
             except Exception:  # noqa: BLE001 — 실행 범위를 못 읽으면 거친 파일을 모르는 것으로

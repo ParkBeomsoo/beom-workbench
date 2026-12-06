@@ -12,6 +12,7 @@ from pathlib import Path
 from beom_workbench.core import inbox
 from beom_workbench.core.mask import mask_command
 from beom_workbench.server import mcp, settings
+from beom_workbench.common.listing import upto as _upto  # noqa: E402
 
 
 def _policy_docs(run: dict) -> list[str]:
@@ -86,7 +87,7 @@ def _brief_check(run: dict, changes) -> dict:
     rows = _dev_map_refs(run)
     unopened = _evidence_unopened(run, rows)
     if unopened:
-        text = ("정책서 '개발 참고'의 사용·수정 줄에 든 기존 파일을 이번 실행에서 연 기록이 없음: " + ", ".join(unopened[:6])
+        text = ("정책서 '개발 참고'의 사용·수정 줄에 든 기존 파일을 이번 실행에서 연 기록이 없음: " + ", ".join(_upto(unopened, 6))
                 + " — 열어서 그 함수·설정이 이번 용도에 맞는지 확인한 뒤 적는다 (맞지 않으면 '새로')")
         out = {**out, "ok": False, "problems": [*out.get("problems", []), text],
                "findings": [*out.get("findings", []), {"level": "problem", "code": "dev_map_unopened", "text": text}]}
@@ -105,7 +106,7 @@ def _brief_check(run: dict, changes) -> dict:
                "findings": [*out.get("findings", []), {"level": "problem", "code": "conventions_unread", "text": conv}]}
     unread = _naming_unread(run)
     if unread:
-        text = ("이름 사전·명명 규칙을 연 기록이 없음: " + ", ".join(unread[:4]) + " — 열어 읽고, 정책서·화면 설계의 항목·필드·화면 이름을 "
+        text = ("이름 사전·명명 규칙을 연 기록이 없음: " + ", ".join(_upto(unread, 4)) + " — 열어 읽고, 정책서·화면 설계의 항목·필드·화면 이름을 "
                 "사전의 단어·표기로 맞춘다. 사전에 없는 단어를 새로 쓰면 정책서에 그 단어와 까닭을 적는다")
         out = {**out, "ok": False, "problems": [*out.get("problems", []), text],
                "findings": [*out.get("findings", []), {"level": "problem", "code": "naming_unread", "text": text}]}
@@ -934,7 +935,7 @@ def wb_person_ask(question: str, choices: list[str] | None = None, questions: li
     # 규칙이 어긋난다고 물을 때는 그 문서·파일 이름을 말해야 한다 — 경로·코드 이름은 막지 않고 내부 번호(R3 등)만 본다
     jargon = _card_jargon(run, fields, paths=False, idents=False)
     if jargon:  # 묻기 전에 — 사용자가 못 알아듣는 질문은 답도 엉뚱해진다
-        return {"ok": False, "error": "질문에 사용자가 모르는 내부 표시가 있다: " + "; ".join(jargon[:4]) + " — 요구사항 번호 대신 그 내용을, "
+        return {"ok": False, "error": "질문에 사용자가 모르는 내부 표시가 있다: " + "; ".join(_upto(jargon, 4)) + " — 요구사항 번호 대신 그 내용을, "
                 "파일·코드 이름 대신 화면에서 보이는 것을 말로 쓰고 다시 묻는다"}
     if not qs:
         ans = inbox.ask(settings, run["id"], "question", {"question": question, "choices": choices or []})
@@ -958,7 +959,7 @@ def wb_person_ask(question: str, choices: list[str] | None = None, questions: li
             # 에이전트가 같은 질문을 다시 물었다 (실험: 1장째 답을 받은 뒤 재시작되자 2장째 답만 전해졌다). 끝까지 받으면 아래에서 거둔다 —
             # 답은 이 도구의 결과로 간다
             inbox.update_run(settings, run["id"], lambda r, t=texts[-1]: r.setdefault("messages", []).append(
-                {"text": f"앞서 한 질문에 대한 답 — 질문: {question[:300]} / 답: {t[:3000]}", "at": inbox._now(), "delivered": False,
+                {"text": f"앞서 한 질문에 대한 답 — 질문: {question} / 답: {t}", "at": inbox._now(), "delivered": False,
                  "partial_of": group}))
     text = "\n".join(t for t in texts if t)
     if len(parts) > 1:
@@ -1137,14 +1138,21 @@ def _handoff_choices(choices: list[dict] | None) -> tuple[list[dict], list[str]]
     for n, c in enumerate((choices or [])[:8], 1):
         if not isinstance(c, dict):
             continue
-        q = str(c.get("question") or "").strip()[:160]
+        q = str(c.get("question") or "").strip()
         opts = []
+        tag0 = str(c.get("id") or f"{n}번").strip()[:8]
+        for what, txt, lim in (("question", q, 160), ("context", str(c.get("context") or "").strip(), 300),
+                               ("why", str(c.get("why") or "").strip(), 240)):
+            if len(txt) > lim:  # 사용자가 읽고 고르는 글 — 뒤를 자르지 않고 줄여 달라고 돌려보낸다
+                bad.append(f"고를 것 {tag0}: {what} 은 {lim}자까지 쓴다 (지금 {len(txt)}자) — 줄인다")
         if len(c.get("options") or []) > 4:  # 추천이 잘린 선택지였으면 추천이 사라진다
             bad.append(f"고를 것 {n}번의 선택지는 4개까지 쓴다 (지금 {len(c['options'])}개) — 줄인다")
         for o in (c.get("options") or [])[:4]:
             name, desc = (str(o.get("name") or "").strip(), str(o.get("desc") or "").strip()) if isinstance(o, dict) else (str(o).strip(), "")
+            if len(name) > 60 or len(desc) > 200:
+                bad.append(f"고를 것 {n}번의 선택지 '{name[:20]}' — 이름은 60자, 설명은 200자까지 쓴다 — 줄인다")
             if name:
-                opts.append({"name": name[:60], "desc": desc[:200]})
+                opts.append({"name": name, "desc": desc})
         if not q or len(opts) < 2:
             continue
         rec = str(c.get("recommended") or "").strip()
@@ -1156,8 +1164,8 @@ def _handoff_choices(choices: list[dict] | None) -> tuple[list[dict], list[str]]
             bad.append(f"고를 것 {tag}: recommended 는 options 의 name 중 하나여야 한다")
         if missing:
             bad.append(f"고를 것 {tag}: {', '.join(missing)} 가 없다 — 무엇을 정하는지·고르면 어떻게 되는지·추천 까닭이 카드에 보여야 사용자가 고른다")
-        picks.append({"id": tag, "question": q, "context": str(c.get("context") or "").strip()[:300], "options": opts,
-                      "recommended": rec if rec in [o["name"] for o in opts] else "", "why": str(c.get("why") or "").strip()[:240]})
+        picks.append({"id": tag, "question": q, "context": str(c.get("context") or "").strip(), "options": opts,
+                      "recommended": rec if rec in [o["name"] for o in opts] else "", "why": str(c.get("why") or "").strip()})
     return picks, bad
 
 
@@ -1286,7 +1294,7 @@ def _follows(run: dict | None, steps: list[dict], follows: list[dict] | None, sc
                  if not f.startswith(".beom/") and not f.lower().endswith(DOC_SUFFIXES) and (before is None or f in before)}
         need = 2 if runner_core.screens_at_start(run, at_least=2) else 1  # 기존 화면이 하나뿐이면 그 하나가 근거다
         if len(files) < need:
-            problems.append("기존 화면이 있는 프로젝트에서 화면(" + ", ".join(ui[:3]) + ")을 만들거나 고치는 계획인데, 다른 화면들의 규칙을 "
+            problems.append("기존 화면이 있는 프로젝트에서 화면(" + ", ".join(_upto(ui, 3)) + ")을 만들거나 고치는 계획인데, 다른 화면들의 규칙을 "
                             "확인한 근거가 없음 — 비슷한 기존 화면과 공통 부품의 쓰임을 보고 follows=[{rule, evidence:[\"파일:줄\", …], code?}] "
                             f"로 따를 규칙을 남긴다 (작업 전부터 있던 서로 다른 코드 파일 {need}개 이상 — 문서·.beom 파일은 세지 않는다)"
                             + (". 툴킷이 계획한 화면 파일로 뽑은 기존 규칙(공통 부품·문구 키·클래스·상수·데이터 함수)을 이 답의 conventions 에 실었다"
@@ -1312,8 +1320,10 @@ def _rules_checked(run: dict | None, checked: list[str] | None, rules: list[dict
     on_path = {root, *root.parents}
     from beom_workbench.core import rulechoice
     naming = list(g.get("naming", [])) if rulechoice.choice(run, "naming") != "free" else []  # 사전을 따르지 않기로 했으면 읽기도 묻지 않는다
-    must = [a for a in g.get("agents", []) if norm(a).parent in on_path] + list(g.get("hubs", [])) + naming
-    some = g.get("docs", [])
+    # 프로젝트가 읽으라고 이어 둔 문서(declared)는 모두 — 이름으로만 찾은 문서는 짐작이라 그중 이번 작업에 닿는 것 하나 이상
+    declared = list(g.get("declared", []))
+    must = [a for a in g.get("agents", []) if norm(a).parent in on_path] + list(g.get("hubs", [])) + naming + declared
+    some = [d for d in g.get("docs", []) if d not in declared]
     said = [str(x) for x in checked or []][:30]
     if not must and not some:  # 찾아 둔 규칙 문서가 없다 — 묻지 않고, 에이전트가 읽었다고 밝힌 것은 남긴다
         return [x for x in said if norm(x).exists()], None
@@ -1331,13 +1341,13 @@ def _rules_checked(run: dict | None, checked: list[str] | None, rules: list[dict
     if not missing and doc_ok and not unread:
         return [x for x in said if norm(x).exists()], None
     if not missing and doc_ok:
-        return [], ("읽었다고 적은 규칙 문서를 연 기록이 없다: " + ", ".join(unread[:6]) + " — 목록에 적는 것이 아니라 읽는 것이 일이다. "
+        return [], ("읽었다고 적은 규칙 문서를 연 기록이 없다: " + ", ".join(_upto(unread, 6)) + " — 목록에 적는 것이 아니라 읽는 것이 일이다. "
                     "파일을 열어 읽고(읽기 도구나 셸로) 다시 낸다. 툴킷은 이번 실행에서 그 파일을 연 기록을 본다")
     parts = []
     if missing:
-        parts.append("에이전트 지시·규칙 허브·이름 사전 " + ", ".join(missing))
+        parts.append("에이전트 지시·규칙 허브·이름 사전·그 지시가 이어 둔 문서 " + ", ".join(missing))
     if not doc_ok:
-        parts.append("정책·가이드 문서(" + ", ".join(some[:5]) + ") 중 이번 작업에 닿는 것")
+        parts.append("정책·가이드 문서(" + ", ".join(_upto(some, 5)) + ") 중 이번 작업에 닿는 것")
     return [], ("대상 저장소의 규칙 문서를 읽었다고 밝히지 않음: " + " · ".join(parts) +
                 " — 읽고 rules_checked=[\"문서 경로\", …] 로 남기고, 따를 조항은 follows 근거(문서:줄)로 든다")
 
@@ -1356,8 +1366,8 @@ def _unread_docs(run: dict, docs: list[str]) -> list[str]:
             continue
         for it in e.get("items") or []:
             tool = str(it.get("tool") or "")
-            if tool and "wb_" not in tool:
-                seen.append(str(it.get("input") or "").replace("\\\\", "/").replace("\\", "/"))
+            if tool and "wb_" not in tool:  # refs — 화면용으로 줄인 input 과 달리 대상(경로·명령)을 온전히 담은 기록
+                seen.append((str(it.get("input") or "") + " " + str(it.get("refs") or "")).replace("\\\\", "/").replace("\\", "/"))
     blob = chr(10).join(seen)
     pats = _read_patterns(seen)
     root = str(run.get("target_root") or "").replace("\\", "/").rstrip("/")
@@ -1425,7 +1435,9 @@ def _design_system_drift(run: dict) -> str | None:
     시스템 파일이 없는 계획(직접 그린 시안·기존 디자인 따름)은 보지 않는다."""
     plan = run.get("plan") or {}
     design = _design_pick(plan.get("decisions") or [])
-    if not design or not plan.get("approved"):
+    # A plan being built counts too — with approval at the end (confirm_at "end") the plan is never approved while building, and an
+    # implementation drawn on the agent's own discarded look (70 of 102 tokens missing) went unchecked to the end
+    if not design or not (plan.get("approved") or _building(run)):
         return None
     rel = (design.get("look_files") or {}).get(design.get("choice"))
     if not rel:
@@ -1433,9 +1445,10 @@ def _design_system_drift(run: dict) -> str | None:
     root = Path(run["target_root"])
     system = (root / rel).with_name(Path(rel).stem + "-system.css")
     try:
-        tokens = dict(_CSS_VAR.findall(system.read_text(encoding="utf-8", errors="replace")))
+        system_css = system.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
+    tokens = dict(_CSS_VAR.findall(system_css))
     if len(tokens) < 5:
         return None
     texts = []
@@ -1453,12 +1466,50 @@ def _design_system_drift(run: dict) -> str | None:
     missing = [k for k in tokens if k.lower() not in have]
     colors = {k: v.strip().lower() for k, v in tokens.items() if re.fullmatch(r"#[0-9a-f]{3,8}|rgba?\([^)]*\)|oklch\([^)]*\)|hsla?\([^)]*\)", v.strip().lower())}
     off = [k for k, v in colors.items() if v not in have]
-    if len(missing) <= len(tokens) * 0.2 and len(off) <= max(1, len(colors) * 0.2):
-        return None
-    return (f"사용자가 고른 시안의 디자인 시스템을 구현이 따르지 않는다 ({system.name}: 토큰 {len(tokens)}개 중 이름이 없는 것 {len(missing)}개"
-            + (f" — {', '.join(missing[:8])}" if missing else "") + f", 색 값이 다른 것 {len(off)}개"
-            + (f" — {', '.join(off[:6])}" if off else "") + ") — 그 파일을 프로젝트의 토큰(스타일) 파일로 그대로 가져와 화면이 그 토큰만 쓰게 "
-            "고친다. 일부러 바꾼 토큰이면 인계 changes 에 '시안에서 바꾼 토큰'으로 그 이름과 까닭을 적는다")
+    unloaded = _fonts_not_loaded(system_css, have)
+    out = []
+    if len(missing) > len(tokens) * 0.2 or len(off) > max(1, len(colors) * 0.2):
+        out.append(f"사용자가 고른 시안의 디자인 시스템을 구현이 따르지 않는다 ({system.name}: 토큰 {len(tokens)}개 중 이름이 없는 것 {len(missing)}개"
+                   + (f" — {', '.join(_upto(missing, 8))}" if missing else "") + f", 색 값이 다른 것 {len(off)}개"
+                   + (f" — {', '.join(_upto(off, 6))}" if off else "") + ") — 그 파일을 프로젝트의 토큰(스타일) 파일로 그대로 가져와 화면이 그 토큰만 쓰게 "
+                   "고친다. 일부러 바꾼 토큰이면 인계 changes 에 '시안에서 바꾼 토큰'으로 그 이름과 까닭을 적는다")
+    if unloaded:
+        out.append(f"시안이 불러오는 글꼴을 구현이 불러오지 않는다 ({', '.join(unloaded)}) — 글꼴 이름만 적혀 있어, 그 글꼴이 깔리지 않은 컴퓨터에서는 "
+                   f"목록 뒤의 기본 글꼴로 보인다. {system.name} 의 글꼴 불러오기(@import·@font-face)를 구현의 스타일에도 옮긴다 "
+                   "(인터넷 없이 여는 앱이면 글꼴 파일을 폴더에 넣어 @font-face 로)")
+    return " / ".join(out) or None
+
+
+def _font_key(name: str) -> str:
+    """A family name or a font address reduced to letters and digits — 'IBM Plex Sans KR', 'family=IBM+Plex+Sans+KR' and
+    '.../wanted-sans/.../WantedSansVariable.min.css' meet on the same run of letters."""
+    from urllib.parse import unquote
+    return re.sub(r"[^a-z0-9]", "", unquote(name).lower().replace("variable", ""))
+
+
+def _fonts_not_loaded(system_css: str, project_text: str) -> list[str]:
+    """Families the chosen look loads (an @import address or an @font-face that names them) and that the project names in its styles
+    without loading them anywhere. A family the look only names (a system font) is not asked for: nothing loads it there either.
+    Found in request4: the build wrote 'Pretendard Variable' first in its font stack and never loaded it, so every screen showed the
+    fallback system font while the chosen look (which @imported it) did not."""
+    sources = [_font_key(u) for u in re.findall(r"@import\s+(?:url\()?\s*[\"']?([^\"')\s;]+)", system_css) if "parts/" not in u]
+    faces = {_font_key(f) for f in re.findall(r"@font-face\s*{[^}]*font-family\s*:\s*[\"']?([^;\"'}]+)", system_css, re.I)}
+    project_sources = [_font_key(u) for u in re.findall(r"(?:@import\s+(?:url\()?|href=|src\s*:\s*url\()\s*[\"']?([^\"')\s;>]+)", project_text)]
+    project_faces = {_font_key(f) for f in re.findall(r"@font-face\s*{[^}]*font-family\s*:\s*[\"']?([^;\"'}]+)", project_text, re.I)}
+    out = []
+    for name, value in _CSS_VAR.findall(system_css):  # every declaration: a look can set --font-ui again under a later rule
+        if not name.startswith("--font"):
+            continue
+        first = value.split(",")[0].strip().strip("\"'")
+        key = _font_key(first)
+        if len(key) < 4 or first in out:
+            continue
+        loaded_in_look = key in faces or any(key in s for s in sources)
+        named_in_project = re.search(r"[\"']?" + re.escape(first.lower()) + r"[\"']?\s*[,;]", project_text) is not None
+        loaded_in_project = key in project_faces or any(key in s for s in project_sources)
+        if loaded_in_look and named_in_project and not loaded_in_project:
+            out.append(first)
+    return out
 
 
 def _design_pick(picks: list[dict]) -> dict | None:
@@ -1490,7 +1541,7 @@ def _undo_code_before_plan(run: dict, prev: dict) -> list[str]:
     except Exception:  # noqa: BLE001 — 되돌리기가 실패해도 계획은 받는다 (다음 확인이 다시 본다)
         return []
     if done:
-        inbox.log(settings, run["id"], "note", tone="warn", text="계획 전에 만든 제품 파일을 되돌렸습니다: " + ", ".join(done[:5]))
+        inbox.log(settings, run["id"], "note", tone="warn", text="계획 전에 만든 제품 파일을 되돌렸습니다: " + ", ".join(_upto(done, 5)))
     return done
 
 
@@ -1508,8 +1559,9 @@ STYLE_EXTS = (".css", ".scss", ".sass", ".less")
 
 
 # 결과를 바꾸는 구체적인 값 — 최대 글자 수·기간·개수·금액·비율 (0·1 은 '없음/하나'라 보지 않는다)
-VALUE_RX = re.compile(r"(?<![\w.])(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(자|글자|원|일|개|건|명|회|번|분|초|시간|%|퍼센트|장|주|개월|년|"
-                      r"MB|KB|GB|px|단계|줄|자리|점|살|세|km|kg|ms)(?![A-Za-z])")  # 뒤에 조사·어미가 붙어도 (50자다·30일까지)
+# 수 바로 뒤에 단위처럼 붙은 말(붙여 쓴 한글 낱말·영문 1~4자·%)이 있으면 값으로 본다 — 단위 낱말 목록으로 가르지 않는다 (목록에 없는 '권'·'쪽'·
+# '곳'·'rows' 가 근거 확인을 비켜 갔다). 한글 단위는 수에 붙어 쓴다(50자). 요구사항 번호(R12)·시각(09:00)처럼 앞에 글자·기호가 붙은 수는 값이 아니다
+VALUE_RX = re.compile(r"(?<![\w.:/\-])(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(?:%|[가-힣]+|\s?[A-Za-z]{1,4})(?![A-Za-z])")
 VALUE_LOOK_EXTS = {".css", ".scss", ".sass", ".less", ".svg"}  # 스타일 파일 — 값의 근거로 세지 않는다 (HTML 의 maxlength 는 근거다)
 VALUE_SKIP_DIRS = {".beom", ".git", "node_modules", ".venv", "venv", "dist", "build", "target", "__pycache__", ".next", "coverage"}
 VALUE_EXTS = {".py", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".vue", ".svelte", ".html", ".htm", ".jsp", ".j2", ".jinja", ".css", ".scss",
@@ -1654,7 +1706,7 @@ def _card_jargon(run: dict, fields: list[tuple[str, str]], words: list[str] | No
             hits += [m.group(0) for m in CARD_IDENT.finditer(t) if m.group(0).rstrip("()") in proj_names]
         hits = [x for x in dict.fromkeys(hits) if x not in pool and x.rstrip("()") not in pool]
         if hits:
-            out.append(f"{where}: " + ", ".join(hits[:4]))
+            out.append(f"{where}: " + ", ".join(_upto(hits, 4)))
     return out
 
 
@@ -1978,7 +2030,8 @@ def _brief_uncovered(run: dict | None, picks: list[dict]) -> list[str]:
         return []
     meta = _req_meta(run)
     quotes = [_squash(o.get("quote")) for o in meta.values() if isinstance(o, dict) and o.get("quote")]
-    said = _squash(" ".join(str(d.get(k) or "") for d in picks for k in ("topic", "choice", "why")))
+    said_raw = " ".join(str(d.get(k) or "") for d in picks for k in ("topic", "choice", "why"))
+    said = _squash(said_raw)
     left = []
     for rid, text in breqs.items():
         st = _squash(text)
@@ -1986,7 +2039,9 @@ def _brief_uncovered(run: dict | None, picks: list[dict]) -> list[str]:
             continue
         if any(q and len(q) >= 4 and (q in st or st in q) for q in quotes):
             continue
-        if st[:14] in said or (len(st) > 24 and st[-14:] in said):
+        # 결정이 그 요구사항을 다뤘다 = 결정 글에 그 번호(R3)가 있거나 요구사항 글이 통째로 들어 있다. 앞 14자만 같아도 다뤘다고 보던
+        # 때는 앞부분이 같은 다른 요구사항까지 통과했다
+        if re.search(rf"(?<![A-Za-z0-9]){re.escape(str(rid))}(?![0-9])", said_raw) or st in said:
             continue
         left.append(f"{rid}({text[:40]})")
     return left
@@ -2053,7 +2108,7 @@ def requirement_gate(run: dict, reqs: list[dict], user_ids: set | None = None) -
     if not plan.get("steps"):
         # 첫 계획 전 — 값은 계획의 결정과 함께 본다. 번호는 지금 본다 (계획 때에야 알리면 요구사항부터 다시 냈다)
         jargon = _card_jargon(run, [(f"요구사항 {r['id']}", r["text"]) for r in rows], paths=False, idents=False)
-        return ("요구사항에 사용자가 모르는 내부 표시가 있다: " + "; ".join(jargon[:4]) + " — 화면에서 보이는 것과 동작의 말로 쓴다"
+        return ("요구사항에 사용자가 모르는 내부 표시가 있다: " + "; ".join(_upto(jargon, 4)) + " — 화면에서 보이는 것과 동작의 말로 쓴다"
                 ) if jargon else None
     picks = plan.get("decisions") or []
     # 승인 전이면 계획의 결정으로 내고, 승인 뒤(구현 중)면 사용자에게 묻는다 — 어느 쪽이든 사용자가 고른 뒤에 요구사항에 넣는다
@@ -2067,7 +2122,7 @@ def requirement_gate(run: dict, reqs: list[dict], user_ids: set | None = None) -
     pending = {k for k, o in meta.items() if o.get("from") == "decision" and _squash(o.get("decision")) not in topics}
     left = _unsourced_values(run, picks, [r for r in rows if r["id"] not in pending], meta)
     if left:
-        problems.append("요구사항에 근거를 찾지 못한 값이 있다: " + "; ".join(left[:6]) + " — 요청·답·기존 코드·계획의 결정 어디에도 없다. "
+        problems.append("요구사항에 근거를 찾지 못한 값이 있다: " + "; ".join(_upto(left, 6)) + " — 요청·답·기존 코드·계획의 결정 어디에도 없다. "
                         "사용자가 정할 값이면 " + how + " (아직 계획에 없는 결정이면 요구사항을 from=decision 으로 먼저 저장하고 그 결정을 "
                         "넣은 계획을 낸다). " + VALUE_OTHER)
     # 아직 계획에 없는 결정을 가리키는 요구사항은 받는다 — 계획을 고칠 때 순서는 요구사항 → 계획이라, 새 결정에 딸린 요구사항이 먼저
@@ -2075,12 +2130,12 @@ def requirement_gate(run: dict, reqs: list[dict], user_ids: set | None = None) -
     # 들어왔는지는 다음 계획 제출과 인계 때 본다
     plan_p = [x for x in _origin_plan_problems(picks, plan["steps"], meta, [r["id"] for r in rows]) if "decisions 에 없다" not in x]
     if plan_p:
-        problems.append("요구사항의 출처가 계획과 맞물리지 않는다: " + "; ".join(plan_p[:6]) + " — " + ORIGIN_PLAN_HOW + ". 다른 안이 낫다고 보면 " + how)
+        problems.append("요구사항의 출처가 계획과 맞물리지 않는다: " + "; ".join(_upto(plan_p, 6)) + " — " + ORIGIN_PLAN_HOW + ". 다른 안이 낫다고 보면 " + how)
     ui = bool(_screen_files(plan["steps"]))
     jargon = _card_jargon(run, [(f"요구사항 {r['id']}", r["text"]) for r in rows], paths=ui, idents=ui,
                           planned=[f for s in plan["steps"] for f in s.get("files") or []])
     if jargon:
-        problems.append("요구사항에 사용자가 모르는 내부 표시가 있다: " + "; ".join(jargon[:4]) + " — 화면에서 보이는 것과 동작의 말로 쓴다")
+        problems.append("요구사항에 사용자가 모르는 내부 표시가 있다: " + "; ".join(_upto(jargon, 4)) + " — 화면에서 보이는 것과 동작의 말로 쓴다")
     return " / ".join(problems) if problems else None
 
 
@@ -2130,7 +2185,7 @@ def _same_plan(old: dict, steps: list[dict], summary: str, picks: list[dict]) ->
     """단계(이름·파일·요구사항)·요약·결정이 승인된 계획과 같은가 — 공통 부품 신고만 더한 계획인지 본다."""
     key = lambda ss: [(s.get("title"), list(s.get("files") or []), list(s.get("requirements") or [])) for s in ss or []]  # noqa: E731
     pick = lambda ds: sorted((d.get("topic"), d.get("choice")) for d in ds or [])  # noqa: E731
-    return (key(old.get("steps")) == key(steps) and str(old.get("summary") or "").strip() == summary.strip()[:1000]
+    return (key(old.get("steps")) == key(steps) and str(old.get("summary") or "").strip() == summary.strip()
             and pick(old.get("decisions")) == pick(picks))
 
 
@@ -2208,108 +2263,7 @@ def _case_presses(cases: list[dict]) -> list[str]:
     return out
 
 
-SCREENS_HOW = ("screens=[{name: \"내 서재\", controls: [{name: \"책 추가\", selector: \"#add-book\", does: \"책 추가 창을 연다\"}]}] — 화면마다 "
-               "사용자가 누르거나 고르는 것을 모두 (탭·메뉴·목록 항목·빈 화면의 첫 행동 단추, 알림·확인 창·입력 창의 단추와 닫기까지). "
-               "목록 항목처럼 데이터마다 생기는 단추는 하나로 (예: {name: \"책등\", selector: \".spine\"}). selector 는 화면 케이스가 누르는 "
-               "그 선택자다. 화면 시험으로 끝까지 누를 수 없는 것(운영체제의 파일 열기 창, tkinter 창)은 selector 대신 그 동작을 확인하는 "
-               "케이스 이름을 case 에")
-
-
-def _screens_problem(run: dict, screens_: list[dict], steps: list[dict]) -> str | None:
-    """화면을 만들거나 바꾸는 계획이면 화면별 단추 목록이 있고, 목록의 단추마다 그것을 누르는 화면 케이스가 있나 — 사실(케이스 파일)로 본다.
-    예전에는 단추를 구현 뒤 실제 화면에서야 알렸다 — 그때 케이스를 더하면 사용자 확인을 다시 받느라 라운드가 끊겼다 (실험: 독서 관리 앱이
-    구현 뒤 케이스를 세 번 더했다). 단추는 화면 구성을 정할 때 함께 정한다."""
-    from beom_workbench.core import screens as screens_mod
-    if not screens_mod.available() or run.get("mode") != "request" or not run.get("port_id"):
-        return None
-    if not _ui_changes(run)[0] and not _screen_files(steps):
-        return None
-    if not screens_:
-        return "화면별 단추 목록이 없다 — 이 계획은 화면을 만들거나 바꾼다. " + SCREENS_HOW
-    cases = _golden_cases(run)
-    names = {str(c.get("name") or "") for c in cases}
-    presses = _case_presses(cases)
-    missing = []
-    for s in screens_:
-        for c in s["controls"]:
-            label = f"{s['name']} · {c['name']}"
-            if c.get("case"):
-                if c["case"] not in names:
-                    missing.append(f"{label} (케이스 '{c['case']}' 가 없다)")
-            elif not c.get("selector"):
-                missing.append(f"{label} (selector 도 case 도 없다)")
-            elif not any(_sel_hits(p, c["selector"]) for p in presses):
-                missing.append(f"{label} ({c['selector']})")
-    if not missing:
-        return None
-    return (f"화면 단추 목록 중 누르는 화면 케이스가 없는 것 {len(missing)}개: " + "; ".join(missing[:40])
-            + (f" 외 {len(missing) - 40}개" if len(missing) > 40 else "")
-            + " — 단추마다 누르고 그 결과(바뀐 화면·알림·새 창)를 보는 화면 케이스를 더해 wb_port_capture 로 저장한 뒤 계획을 다시 낸다 "
-              "(사용자가 기준과 함께 한 번에 확인한다 — 구현 뒤에 더하면 다시 확인받아야 한다). 이 단추를 만들지 않기로 했으면 목록에서 뺀다. "
-            + SCREENS_HOW)
-
-
-def _screen_items(raw) -> list[dict]:
-    """계획의 화면별 단추 목록 — [{name, controls: [{name, selector?, case?, does?}]}] 를 깨끗하게 (이름 없는 줄은 버린다)."""
-    out = []
-    for s in raw if isinstance(raw, list) else []:
-        if not isinstance(s, dict):
-            continue
-        name = " ".join(str(s.get("name") or s.get("screen") or "").split())[:60]
-        ctrls = []
-        for c in s.get("controls") or []:
-            if not isinstance(c, dict):
-                continue
-            cname = " ".join(str(c.get("name") or c.get("label") or "").split())[:60]
-            if not cname:
-                continue
-            ctrls.append({"name": cname, **({"selector": str(c["selector"]).strip()[:200]} if str(c.get("selector") or "").strip() else {}),
-                          **({"case": str(c["case"]).strip()[:80]} if str(c.get("case") or "").strip() else {}),
-                          **({"does": " ".join(str(c["does"]).split())[:160]} if str(c.get("does") or "").strip() else {})})
-        if name and ctrls:
-            out.append({"name": name, "controls": ctrls[:60]})
-    return out[:30]
-
-
-_COMBINATOR = re.compile(r"\s*[>+~]\s*|\s+")
-
-
-def _sel_hits(action: str, ctrl: str) -> bool:
-    """화면 케이스가 누른 요소(action)가 목록의 단추(ctrl)인가 — 같은 선택자이거나, 그 단추를 더 좁힌 선택자(속성·순서·클래스를 더함,
-    예: '.spine' ← '.spine[data-id="3"]'·'#shelf .spine:first-child'). 낱말이 겹치는 것만으로는 같은 단추로 보지 않는다 ('#add' ≠ '#add-book')."""
-    a, c = " ".join(str(action).split()), " ".join(str(ctrl).split())
-    if not a or not c:
-        return False
-
-    def refined(x: str) -> bool:
-        return x == c or (x.startswith(c) and x[len(c)] in "[:.#")
-    if refined(a):
-        return True
-    last = _COMBINATOR.split(a)[-1]
-    return not _COMBINATOR.search(c) and refined(last)
-
-
-def _case_presses(cases: list[dict]) -> list[str]:
-    """화면 케이스의 동작이 누르거나 입력한 요소 — click·dblclick·fill·select·set·키를 누른 요소(on)."""
-    out = []
-
-    def walk(acts):
-        for a in acts or []:
-            if isinstance(a, dict):
-                for k in ("click", "dblclick", "fill", "select", "set", "on"):
-                    if a.get(k):
-                        out.append(str(a[k]))
-    for c in cases:
-        scr = c.get("screen")
-        if isinstance(scr, dict):
-            walk(scr.get("actions"))
-            for p in scr.get("pages") or []:
-                if isinstance(p, dict):
-                    walk(p.get("actions"))
-    return out
-
-
-SCREENS_HOW = ("screens=[{name: \"내 서재\", controls: [{name: \"책 추가\", selector: \"#add-book\", does: \"책 추가 창을 연다\"}]}] — 화면마다 "
+SCREENS_HOW = ("screens=[{name: \"<화면 이름>\", controls: [{name: \"<단추에 보이는 글>\", selector: \"<그 단추의 선택자>\", does: \"<누르면 일어나는 일>\"}]}] — 화면마다 "
                "사용자가 누르거나 고르는 것을 모두 (탭·메뉴·목록 항목·빈 화면의 첫 행동 단추, 알림·확인 창·입력 창의 단추와 닫기까지). "
                "목록 항목처럼 데이터마다 생기는 단추는 모양 하나로 센다 (항목마다 따로 적지 않는다). selector 는 화면 케이스가 누르는 "
                "그 선택자다. 화면 시험으로 끝까지 누를 수 없는 것(운영체제의 파일 열기 창, tkinter 창)은 selector 대신 그 동작을 확인하는 "
@@ -2356,20 +2310,22 @@ def _feature_items(raw) -> list[dict]:
     for x in raw if isinstance(raw, list) else []:
         if not isinstance(x, dict):
             continue
-        name = " ".join(str(x.get("name") or "").split())[:80]
+        name = " ".join(str(x.get("name") or "").split())
         if not name:
             continue
         dec = str(x.get("decision") or "").strip().lower()
         dec = "include" if dec in ("include", "in", "넣음", "넣기", "포함") else "exclude" if dec in ("exclude", "out", "뺌", "빼기", "제외") else dec
-        srcs = [str(s).strip()[:300] for s in (x.get("sources") or ([x["source"]] if x.get("source") else [])) if str(s).strip()][:4]
-        reqs = [str(r).strip() for r in (x.get("reqs") or x.get("requirements") or []) if str(r).strip()][:8]
+        srcs = [str(s).strip() for s in (x.get("sources") or ([x["source"]] if x.get("source") else [])) if str(s).strip()]
+        reqs = [str(r).strip() for r in (x.get("reqs") or x.get("requirements") or []) if str(r).strip()]
         out.append({"name": name, "decision": dec, "sources": srcs, **({"reqs": reqs} if reqs else {}),
-                    **({"why": " ".join(str(x["why"]).split())[:200]} if str(x.get("why") or "").strip() else {})})
-    return out[:60]
+                    **({"why": " ".join(str(x["why"]).split())} if str(x.get("why") or "").strip() else {})})
+    return out
 
 
-FEATURES_HOW = ("features=[{name: \"읽은 쪽수로 진행률\", sources: [\"https://…\"], decision: \"include\", reqs: [\"R4\"]}, {name: \"ISBN 바코드 "
-                "찍기\", sources: [\"https://…\"], decision: \"exclude\", why: \"PC 프로그램이라 카메라가 없다\"}] — 같은 분야에서 잘 되는 서비스 "
+# 꼴만 보이는 예시 — 한 분야의 기능 이름을 적으면 다른 분야의 실행도 그 분야 기능을 떠올린다 (예시 쏠림)
+FEATURES_HOW = ("features=[{name: \"<본 기능>\", sources: [\"<그 기능을 본 페이지 주소>\"], decision: \"include\", reqs: [\"R4\"]}, "
+                "{name: \"<본 기능>\", sources: [\"<주소>\"], decision: \"exclude\", why: \"<이 제품에서 빼는 까닭 — 쓰는 환경·대상·범위의 사실>\"}] "
+                "— 같은 분야에서 잘 되는 서비스 "
                 "두세 곳에서 본 기능을 하나씩 (흔히 함께 쓰는 기본 동작 — 찾기·고치기·지우기·되돌리기·내보내기 같은 것도), 본 곳의 주소와 함께. "
                 "넣는 기능은 그 기능을 이루는 요구사항 번호를, 빼는 기능은 까닭을 적는다 — 계획 카드에 보여 사용자가 빠진 기능을 보고 더할 수 있다")
 
@@ -2399,7 +2355,7 @@ def _features_problem(run: dict, items: list[dict], req_ids: list[str]) -> str |
             if not f.get("reqs"):
                 bad.append(f"'{f['name']}': 넣는 기능인데 요구사항 번호(reqs)가 없다")
             elif unknown:
-                bad.append(f"'{f['name']}': 없는 요구사항 번호 {', '.join(unknown[:3])}")
+                bad.append(f"'{f['name']}': 없는 요구사항 번호 {', '.join(_upto(unknown, 3))}")
         if f["decision"] == "exclude" and not f.get("why"):
             bad.append(f"'{f['name']}': 빼는 기능인데 까닭(why)이 없다")
     if not bad:
@@ -2536,7 +2492,7 @@ def _design_gate(run: dict, steps: list[dict], picks: list[dict], look: list[str
     problems = []
     broken = [x for d in picks for x in d.get("sian_broken") or []]
     if broken:  # 붙인 시안은 사용자에게 보인다 — 근거(design_basis)가 있어도 깨진 시안은 고친다
-        problems.append("시안이 PC 화면에서도 깨진다 — 고쳐서 다시 낸다: " + " · ".join(broken[:6]))
+        problems.append("시안이 PC 화면에서도 깨진다 — 고쳐서 다시 낸다: " + " · ".join(_upto(broken, 6)))
     tells = [x for d in picks for x in d.get("sian_tells") or []]
     if tells:
         # 사용자가 고른 시안이 곧 구현의 출발점이다 — 시안의 AI 티는 그대로 제품이 된다 (실험 147). 취향이라 막지 않고 처음 한 번만 돌려보낸다
@@ -2544,7 +2500,7 @@ def _design_gate(run: dict, steps: list[dict], picks: list[dict], look: list[str
         tsig = hashlib.sha1(json.dumps(sorted(tells), ensure_ascii=False).encode()).hexdigest()[:12]
         if run.get("look_tell_sig") != tsig:
             inbox.update_run(settings, run["id"], lambda r: r.update(look_tell_sig=tsig))
-            problems.append("시안에 AI 티로 읽히는 것이 있다 (사용자에게 보이기 전에 한 번 알린다): " + " · ".join(tells[:6])
+            problems.append("시안에 AI 티로 읽히는 것이 있다 (사용자에게 보이기 전에 한 번 알린다): " + " · ".join(_upto(tells, 6))
                             + " — 적힌 대로 바꿔 다시 낸다. 분야에 꼭 맞아 일부러 쓴 것이면 그대로 다시 내도 된다")
     if basis.strip() and not (scope and not runner_core._attachments(run)):
         if _basis_found(run, basis):
@@ -2576,22 +2532,42 @@ def _design_gate(run: dict, steps: list[dict], picks: list[dict], look: list[str
         # 파일 그대로를 본 리뷰여야 하고, 추천 시안이 기준을 넘어야 한다. 리뷰를 여러 번 받아도 못 넘으면 막지 않는다 (점수는 카드에)
         from beom_workbench.core import designreview
         root_ = Path(run["target_root"]).resolve()
-        reviews = [e for e in inbox.events(settings, run["id"])[0] if e.get("kind") == "design_review"]
+        evs = inbox.events(settings, run["id"])[0]
+        reviews = [e for e in evs if e.get("kind") == "design_review"]
+        # Review rounds a look has had: the studio reviews every round (first draft and each refinement) but logs one design_review
+        # when it ends. Counted as one, a studio that had already refined until it stopped improving was sent back to be "fixed"
+        # once more, and the implementing agent drew its own look from scratch (5.2-5.9) under the studio's (6.3-6.7) — three
+        # more reviews for a look the gate then refused for being worse.
+        studio_rounds = sum(1 for e in evs if e.get("kind") == "design_studio" and e.get("step") == "review")
+        rounds = studio_rounds + sum(1 for e in reviews if not (studio_rounds and all(x.get("by") == "studio" for x in e.get("looks") or [])))
+        # The studio's own finding that another refinement did not improve the looks ends the refining too (its looks, unchanged)
+        stalled = any(e.get("kind") == "design_studio" and e.get("step") == "refine_stalled" for e in evs)
         latest: dict[str, dict] = {}
         for e in reviews:
             for x in e.get("looks") or []:
                 latest[str(x.get("fp"))] = x
         rec_file = (design.get("look_files") or {}).get(design.get("choice"))
         rec = latest.get(designreview.fingerprint([root_ / rec_file])) if rec_file else None
+        # 붙인 시안 가운데 리뷰가 더 좋게 본 것이 있으면 그것을 추천한다 — 실험: 스튜디오 시안(7.1)을 두고 직접 그린 시안(5.9)을 추천으로
+        # 냈고, 리뷰를 세 번 받아 막지 않는 규칙으로 그대로 사용자에게 갔다
+        graded = {label: latest.get(designreview.fingerprint([root_ / f])) for label, f in (design.get("look_files") or {}).items()}
+        better = [(label, x) for label, x in graded.items() if x and rec and label != design.get("choice")
+                  and designreview.better(x, rec)]
+        if better:
+            label, x = max(better, key=lambda t: designreview.standing_key(t[1]))
+            problems.append(f"추천 시안보다 독립 리뷰가 더 좋게 본 시안이 있다 — '{label}' ({designreview.describe(x)}) vs 추천 "
+                            f"'{design.get('choice')}' ({designreview.describe(rec)}). 그 시안을 추천(choice)으로 하고 options·looks 를 그 순서로 낸다")
         if rec is None and len(reviews) < designreview.MAX_ROUNDS:
             problems.append("시안을 독립 디자인 리뷰에 받지 않았다 (또는 리뷰 뒤에 고쳤다) — 새 화면이면 wb_design_studio(brief) 로 디자인 스튜디오에 "
                             "맡기거나(탐색·디렉션·다듬기를 툴킷이 진행), 직접 만든 시안은 wb_design_review(looks=[시안 HTML 경로들]) 로 받아 "
                             f"추천 시안이 {designreview.PASS}점을 넘게 고친 뒤 낸다")
-        elif rec is not None and not designreview.passed(rec) and len(reviews) < designreview.MAX_ROUNDS:
-            low = designreview.weak(rec)
-            problems.append(f"추천 시안의 디자인 리뷰 점수가 {rec.get('overall')}점 (기준 {designreview.PASS}"
-                            + (f", 구조 기준 {designreview.FLOOR}점 아래: {', '.join(low)}" if low else "") + ") — 고칠 점: "
-                            + " / ".join(rec.get("fixes") or [])[:600] + " — 고친 뒤 다시 리뷰받아 낸다")
+        elif rec is not None and not designreview.passed(rec) and rounds < designreview.MAX_ROUNDS \
+                and not (stalled and rec.get("by") == "studio"):
+            low = designreview.weak(rec) if rec.get("standing") is None else []
+            head = (f"추천 시안이 {designreview.describe(rec)} (기준: 실제 제품의 절반 이상보다 위)" if rec.get("standing") is not None else
+                    f"추천 시안의 디자인 리뷰 점수가 {rec.get('overall')}점 (기준 {designreview.PASS}"
+                    + (f", 구조 기준 {designreview.FLOOR}점 아래: {', '.join(low)}" if low else "") + ")")
+            problems.append(head + " — 고칠 점: " + " / ".join(rec.get("fixes") or []) + " — 고친 뒤 다시 리뷰받아 낸다")
     from_studio = bool(design) and _from_studio(run, design)
     if design and not scope and not from_studio:
         # 새 화면의 방향은 실제 사례를 찍어 보고 정한다 (디자인 스튜디오의 시안은 스튜디오가 사례를 찍어 보고 만든다 — 그 기록이 근거) — 규칙 글의 예시나 모델의 기본 취향으로 정하면 같은 분야의 요청마다 같은 화면이
@@ -2600,7 +2576,7 @@ def _design_gate(run: dict, steps: list[dict], picks: list[dict], look: list[str
         refs = design.get("refs") or []
         unseen = [u for u in refs if not any(_same_url(u, k) for k in refs_state["shots"])]
         if unseen:
-            problems.append("디자인 방향의 refs 중 이번 실행에서 찍지 않은 주소: " + ", ".join(unseen[:4])
+            problems.append("디자인 방향의 refs 중 이번 실행에서 찍지 않은 주소: " + ", ".join(_upto(unseen, 4))
                             + " — wb_design_refs 로 찍은 주소를 그대로 적는다")
         elif not refs and not design.get("refs_none") and not refs_state["blocked"] and inbox.decide(run, "web") != "refuse":
             problems.append("디자인 방향을 실제 사례 없이 정했다 — 같은 분야에서 사용자 평이 좋은 실제 서비스 화면 2~3개를 wb_design_refs 로 "
@@ -2694,7 +2670,7 @@ def _shoot_looks(run: dict, picks: list[dict]) -> list[str]:
             if broken and blocks:
                 d.setdefault("sian_broken", []).extend(f"{f.name} ({size}): {x}" for x in broken[:4])
             elif broken:
-                errors.append(f"참고 — 시안 {f.name} 이(가) {size} 에서 깨져 보임: " + " / ".join(broken[:2]))
+                errors.append(f"참고 — 시안 {f.name} 이(가) {size} 에서 깨져 보임: " + " / ".join(_upto(broken, 2)))
     return errors
 
 
@@ -2715,7 +2691,7 @@ def _opened_urls(run: dict) -> set[str]:
         elif k == "agent":
             for it in e.get("items") or []:
                 if str(it.get("tool") or "").split("__")[-1] in ("WebFetch", "web_fetch", "fetch"):
-                    out.update(URL_RX.findall(str(it.get("input") or "")))
+                    out.update(URL_RX.findall(str(it.get("input") or "") + " " + str(it.get("refs") or "")))
     return out
 
 
@@ -2803,9 +2779,9 @@ def _research_items(research) -> list[dict]:
     out = []
     for r in research or []:
         if isinstance(r, dict) and str(r.get("finding") or "").strip():
-            out.append({"area": _area(r.get("area")), "finding": " ".join(str(r["finding"]).split())[:500],  # 확인한 것·정한 것·남은 위험
-                        "source": str(r.get("source") or "").strip()[:500]})
-    return out[:48]
+            out.append({"area": _area(r.get("area")), "finding": " ".join(str(r["finding"]).split()),  # 확인한 것·정한 것·남은 위험
+                        "source": str(r.get("source") or "").strip()})
+    return out
 
 
 def _research_problems(run: dict, found: list[dict]) -> str | None:
@@ -2828,13 +2804,16 @@ def _research_problems(run: dict, found: list[dict]) -> str | None:
                     "채우지 말고 {area: '출처', finding: 'N곳뿐 — 찾아본 곳과 없던 까닭'} 을 붙인다. " if len(hosts) < 3 and not few else "")
                     + "research=[{area, finding, source}] 로 계획에 붙인다")
     if unopened:
-        return ("research 의 출처를 고친다 — 이 실행에서 열지 않은 주소: " + ", ".join(unopened[:4]) + " (직접 열어 본 페이지만 출처로 쓴다 — "
+        return ("research 의 출처를 고친다 — 이 실행에서 열지 않은 주소: " + ", ".join(_upto(unopened, 4)) + " (직접 열어 본 페이지만 출처로 쓴다 — "
                 "바깥 사실이 아니라 이 프로그램에서 정한 것이면 source 를 비운다)")
     return None
 
 
 MAX_DECISIONS = 10  # 계획 카드에 싣는 결정 수
 MAX_OPTIONS = 3     # 결정마다 추천 말고 대안 수
+# 계획 카드에 실리는 글의 길이 한도 — 에이전트가 낸 계획(wb_plan_set)과 사용자가 앱에서 고친 계획(bridge.savePlan)이 같은 값을 쓴다.
+# 넘으면 자르지 않고 이유와 함께 돌려보낸다
+PLAN_TEXT_LIMITS = {"title": 200, "summary": 1000, "design": 6000}
 
 
 @mcp.tool()
@@ -2871,7 +2850,8 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
     rules_checked: 지시의 [작업 규칙·정책] 에 나온 문서 중 읽은 것 ["../../AGENTS.md", "docs/conventions.md"] — 에이전트 지시·규칙
     허브는 모두, 정책·가이드 문서는 이번 작업에 닿는 것을 (툴킷이 확인한다). 그 문서에서 따를 조항은 follows 의 근거(문서:줄)로.
     새로 만드는 화면이면 '디자인 방향' 결정에 시안(looks)을 선택지 2개 이상 붙이고, why 에 비교 결과와 고른 이유를 적는다.
-    외부 사례를 참고했다면 why 에 출처와 반영한 점을 함께 적는다. 사용자가 디자인을 정해 주었으면 design_basis 에 그 근거를 적는다.
+    외부 사례를 참고했다면 why 에 출처와 반영한 점을 함께 적는다 (why 는 결정마다 300자까지 — 카드에 그대로 실린다; 넘으면 계획 전체가
+    돌아와 다시 내야 했다). 사용자가 디자인을 정해 주었으면 design_basis 에 그 근거를 적는다.
     shared_changes: 다른 화면들이 쓰는 기존 공통 부품([고치지 않을 공통 부품] 줄)을 꼭 고쳐야 할 때만 [{file: "src/components/BaseGrid.vue",
     why: "목록에 체크칸 이름을 붙이려고 — 다른 화면 7곳도 함께 바뀜"}]. 사용자가 계획 카드에서 보고 승인해야 그 파일을 고칠 수 있다.
     새 프로젝트(빈 폴더)면 steps.files 에 설정·테스트 파일까지 적는다 — 툴킷이 언어별 정석 구조와 견주어 분명히 벗어난 곳을 알린다.
@@ -2884,8 +2864,8 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
     기능을 더하는 작업) · "restyle"(배치·부품·문구는 두고 색·글꼴·모서리 같은 디자인 토큰만) · "redesign"(기능·문구는 두고 모습을 새로).
     그런 계획이면 꼭 적는다 (비우면 돌려보낸다 — 툴킷은 요청의 말로 짐작해 채우지 않는다). 계획 카드에 '디자인 범위'
     결정으로 보이고 사용자가 고른다.
-    screens: 화면을 만들거나 바꾸는 계획이면 화면별 단추 목록 — 화면 구성을 정할 때 단추도 함께 정한다 [{name: "내 서재", controls:
-    [{name: "책 추가", selector: "#add-book", does: "책 추가 창을 연다"}]}]. 사용자가 누르거나 고르는 것을 모두 (알림·확인 창의 단추와
+    screens: 화면을 만들거나 바꾸는 계획이면 화면별 단추 목록 — 화면 구성을 정할 때 단추도 함께 정한다 [{name: "<화면 이름>", controls:
+    [{name: "<단추에 보이는 글>", selector: "<그 단추의 선택자>", does: "<누르면 일어나는 일>"}]}]. 사용자가 누르거나 고르는 것을 모두 (알림·확인 창의 단추와
     닫기까지), 데이터마다 생기는 목록 항목은 하나로. selector 는 화면 케이스가 누르는 선택자 — 툴킷이 단추마다 그것을 누르는 화면 케이스가
     있는지 본다. 화면 시험으로 끝까지 누를 수 없는 것은 selector 대신 그 동작을 확인하는 케이스 이름을 case 에. 계획 카드에 보인다.
     features: 새로 만드는 제품이면 같은 분야 서비스 두세 곳에서 본 기능을 하나씩 — [{name, sources: [본 곳 주소], decision: "include",
@@ -2894,12 +2874,15 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
     계획을 다시 내면 이전 승인은 풀린다."""
     # 파일·명령은 자르지 않는다 — 한 단계에 고칠 파일이 많으면 많은 대로 계획에 남아야 사용자가 계획 카드에서 본 것이 곧 허락한 범위가 된다
     # (예전엔 20개·10개에서 말없이 잘라, 한 실행에서 파일 72개가 에이전트에게 알리지도 않고 계획에서 사라졌다)
-    clean = [{"title": str(s.get("title", "")).strip()[:200], "files": [str(f) for f in s.get("files") or []],
+    clean = [{"title": str(s.get("title", "")).strip(), "files": [str(f) for f in s.get("files") or []],
               "commands": [str(c) for c in s.get("commands") or []], "requirements": s.get("requirements") or [],
               "status": "todo"} for s in steps if str(s.get("title", "")).strip()]
     if not clean:
         return {"ok": False, "error": "단계가 비어 있음"}
     picks, over = [], []
+    # 단계 제목도 말없이 자르지 않는다 — 넘으면 이유와 함께 돌려보낸다 (사용자가 앱에서 고칠 때와 같은 한도)
+    over += [f"{i + 1}단계 제목은 {PLAN_TEXT_LIMITS['title']}자까지 쓴다 (지금 {len(s['title'])}자) — 줄여서 다시 낸다"
+             for i, s in enumerate(clean) if len(s["title"]) > PLAN_TEXT_LIMITS["title"]]
     for d in decisions or []:
         if not isinstance(d, dict) or not str(d.get("topic", "")).strip() or not str(d.get("choice", "")).strip():
             continue
@@ -2995,9 +2978,14 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
             files = {k: v for k, v in (old_design.get("look_files") or {}).items() if k in keep}
             if files:
                 new_design["look_files"] = files
+            # The reference screens the carried looks were drawn from go with them: the user already saw them on the card, and
+            # without them the re-submitted plan was refused as 'design direction chosen without real examples'
+            for k in ("refs", "refs_none"):
+                if old_design.get(k) and not new_design.get(k):
+                    new_design[k] = old_design[k]
     # 돌려보낼 것은 모두 모아 한 번에 알린다 (_refusal) — 하나씩 알리면 고쳐 낼 때마다 다음 검사에 걸렸다
     # 계획 카드에 실리는 글 — 길이 한도를 넘으면 말없이 뒤를 자르지 않고 이유와 함께 돌려보낸다 (자르면 사용자가 보고 승인하는 글에서 끝부분이 사라진다)
-    for what, txt, lim in (("summary(요약)", summary, 1000), ("design(디자인 설명)", design, 6000),
+    for what, txt, lim in (("summary(요약)", summary, PLAN_TEXT_LIMITS["summary"]), ("design(디자인 설명)", design, PLAN_TEXT_LIMITS["design"]),
                            ("design_basis", design_basis, 300), ("layout_basis", layout_basis, 300)):
         if len(str(txt or "").strip()) > lim:
             over.append(f"{what} 은 {lim}자까지 쓴다 (지금 {len(str(txt).strip())}자) — 줄여서 다시 낸다")
@@ -3045,7 +3033,7 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
         + [x["path"] for x in _structure_items(structure) if x.get("existing")]
     unopened = _evidence_unopened(run, cited)
     if unopened:
-        problems.append("근거로 든 파일을 이번 실행에서 연 기록이 없다: " + ", ".join(unopened[:6]) + " — 이름만 보고 근거로 들지 않는다. "
+        problems.append("근거로 든 파일을 이번 실행에서 연 기록이 없다: " + ", ".join(_upto(unopened, 6)) + " — 이름만 보고 근거로 들지 않는다. "
                         "열어서 그 줄이 정말 그렇게 하는지(기존 공통 부품이면 이번 용도의 입력을 받는지) 확인한 뒤 다시 낸다")
     look_errors = _shoot_looks(run, picks) if run is not None else []
     if run is not None:
@@ -3085,7 +3073,7 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
             refuse_extra["look_errors"] = look_errors
     unasked = _decisions_unasked(run, picks)
     if unasked:
-        problems.append("정할 것(" + ", ".join(unasked[:5]) + ")을 아직 묻지 않았다 — 계획 전에 wb_person_ask(questions=[{question, options, "
+        problems.append("정할 것(" + ", ".join(_upto(unasked, 5)) + ")을 아직 묻지 않았다 — 계획 전에 wb_person_ask(questions=[{question, options, "
                         "recommended, why}]) 로 먼저 묻고, 답으로 요구사항·합격 케이스·계획을 쓴 뒤 다시 낸다 (카드에서 바꾸게 하면 반영 라운드가 또 돈다)")
     from beom_workbench.core import scope as _scope_mod
     basis_gap = _scope_mod.missing(run) if run is not None and run.get("mode") in ("request", "reference") else None
@@ -3093,12 +3081,12 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
         problems.append(basis_gap)
     gap = _brief_uncovered(run, picks + carried)
     if gap:
-        problems.append("첨부한 기획서의 요구사항 중 이번 요구사항으로 옮기지 않은 것: " + "; ".join(gap[:8]) + " — 기획서대로 만드는 작업이다. "
+        problems.append("첨부한 기획서의 요구사항 중 이번 요구사항으로 옮기지 않은 것: " + "; ".join(_upto(gap, 8)) + " — 기획서대로 만드는 작업이다. "
                         "요구사항으로 옮기거나(from=request, quote=기획서의 그 줄 말), 이번에 만들지 않을 것이면 계획 decisions 에 "
                         "'범위: <그 내용> — 이번에 만들지 않음'(추천·까닭과 함께)으로 사용자에게 확인받는다 (조용히 빼지 않는다)")
     unsourced = _unsourced_values(run, picks + carried) if run is not None and run.get("mode") == "request" else []
     if unsourced:
-        problems.append("요구사항에 근거를 찾지 못한 값이 있다: " + "; ".join(unsourced[:6]) + " — 요청·이어서 보낸 말·질문의 답·"
+        problems.append("요구사항에 근거를 찾지 못한 값이 있다: " + "; ".join(_upto(unsourced, 6)) + " — 요청·이어서 보낸 말·질문의 답·"
                 "첨부·기존 코드 어디에도 없는 값이다. " + VALUE_DECIDE + ". " + VALUE_OTHER)
     req_snap = []  # 이 계획을 낸 때의 요구사항 — 다시 낸 계획에서 무엇이 더해지고 바뀌고 빠졌는지 카드에 보인다
     if run is not None and run.get("mode") in ("request", "reference"):
@@ -3129,17 +3117,17 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
             uncovered = [i for i in ids if not any(i in s["requirements"] for s in clean) and (meta.get(i) or {}).get("from") != "existing"]
             if unknown or uncovered:
                 problems.append("계획 단계와 요구사항이 맞물리지 않는다: " + "; ".join(
-                    ([f"없는 요구사항 번호 {', '.join(unknown[:5])}"] if unknown else [])
-                    + ([f"맡는 단계가 없는 요구사항 {', '.join(uncovered[:8])}"] if uncovered else []))
+                    ([f"없는 요구사항 번호 {', '.join(_upto(unknown, 5))}"] if unknown else [])
+                    + ([f"맡는 단계가 없는 요구사항 {', '.join(_upto(uncovered, 8))}"] if uncovered else []))
                     + " — 단계마다 그 단계가 이루는 요구사항을 steps.requirements 에 적는다 (준비·마무리 단계는 비워 둔다). "
                     "지금 요구사항: " + ", ".join(ids))
             missing = [i for i in ids if not meta.get(i)]
             if missing and any(meta.values()):
-                problems.append("출처가 없는 요구사항이 있다: " + ", ".join(missing[:8]) + " — wb_make_requirements 로 요구사항마다 출처를 "
+                problems.append("출처가 없는 요구사항이 있다: " + ", ".join(_upto(missing, 8)) + " — wb_make_requirements 로 요구사항마다 출처를 "
                                 "적어 다시 저장한다. " + ORIGIN_HOW)
             plan_p = _origin_plan_problems(picks + carried, clean, meta, ids)
             if plan_p:
-                problems.append("요구사항의 출처가 계획과 맞물리지 않는다: " + "; ".join(plan_p[:6]) + " — " + ORIGIN_PLAN_HOW)
+                problems.append("요구사항의 출처가 계획과 맞물리지 않는다: " + "; ".join(_upto(plan_p, 6)) + " — " + ORIGIN_PLAN_HOW)
             no_screen = _ui_without_screen({**run, "plan": {**prev, "steps": clean}})
             if no_screen:
                 problems.append(no_screen + ". 사용자가 기준을 확인하기 전에 맞춘다 (확인한 뒤에 케이스를 더하면 다시 확인해야 한다)")
@@ -3156,7 +3144,7 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
                   + _card_jargon(run, why_fields, words, idents=False, planned=planned)
                   + _card_jargon(run, reqs + cases, words, paths=ui, idents=ui, planned=planned, new_code=fresh))
         if jargon:
-            problems.append("카드에 보이는 글에 내부 표시가 있다: " + "; ".join(jargon[:8]) + " — 이 프로젝트의 파일 경로·코드 이름·요구사항 "
+            problems.append("카드에 보이는 글에 내부 표시가 있다: " + "; ".join(_upto(jargon, 8)) + " — 이 프로젝트의 파일 경로·코드 이름·요구사항 "
                     "번호는 카드 글에 쓰지 않는다. 단계가 맡는 요구사항은 steps.requirements 에, 고칠 파일은 steps.files 에, 따를 규칙이 "
                     "가리키는 코드 이름은 follows 의 code 에, 결정의 근거 파일은 decisions 의 basis 에 적고 (카드에 보이지 않는다), 제목·요약·"
                     "결정·요구사항은 화면에서 보이는 것과 동작의 말로 쓴다 (사용자가 먼저 쓴 말은 그대로 써도 된다). 합격 기준 설명은 "
@@ -3175,7 +3163,7 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
             problems.append(feature_gap)
         unexplained = _structure_missing(run, clean, built)
         if unexplained:
-            problems.append("새로 만드는 코드 파일의 역할이 없음: " + ", ".join(unexplained[:8]) + " — structure=[{path, role, shared}] 에 "
+            problems.append("새로 만드는 코드 파일의 역할이 없음: " + ", ".join(_upto(unexplained, 8)) + " — structure=[{path, role, shared}] 에 "
                             "파일마다 맡는 일 한 줄(사용자의 말)과, 여러 파일·단계가 함께 쓰는 공통 부품이면 shared: true 를 적는다. "
                             "이미 있는 공통 부품을 쓰면 그것도 existing: true 로 (다시 만들지 않는다). 공통 부품은 그것을 쓰는 단계보다 "
                             "앞이나 같은 단계의 files 에 둔다")
@@ -3188,7 +3176,7 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
     if layout and rulechoice.answered(run, "layout") == "keep":
         layout = []  # 사용자가 계획한 배치 그대로 가기로 했다
     if layout:
-        problems.append("새 프로젝트인데 정석 폴더 구조와 다른 곳이 있음: " + "; ".join(layout[:4]) + " — 그 언어의 정석 구조로 steps.files 를 "
+        problems.append("새 프로젝트인데 정석 폴더 구조와 다른 곳이 있음: " + "; ".join(_upto(layout, 4)) + " — 그 언어의 정석 구조로 steps.files 를 "
                         "고친다 (설정·테스트 파일까지). 사용자가 구조를 정해 주어 다르게 하면 layout_basis 에 근거(요청의 어느 말)를 적는다. "
                         "사용자가 이 배치를 원한 것으로 보이면 묻는다 (wb_person_ask 질문에 rule: \"layout\")")
     new_found = _research_items(research)
@@ -3204,7 +3192,7 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
         if lacking:
             problems.append("결정마다 사용자가 견주고 고를 수 있게 선택지별 좋은 점·아쉬운 점을 붙인다 — decisions 의 그 결정에 "
                             "compare=[{option: 선택지 이름 그대로, pros: 좋은 점, cons: 아쉬운 점, cost·effort: 해당하면}] 를 추천과 대안 모두에 "
-                            "적고, why 에는 그중 추천하는 까닭을 쓴다. 빠진 것: " + "; ".join(lacking[:6]))
+                            "적고, why 에는 그중 추천하는 까닭을 쓴다. 빠진 것: " + "; ".join(_upto(lacking, 6)))
     if run is not None:
         cmp_src = [c["source"] for d in picks for c in d.get("compare") or [] if str(c.get("source") or "").startswith("http")]
         if cmp_src:
@@ -3212,7 +3200,7 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
             hosts = {_host(u) for u in opened}
             unopened = [u for u in cmp_src if u not in opened and _host(u) not in hosts]
             if unopened:
-                problems.append("decisions 의 compare 출처 중 이 실행에서 열지 않은 주소: " + ", ".join(unopened[:4])
+                problems.append("decisions 의 compare 출처 중 이 실행에서 열지 않은 주소: " + ", ".join(_upto(unopened, 4))
                                 + " — 직접 열어 본 페이지만 출처로 쓴다")
     if problems:
         if widened:  # 받지 않은 계획으로 범위를 넓혀 두지 않는다 — 처음 범위로 되돌리고, 다시 낼 때 넓힌다는 것을 알린다 (리뷰)
@@ -3266,7 +3254,7 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
         out["conventions"] = conv  # 툴킷이 대신 뽑은 기존 화면의 규칙 — 계획은 받았다. 구현할 때 이것을 따른다
     if out.get("ok") and not_shared:
         out["shared_dropped"] = ("shared_changes 에서 뺐다 (다른 화면들이 쓰는 기존 공통 부품이 아니라 신고 없이 고친다): "
-                                 + ", ".join(not_shared[:6]))
+                                 + ", ".join(_upto(not_shared, 6)))
     early = _undo_code_before_plan(run, prev) if run is not None and out.get("ok") else []
     if out["ok"] and shared and run is not None:
         from beom_workbench.core import runner as runner_core
@@ -3408,7 +3396,7 @@ def _results_check(run: dict, results) -> tuple[list[dict], list[str]]:
             if not nums:
                 problems.append(f"{rid}: numbers 에 결과 파일 '{f}' 에 나온 핵심 숫자를 적는다")
             elif miss:
-                problems.append(f"{rid}: numbers 의 {', '.join(miss[:4])} 이(가) 결과 파일 '{f}' 에 없다 — 파일에 나온 숫자를 그대로 적는다")
+                problems.append(f"{rid}: numbers 의 {', '.join(_upto(miss, 4))} 이(가) 결과 파일 '{f}' 에 없다 — 파일에 나온 숫자를 그대로 적는다")
         out.append({"req": rid, "measure": what, "ran": str(r.get("ran") or "").strip()[:300], "size": str(r.get("size") or "").strip()[:200],
                     "numbers": str(r.get("numbers") or "").strip()[:500], "file": str(p.relative_to(root)).replace("\\", "/")})
     return out, problems
@@ -3487,7 +3475,7 @@ def wb_handoff(summary: str, how_to_run: str | list[str], risks: str | list[str]
         # 확인합니다'는 주장이 아니다 (리뷰)
         problems += _handoff_problems(run, words)
         problems += _missing_commands(_as_list(_items(how_to_run)))
-        problems += [x for x in (_design_unchecked(run, follow_ups), _ui_without_screen(run), _reqs_off_decisions(run), _reqs_off_plan(run),
+        problems += [x for x in (_steps_unmarked(run), _design_unchecked(run, follow_ups), _ui_without_screen(run), _reqs_off_decisions(run), _reqs_off_plan(run),
                                  _review_missing(run, risks), _db_files_changed(run), _sibling_imports(run),
                                  _carried_source_values(run, words)) if x]
     measured, bad = _results_check(run, results) if run is not None and run.get("mode") in ("request", "reference") else ([], [])
@@ -3502,10 +3490,14 @@ def wb_handoff(summary: str, how_to_run: str | list[str], risks: str | list[str]
                 problems.append(f"{name} 은 {limit}개까지 쓴다 (지금 {len(items)}개) — 비슷한 것을 합친다")
             long = [x[:20] for x in items if len(x) > 300]
             if long:
-                problems.append(f"{name} 의 한 줄은 300자까지 쓴다 — 줄이거나 나눈다: " + "; ".join(long[:3]))
+                problems.append(f"{name} 의 한 줄은 300자까지 쓴다 — 줄이거나 나눈다: " + "; ".join(long))
+        elif len(str(val or "").strip()) > 2000:  # 글 한 덩어리(예전 형식) — 카드에 싣는 한도를 넘으면 뒤를 자르지 않고 돌려보낸다
+            problems.append(f"{name} 은 2000자까지 쓴다 (지금 {len(str(val).strip())}자) — 목록으로 나누거나 줄인다")
+    if len(summary.strip()) > 1500:
+        problems.append(f"summary 는 1500자까지 쓴다 (지금 {len(summary.strip())}자) — 줄여서 다시 낸다")
     if problems:
         return _refusal(problems)
-    data = {"summary": summary.strip()[:1500], "how_to_run": _items(how_to_run), "risks": _items(risks, 6),
+    data = {"summary": summary.strip(), "how_to_run": _items(how_to_run), "risks": _items(risks, 6),
             "follow_ups": _items(follow_ups, 6), "at": inbox._now()}
     if changes:
         data["changes"] = _items(changes, 8)
@@ -3525,7 +3517,7 @@ def wb_handoff(summary: str, how_to_run: str | list[str], risks: str | list[str]
             at = 0.0
         said = " ".join(str(x) for x in _as_list(data.get("risks") or [])).lower()
         # 지적마다 반영했는지 — 툴킷이 본 사실(리뷰 뒤에 그 파일이 바뀌었나·까닭을 남겼나)을 카드에 함께 보인다
-        fs = [{**f, "state": _finding_state(run, f, at, said, rv.get("files"))} for f in list(rv.get("findings") or [])[:8]]
+        fs = [{**f, "state": _finding_state(run, f, at, said, rv.get("files"))} for f in list(rv.get("findings") or [])]
         data["review"] = {"findings": fs, "error": rv.get("error") or "", "langs": rv.get("langs") or []}
     if run is not None and run.get("mode") in ("request", "reference"):
         from beom_workbench.core import deps as _deps
@@ -3534,7 +3526,7 @@ def wb_handoff(summary: str, how_to_run: str | list[str], risks: str | list[str]
         if left:  # 부하·네트워크로 끝나지 않은 설치 — 사용자가 나중에 단추로 이어서 다시 하게 남긴다
             again = (f"의존성 설치({', '.join(left)})를 다시 시도하고, 그 때문에 못 한 확인(테스트·화면 점검)을 마친다 — 지난번에는 "
                      "시간 초과·네트워크 문제로 끝나지 않았다")
-            data["follow_ups"] = list(dict.fromkeys([again, *_as_list(data.get("follow_ups") or [])]))[:6]
+            data["follow_ups"] = list(dict.fromkeys([again, *_as_list(data.get("follow_ups") or [])]))
         from beom_workbench.core import modelfetch as _mf
         from beom_workbench.core import jobs as _jobs
         # 도중에 멈춘 긴 작업만 — 종료 코드를 남기고 실패한 것은 끝난 실행이다 (에이전트가 보고 고쳐 다시 돌렸다. 실험: 고쳐서 성공한
@@ -3542,19 +3534,19 @@ def wb_handoff(summary: str, how_to_run: str | list[str], risks: str | list[str]
         cut = [n for n, j in (run.get("jobs") or {}).items() if _jobs.status(j)["state"] == "stopped"
                and j.get("stopped_by") != "agent" and float(j.get("started") or 0) >= since]
         if cut:  # 끝까지 돌지 못한 긴 작업 — 사용자가 나중에 단추로 다시 돌린다
-            again = f"긴 작업({', '.join(cut[:3])})을 다시 돌려 끝까지 만들고 그 결과를 확인한다 — 지난번에는 끝나지 않았다"
-            data["follow_ups"] = list(dict.fromkeys([again, *_as_list(data.get("follow_ups") or [])]))[:6]
+            again = f"긴 작업({', '.join(_upto(cut, 3))})을 다시 돌려 끝까지 만들고 그 결과를 확인한다 — 지난번에는 끝나지 않았다"
+            data["follow_ups"] = list(dict.fromkeys([again, *_as_list(data.get("follow_ups") or [])]))
         stuck = [m["source"] for m in _mf.unfinished(settings, run["id"], since=since) if not m["running"]]
         if stuck:  # 끊기거나 실패한 모델 내려받기 — 이어 받기는 사용자가 나중에 단추로
-            again = (f"모델 내려받기({', '.join(stuck[:3])})를 이어 받고 그 모델로 실제 결과를 만들어 확인한다 — 지난번에는 끝나지 않았다")
-            data["follow_ups"] = list(dict.fromkeys([again, *_as_list(data.get("follow_ups") or [])]))[:6]
+            again = (f"모델 내려받기({', '.join(_upto(stuck, 3))})를 이어 받고 그 모델로 실제 결과를 만들어 확인한다 — 지난번에는 끝나지 않았다")
+            data["follow_ups"] = list(dict.fromkeys([again, *_as_list(data.get("follow_ups") or [])]))
     outs = _media_outputs(run) if run is not None and run.get("mode") in ("request", "reference") else []
     if outs:  # 툴킷이 연 결과 파일 — 사용자가 카드에서 장면을 보고 파일을 열어 들어 본다
         data["outputs"] = outs
     last = _last_design_check(run) if run is not None and run.get("mode") in ("request", "reference") else None
     if last and (last.get("existing_defects") or last.get("new_issues") or last.get("layout_kept")):  # 툴킷이 잰 결과 — 에이전트의 말과 따로 보여 준다
-        data["design_issues"] = {"existing": list(last.get("existing_defects") or [])[:12], "new": list(last.get("new_issues") or [])[:12],
-                                 "layout": list(last.get("layout_kept") or [])[:12], "compared": list(last.get("compared") or [])[:4]}
+        data["design_issues"] = {"existing": list(last.get("existing_defects") or []), "new": list(last.get("new_issues") or []),
+                                 "layout": list(last.get("layout_kept") or []), "compared": list(last.get("compared") or [])}
     title = ""
     if run is not None and run.get("mode") == "plan" and run.get("auto_name"):
         from beom_workbench.core import brief as brief_mod
@@ -3618,6 +3610,8 @@ def wb_review() -> dict:
     점검표로 확실한 결함(확신 0.8 이상)만 알린다. 구현과 테스트를 마친 뒤, 인계 전에 부른다 (코드를 바꾼 작업은 인계 때 이 기록을 본다).
     findings: [{severity: high|medium|low, file, line, problem, fix, confidence}]. high 는 고치고 테스트를 다시 돌린다. 지적이 틀렸다고
     판단하면 고치지 않고 인계의 risks 에 그 파일과 까닭을 적는다 — 사용자가 인계 카드에서 지적과 함께 본다. 1~5분 걸린다.
+    화면을 만든 작업은 디자인 점검(wb_design_check) 뒤에 부른다 — 그 점검이 찍은 화면과 고른 시안을 화면 리뷰어가 함께 보고, 쓰는 사람의
+    눈으로만 보이는 것(시안과 다른 배치, 핵심 과업의 걸림, 덜 만든 마감)을 같은 findings 로 낸다 (screen: true).
     기획 모드에서는 기획 패키지를 리뷰한다 — 문서를 근거(규칙·프로젝트 문서·코드·공식 페이지)와 견주어 근거 없는 단정·추측·놓친 근거·
     덜 한 조사·문서끼리 어긋남을 알린다 (wb_brief_check 를 통과한 뒤, 인계 전에)."""
     from beom_workbench.core import review
@@ -3634,7 +3628,8 @@ def wb_review() -> dict:
     from datetime import datetime
     sig = hashlib.sha1(diff.encode("utf-8", "replace")).hexdigest()[:16]
     past = [e for e in inbox.events(settings, run["id"])[0] if e.get("kind") == "review" and not e.get("skipped")]
-    same = next((e for e in reversed(past) if e.get("sig") == sig), None)
+    # a call that failed (reviewer cut off, not started) reviewed nothing — the same code may be sent again (still two calls a round)
+    same = next((e for e in reversed(past) if e.get("sig") == sig and not e.get("error")), None)
     this_round = [e for e in past if e.get("round") == run.get("round")]
     carried: list[dict] = []
     if same and same.get("unreviewed") and len(this_round) < 2:
@@ -3650,7 +3645,10 @@ def wb_review() -> dict:
         return {"ok": True, "findings": last.get("findings") or [], "repeat": True,
                 "note": ("이 코드는 이미 리뷰를 받았다" if same else "이번 라운드에 리뷰를 이미 두 번 받았다")
                         + " — 다시 돌리지 않는다. high 를 고쳤으면 테스트로 확인하고 인계한다 (남은 지적은 인계 카드에 보인다)"}
-    res = review.run_review(settings, run, diff, files, others=others)
+    if (stop := _budget_refusal(run, "코드 리뷰")):
+        return stop
+    shots, look = _review_screens(run)
+    res = review.run_review(settings, run, diff, files, others=others, screens=shots, look=look)
     if carried and res.get("ok"):  # 이어서 본 리뷰 — 앞 리뷰의 지적도 이 기록에 함께 남긴다 (인계가 '마지막 리뷰'의 high 를 보므로)
         have = {(f.get("file"), f.get("line"), f.get("problem")) for f in carried}
         res["findings"] = carried + [f for f in res.get("findings") or [] if (f.get("file"), f.get("line"), f.get("problem")) not in have]
@@ -3659,7 +3657,9 @@ def wb_review() -> dict:
     inbox.log(settings, run["id"], "review", round=run.get("round"), files=files[:40], findings=res.get("findings") or [], sig=sig,
               langs=res.get("langs") or [], **({"error": res["error"]} if res.get("error") else {}),
               **({"unreviewed": res["unreviewed"]} if res.get("unreviewed") else {}),
-              **({"partly_reviewed": res["partly_reviewed"]} if res.get("partly_reviewed") else {}))
+              **({"partly_reviewed": res["partly_reviewed"]} if res.get("partly_reviewed") else {}),
+              **({"screens": res["screens"]} if res.get("screens") else {}),
+              **({"screen_error": res["screen_error"]} if res.get("screen_error") else {}))
     if not res.get("ok"):
         return {"ok": True, "findings": [], "note": f"리뷰어를 돌리지 못함 ({res.get('error')}) — 리뷰 없이 이어 간다 (인계 카드에 그렇게 보인다)"}
     high = [f for f in res["findings"] if f["severity"] == "high"]
@@ -3678,7 +3678,65 @@ def wb_review() -> dict:
                        "것이면 그 입력의 케이스를 expect 로 더해(wb_port_capture) 사용자 승인을 받는다. "
                        if run.get("mode") == "reference" and res["findings"] else "")
                     + ("결함 지적 없음. " if not res["findings"] else "")
-                    + "고친 뒤 리뷰를 다시 부르지 않는다 — 테스트로 확인하고 인계한다."}
+                    + "고친 뒤 리뷰를 다시 부르지 않는다 — 테스트로 확인하고 인계한다."
+                    + _progress_left(run)}
+
+
+SCREEN_REVIEW_MAX = 8  # 화면 리뷰어가 보는 서로 다른 화면 수 (PC·휴대폰 한 쌍씩) — 그림이 많으면 한 번에 다 읽지 못한다
+
+
+def _review_screens(run: dict) -> tuple[list[dict], dict | None]:
+    """화면 리뷰어에게 줄 것 — 마지막 디자인 점검이 찍은 만든 화면(서로 다른 화면마다 PC·휴대폰 한 쌍)과 사용자가 고른 시안. 같은 화면은
+    점검이 찍은 그 순간의 화면(주소의 숫자를 접고 열린 대화 상자까지 — app/shot.py SCREEN_JS)으로 가른다: 시작 주소로 가르면 메뉴를 눌러
+    연 다른 화면은 한 화면으로, 같은 화면은 여러 화면으로 세었다 (request5: 반 화면이 빠지고 첫 화면이 세 번). 처음 연 화면을 눌러 연
+    화면보다 먼저 고른다. 화면을 점검하지 않은 실행은 ([], None)."""
+    last = _last_design_check(run)
+    if not last:
+        return [], None
+    root = Path(run["target_root"])
+    states: dict[str, dict] = {}  # 점검한 상태(라벨)마다 PC·휴대폰 그림과 그린 화면
+    for x in last.get("pages") or []:
+        shot, size, label = x.get("shot"), str(x.get("size") or ""), str(x.get("page") or "")
+        if not shot or not Path(shot).is_file() or size.startswith(BETWEEN):
+            continue
+        s = states.setdefault(label, {"label": label})
+        s.setdefault("mobile" if size.startswith("모바일") else "pc", shot)
+        if x.get("screen"):
+            s["_screen"] = x["screen"]
+    by: dict[str, dict] = {}
+    for s in sorted(states.values(), key=lambda s: "(" in s["label"]):
+        key = s.pop("_screen", None) or re.sub(r"\d+", "#", s["label"])
+        if key not in by and len(by) < SCREEN_REVIEW_MAX:
+            by[key] = s
+    look = None
+    design = _design_pick(((run.get("plan") or {}).get("decisions")) or [])
+    rel = ((design or {}).get("look_files") or {}).get((design or {}).get("choice"))
+    if rel and (root / rel).is_file():
+        stem = Path(rel).stem
+        pics = {k: root / ".beom" / "looks" / f"review-{stem}{sfx}.png" for k, sfx in (("pc", ""), ("mobile", "-m"))}
+        look = {"name": design.get("choice"), "html": rel, **{k: str(p) for k, p in pics.items() if p.is_file()}}
+    return list(by.values()), look
+
+
+def _progress_left(run: dict) -> str:
+    """구현을 마치고 리뷰를 부를 때 아직 진행 표시가 없는 계획 단계 — 에이전트가 단계 표시를 잊으면 사용자 화면의 진행과 되돌림 지점 이름이
+    '구현 0/1단계'로 남았다 (실험: 구현·리뷰를 마치고 승인 대기에서 멈춘 실행). 그 일을 하는 바로 이 때에 알린다."""
+    steps = (run.get("plan") or {}).get("steps") or []
+    left = [i for i, s in enumerate(steps) if s.get("status") in (None, "", "todo", "doing")]
+    if not left:
+        return ""
+    return (f" 진행 표시가 없는 계획 단계 {len(left)}개(index {', '.join(map(str, _upto(left, 12)))}) — 마친 단계는 wb_plan_progress(index, 'done'), "
+            "하지 않은 단계는 'skipped' 와 까닭으로 표시한다 (사용자 화면의 진행과 되돌림 지점 이름이 이것으로 정해진다).")
+
+
+def _steps_unmarked(run: dict) -> str | None:
+    """Handing over with plan steps still 'todo'/'doing' — the user's progress line and the restore-point names said 'implement 0/3'
+    on a finished app (request5): the agent moved steps to 'doing' and never to 'done'. Only the agent knows which steps it did or
+    left out, so the handover goes back once with the steps named; telling it earlier (at review) was advice and was missed."""
+    if run.get("mode") not in ("request", "reference"):
+        return None
+    left = _progress_left(run)
+    return ("계획 단계 진행 표시가 끝나지 않았다 —" + left) if left else None
 
 
 def _review_missing(run: dict, risks=None, peek: bool = False) -> str | None:
@@ -3838,6 +3896,8 @@ def _plan_review(run: dict) -> dict:
         last = same or past[-1]
         return {"ok": True, "findings": last.get("findings") or [], "repeat": True,
                 "note": "이 문서는 이미 리뷰를 받았다 — 다시 돌리지 않는다. high 를 고쳤으면 wb_brief_check 로 확인하고 인계한다"}
+    if (stop := _budget_refusal(run, "기획 리뷰")):
+        return stop
     res = review.run_plan_review(settings, run, docs)
     if res.get("cost_usd"):
         inbox.update_run(settings, run["id"], lambda r: r.update(cost_usd=round(float(r.get("cost_usd") or 0) + float(res["cost_usd"]), 4)))
@@ -3960,14 +4020,14 @@ def before_handoff(run: dict | None) -> list[str]:
     if run is None or run.get("mode") not in ("request", "reference") or not (run.get("plan") or {}).get("steps"):
         return []
     out: list[str] = []
-    for part in (lambda: _handoff_problems(run, []), lambda: [_design_unchecked(run, None, peek=True)],
+    for part in (lambda: _handoff_problems(run, []), lambda: [_steps_unmarked(run)], lambda: [_design_unchecked(run, None, peek=True)],
                  lambda: [_ui_without_screen(run)], lambda: [_reqs_off_decisions(run)], lambda: [_reqs_off_plan(run)],
                  lambda: [_review_missing(run, None, peek=True)]):
         try:
             out += [x for x in part() if x]
         except Exception:  # noqa: BLE001 — 미리 알리기는 실패해도 막지 않는다 (인계 때 다시 본다)
             continue
-    return list(dict.fromkeys(out))[:10]
+    return list(dict.fromkeys(out))
 
 
 def _reqs_off_plan(run: dict) -> str | None:
@@ -3990,7 +4050,7 @@ def _reqs_off_plan(run: dict) -> str | None:
     left = [i for i in ids if not any(i in (s.get("requirements") or []) for s in steps) and (meta.get(i) or {}).get("from") != "existing"]
     if not left:
         return None
-    return ("계획 단계가 맡지 않는 요구사항이 있다: " + ", ".join(left[:8]) + " — 계획을 승인받은 뒤 더한 요구사항이다. 그것을 맡는 단계를 넣은 "
+    return ("계획 단계가 맡지 않는 요구사항이 있다: " + ", ".join(_upto(left, 8)) + " — 계획을 승인받은 뒤 더한 요구사항이다. 그것을 맡는 단계를 넣은 "
             "계획을 다시 낸다 (wb_plan_set, steps.requirements) — 사용자가 이번 일의 계획을 보고 확인한다")
 
 
@@ -4016,10 +4076,10 @@ def _reqs_off_decisions(run: dict) -> str | None:
     for topic, at in (run.get("decision_changes") or {}).items():
         tied = [k for k in ids if (meta.get(k) or {}).get("from") == "decision" and _squash(meta[k].get("decision")) == _squash(topic)]
         if tied and saved < str(at):
-            clash.append(f"사용자가 '{topic}' 의 안을 바꾼 뒤 그 결정에 딸린 요구사항 {', '.join(tied[:6])} 을(를) 다시 저장하지 않았다")
+            clash.append(f"사용자가 '{topic}' 의 안을 바꾼 뒤 그 결정에 딸린 요구사항 {', '.join(_upto(tied, 6))} 을(를) 다시 저장하지 않았다")
     if not clash:
         return None
-    return ("요구사항이 계획의 결정(사용자가 고른 안)과 어긋난 채 남아 있다: " + "; ".join(clash[:6]) + " — 요구사항·합격 케이스·구현을 고른 안에 "
+    return ("요구사항이 계획의 결정(사용자가 고른 안)과 어긋난 채 남아 있다: " + "; ".join(_upto(clash, 6)) + " — 요구사항·합격 케이스·구현을 고른 안에 "
             "맞추고(wb_make_requirements → wb_port_capture → wb_port_verify) 인계한다")
 
 
@@ -4255,8 +4315,7 @@ def _checks_not_run(run: dict, root: Path, product: list[str]) -> list[str]:
         last = runs[-1]
         if last.get("exit_code") in (0, None):
             continue
-        tail = str(last.get("tail") or "").replace("\\", "/")
-        hit = [f for f in code if f in tail or (len(Path(f).name) > 4 and Path(f).name in tail)]
+        hit = tasks.mentions(str(last.get("tail") or ""), code)
         if not hit:
             continue  # 바꾸지 않은 파일에서만 실패 — 원래 있던 문제다
         import hashlib
@@ -4264,7 +4323,7 @@ def _checks_not_run(run: dict, root: Path, product: list[str]) -> list[str]:
         if (run.get("check_block_sig") or {}).get(task) == sig:
             continue
         inbox.update_run(settings, run["id"], lambda r: r.setdefault("check_block_sig", {}).update({task: sig}))
-        out.append(f"{label}가 이번에 바꾼 파일에서 실패한다 ({', '.join(hit[:5])}) — 고치고 wb_task(task=\"{task}\") 로 다시 돌린다. "
+        out.append(f"{label}가 이번에 바꾼 파일에서 실패한다 ({', '.join(_upto(hit, 5))}) — 고치고 wb_task(task=\"{task}\") 로 다시 돌린다. "
                    "고친 줄이 아니라 원래 그 파일에 있던 문제만 남았으면 인계의 risks 에 그렇다고 적고 다시 인계한다")
     return out
 
@@ -4327,11 +4386,11 @@ def _handoff_problems(run: dict, words: list[str]) -> list[str]:
     out: list[str] = []
     bad = _handoff_tokens(run, words)
     if bad:
-        out.append("인수인계에 앱 밖에서는 뜻이 없는 이름이 있다 (" + ", ".join(bad[:5]) + ") — 도구 이름·케이스 id 대신 그 기능과 확인한 일을 "
+        out.append("인수인계에 앱 밖에서는 뜻이 없는 이름이 있다 (" + ", ".join(_upto(bad, 5)) + ") — 도구 이름·케이스 id 대신 그 기능과 확인한 일을 "
                 "말로 쓴다")
     rids = _card_jargon(run, [("인수인계", w) for w in words], paths=False, idents=False)
     if rids:  # 인수인계 카드에는 요구사항 목록이 없다 — 번호만 적으면 무엇인지 모른다
-        out.append("인수인계에 요구사항 번호가 있다 (" + "; ".join(rids[:3]) + ") — 번호 대신 그 기능을 말로 쓴다")
+        out.append("인수인계에 요구사항 번호가 있다 (" + "; ".join(_upto(rids, 3)) + ") — 번호 대신 그 기능을 말로 쓴다")
     from beom_workbench.core import tasks
     from beom_workbench.core.checkpoints import Checkpoints
     base = tasks._start_checkpoint(settings, run)
@@ -4367,7 +4426,7 @@ def _handoff_problems(run: dict, words: list[str]) -> list[str]:
     said_all = " ".join(str(w) for w in words)
     open_rules = _open_screen_rules(run, said_all)
     if open_rules:
-        out.append("기존 코드와 다르게 만들거나 이미 있는 것을 다시 만든 곳이 남아 있다: " + "; ".join(open_rules[:5]) + " — 근거의 기존 것을 그 자리에서 "
+        out.append("기존 코드와 다르게 만들거나 이미 있는 것을 다시 만든 곳이 남아 있다: " + "; ".join(_upto(open_rules, 5)) + " — 근거의 기존 것을 그 자리에서 "
                 "불러 쓰게 고치고(기존 파일을 옮기거나 다른 기능의 파일을 고치지 않는다) wb_port_verify 로 다시 확인한다. 일부러 그렇게 둔 곳이면 wb_port_verify(kept=[{at: 파일, why: 까닭}]) 로 까닭을 남기거나 인계의 risks 에 그 파일과 까닭을 적는다 (사용자가 승인 카드에서 본다)")
     idle = _untouched_controls(run, said_all)
     if idle:  # 모두 한 번에 — 10개씩 알려 주니 열 개를 더하고 다시 검증하고 다음 열 개를 받는 일이 되풀이됐다 (실험)
@@ -4383,7 +4442,7 @@ def _handoff_problems(run: dict, words: list[str]) -> list[str]:
         out.append(drift)
     unlinked = _unlinked_changes(run, said_all)
     if unlinked:
-        out.append("요구사항에 연결되지 않은 기존 함수를 바꿨다: " + "; ".join(unlinked[:5]) + " — 요구사항을 이루려고 바꾼 곳이면(새 명령을 받는 main 등) "
+        out.append("요구사항에 연결되지 않은 기존 함수를 바꿨다: " + "; ".join(_upto(unlinked, 5)) + " — 요구사항을 이루려고 바꾼 곳이면(새 명령을 받는 main 등) "
                    "wb_port_map 에 그 요구사항의 구현 위치로 더하고, 요청에 필요 없는 변경이면 되돌린다. 기존 동작이 달라졌으면 인계의 risks 에 "
                    "그 함수 이름과 달라진 점을 쓴다 (사용자는 기존 기능이 바뀐 것을 알아야 한다)")
     plan_steps = (run.get("plan") or {}).get("steps") or []
@@ -4409,7 +4468,7 @@ def _handoff_problems(run: dict, words: list[str]) -> list[str]:
         extra = [] if asked_more else [f for f in product if f not in planned and f not in tests and f not in naming
                                          and Path(f).name.lower() not in said and Path(f).stem.lower() not in said]
         if extra:
-            out.append("계획에 없던 파일을 바꿨다: " + ", ".join(extra[:6]) + " — 요청과 상관없는 변경이면 되돌린다. 이번 변경에 필요했거나 "
+            out.append("계획에 없던 파일을 바꿨다: " + ", ".join(_upto(extra, 6)) + " — 요청과 상관없는 변경이면 되돌린다. 이번 변경에 필요했거나 "
                     "(다른 이름으로 만든 계획 파일·도우미 파일) 이번 변경을 설명하려고 맞춘 문서면 인계 changes 에 그 파일 이름과 까닭을 적는다")
     return out
 
@@ -4542,11 +4601,15 @@ def _tell_in(text: str, approved: set[str]) -> bool:
 def _approved_look_tells(run: dict) -> set[str]:
     """사용자가 계획에서 고른 시안(과 그 디자인 시스템)에 이미 있던 'AI 티'의 종류 — 사용자가 그 모습을 보고 승인했으니 구현을 점검할 때
     다시 묻지 않는다 (실험: 승인한 '원고지' 시안의 크림색 바탕을 인계 때 외부 검출기가 'AI 티'로 알려, 승인한 디자인을 바꾸라고 돌려보냈다).
-    시안 파일의 지문이 같으면 한 번 잰 것을 쓴다."""
+    시안 파일의 지문이 같으면 한 번 잰 것을 쓴다.
+    사용자 확인을 마지막에 한 번 받는 실행은 계획 승인이 없다 — 그때는 독립 디자인 리뷰를 거쳐 고른 시안(계획 관문이 리뷰 없는 시안을 받지
+    않는다)이 결정이다. 리뷰어는 외부 검출기의 결과를 사실로 보고 판단했다; 구현 점검이 그것을 다시 'AI 티'로 내밀어 에이전트가 디자이너
+    없이 고른 색을 바꿨다 (실험: request5 의 '갱지' 바탕을 cream/beige 로 알려 회색으로 바꿈). 사람은 마지막 확인에서 그 모습을 그대로 본다."""
     from beom_workbench.core import designreview, screens
     plan = run.get("plan") or {}
     design = _design_pick(plan.get("decisions") or [])
-    if not design or not plan.get("approved"):
+    decided = plan.get("approved") or (run.get("confirm_at") == "end" and design and design.get("review"))
+    if not design or not decided:
         return set()
     rel = (design.get("look_files") or {}).get(design.get("choice"))
     root = Path(run["target_root"])
@@ -4595,7 +4658,7 @@ def _design_unchecked(run: dict, follow_ups, peek: bool = False) -> str | None:
     had_screens = runner_core.screens_at_start(run)  # 견줄 기존 화면이 있었나 (기존 코드가 있다는 것과 다르다)
     last = _last_design_check(run, fp)
     if last is None:
-        return ("화면 파일을 바꿨는데 마지막 수정 뒤 디자인 점검을 하지 않았다 (" + ", ".join(ui[:4]) + ") — "
+        return ("화면 파일을 바꿨는데 마지막 수정 뒤 디자인 점검을 하지 않았다 (" + ", ".join(_upto(ui, 4)) + ") — "
                 "wb_design_check() 를 인자 없이 부르면 툴킷이 화면 케이스와 같은 경로·동작·서버로 바뀐 화면을 열고 견줄 기존 화면까지 골라 함께 잰다 (화면 케이스로 열 수 없는 화면만 files·url·paths 로 직접 준다). 새 화면에서 오는 fix 는 고치고 다시 "
                 "점검한 뒤 인계한다")
     scope = design_scope(run)
@@ -4627,14 +4690,14 @@ def _design_unchecked(run: dict, follow_ups, peek: bool = False) -> str | None:
     if not new:
         return None
     if peek:  # 미리 알릴 때 — 인계 때의 '한 번 돌려보내기' 기록은 건드리지 않는다
-        return (f"새 화면에서만 나온 디자인 문제 {len(new)}개: " + " / ".join(new[:4]) + " — 고치고 다시 점검하거나, 남길 것은 인계의 "
+        return (f"새 화면에서만 나온 디자인 문제 {len(new)}개: " + " / ".join(_upto(new, 4)) + " — 고치고 다시 점검하거나, 남길 것은 인계의 "
                 "follow_ups 에 까닭과 함께 적는다")
     sig = hashlib.sha1(json.dumps(sorted(new), ensure_ascii=False).encode()).hexdigest()[:12]
     if run.get("design_block_sig") != sig:  # 처음 보는 남은 문제 — 한 번은 돌려보내 고치게 한다
         n = int(run.get("design_block_n") or 0) + 1
         inbox.update_run(settings, run["id"], lambda r: r.update(design_block_sig=sig, design_block_n=n))
         layout = any(LAYOUT_ANY.search(str(f)) for f in new)
-        return (f"새 화면에서만 나온 디자인 문제 {len(new)}개: " + " / ".join(new[:6]) + " — 고치고 다시 점검한다. 공통 부품에서 오는 것이면 "
+        return (f"새 화면에서만 나온 디자인 문제 {len(new)}개: " + " / ".join(_upto(new, 6)) + " — 고치고 다시 점검한다. 공통 부품에서 오는 것이면 "
                 "그 부품을 쓰는 기존 화면을 compare 에 더해 다시 점검한다 (기존 화면에도 있으면 툴킷이 기존 문제로 가른다). 그래도 남겨야 하면 "
                 "follow_ups 에 무엇을 왜 남기는지 적고 다시 인계한다 — 사용자는 인계에서 '새 화면에서만 나온 문제'로 그대로 본다."
                 + (_layout_how(run) if layout else "")
@@ -4696,7 +4759,7 @@ def _ui_without_screen(run: dict) -> str | None:
                and r["id"] not in on_screen]
     if not missing:
         return None
-    return ("화면 케이스가 없는 요구사항: " + "; ".join(missing[:6]) + " — 화면을 바꾼 작업은 요구사항마다 screen 케이스를 하나 이상 둔다 "
+    return ("화면 케이스가 없는 요구사항: " + "; ".join(_upto(missing, 6)) + " — 화면을 바꾼 작업은 요구사항마다 screen 케이스를 하나 이상 둔다 "
             "(actions 로 눌러 본 뒤 visible 로 보여야 할 것을 확인. 함수·API 를 바로 부르는 케이스는 화면 동작의 근거가 아니다). 화면에서 "
             "확인할 수 없는 요구사항(저장 방식·API 응답 등)이면 wb_make_requirements 로 그 요구사항에 screen: false 를 적어 다시 저장한다")
 
@@ -4707,7 +4770,7 @@ def _design_coverage(run: dict, fp: str | None) -> tuple[set, int]:
     한 화면이다 (PC 크기 그림으로 가른다)."""
     from beom_workbench.core import conventions
     seen = {e.get("sig") or (e.get("page"), e.get("state")) for c in _design_checks(run) if fp and c.get("ui_fp") == fp
-            for e in c.get("pages") or [] if not str(e.get("size") or "").startswith("모바일")}
+            for e in c.get("pages") or [] if not str(e.get("size") or "").startswith(("모바일", BETWEEN))}
     screens_n = sum(1 for f in conventions.ui_files(Path(run["target_root"]))[1] if f.suffix.lower() in conventions.SCREEN_EXTS)
     return seen, min(4, max(1, screens_n))
 
@@ -4871,7 +4934,8 @@ def _wireframe_defects(run: dict) -> dict[str, list[str]]:
         for shot in out.get("shots") or []:
             if shot.get("audit"):
                 fix, _adv = _design_findings(shot["audit"])
-                fix = [x for x in fix if not x.startswith("점검 결과를 읽지 못함")]
+                # a mockup is a sketch the implementation writes again — how its markup names a field is not what the plan decides
+                fix = [x for x in fix if not x.startswith(("점검 결과를 읽지 못함", *MARKUP_NAMES))]
                 if fix:
                     label = shot.get("file") or "?"
                     bad[f"{label} (모바일)" if mobile else label] = fix
@@ -4932,6 +4996,10 @@ def wb_screen_shot(files: list[str] | None = None, mobile: bool = False, width: 
         return {"ok": False, "error": "자동 실행 밖"}
     if not app and not files and (url or paths):
         url, cmd = _launch_fill(run, url, cmd)
+    if os.environ.get("BEOM_WORKBENCH_ROLE") == "studio" and (url or cmd or app):
+        # 디자인 스튜디오의 디자이너는 정적 시안(HTML·CSS)만 만든다 — 서버·앱을 띄울 일이 없다. 실험: 디자이너가 시안 폴더를 서버 명령으로
+        # 띄워 찍으려다 명령 허락 카드에 막혀 답을 기다렸다. 그 길을 열어 두지 않고 파일로 찍게 한다 (파일 찍기는 권한을 묻지 않는다)
+        return {"ok": False, "error": "디자인 스튜디오의 시안은 파일로 찍는다 — files=[\".beom/design/<시안>.html\"] (서버·앱 실행은 쓰지 않는다)"}
     if app or url:
         from beom_workbench.core import deps
         deps.ensure(settings, run, Path(run["target_root"]))  # 앱·서버가 쓰는 의존성을 먼저 (바뀐 것이 없으면 바로 지나간다)
@@ -4969,6 +5037,8 @@ def wb_screen_shot(files: list[str] | None = None, mobile: bool = False, width: 
     shots = [{"file": p.relative_to(root).as_posix(), **({"mobile": True} if mob else {}), "ok": bool(r.get("ok")),
               "shot": r.get("out") if r.get("ok") else None,
               **({"parts": r["parts"]} if r.get("ok") and r.get("parts") else {}),
+              **({"note": f"페이지 높이 {r.get('height')}px — 한 장(shot)은 {r['cut_at']}px 까지, 그 아래는 parts 의 뒤쪽 조각 그림에 있다"}
+                 if r.get("ok") and r.get("cut_at") else {}),
               **({"measured": _measured_facts(p, r["audit"])} if r.get("audit") else {}),
               "errors": (r.get("errors") or [])[:3]} for (p, mob), r in zip(meta, got)]
     inbox.log(settings, run["id"], "screen_shots", shots=[s["shot"] for s in shots if s["shot"]])
@@ -4985,7 +5055,7 @@ def _measured_facts(html: Path, audit: dict) -> list[str]:
         out.append(f"같은 자리에 다른 종류의 값 — 되풀이되는 줄 {m.get('row')} 의 {m.get('slot')}: {', '.join(map(str, m.get('values') or []))}")
     off = designstudio._off_system(html)
     if off:
-        out.append(f"디자인 시스템 밖에 쓴 값 {len(off)}곳: " + " / ".join(off[:4]))
+        out.append(f"디자인 시스템 밖에 쓴 값 {len(off)}곳: " + " / ".join(_upto(off, 4)))
     if v:
         out.append(designreview.measured(v))
     return out
@@ -5013,9 +5083,25 @@ TELLS = {
 PAGE_ONLY_TELLS = ("no_favicon", "emoji_favicon", "favicon_off_palette")  # 시안(그림 한 장)에는 묻지 않는다
 
 
+# parts the browser draws inside a form control (shot.AUDIT_JS native_widgets): what it is, when it shows, the hook that styles it.
+# The hook is a fact of the browser, the look is the screen's own — no shape or colour is prescribed here
+_BROWSER_PARTS = {
+    "search_cancel": ("검색칸 지우기(×) 단추", "글자를 넣고 칸을 누르거나 마우스를 올렸을 때만 나타나 화면 그림에는 보이지 않는다",
+                      "::-webkit-search-cancel-button 을 이 화면의 모양으로 그리거나, 감추고 자기 지우기 단추를 둔다"),
+    "spin": ("숫자칸 위아래 화살표", "칸을 누르거나 마우스를 올렸을 때만 나타나 화면 그림에는 보이지 않는다",
+             "::-webkit-inner-spin-button · ::-webkit-outer-spin-button 을 이 화면의 모양으로 그리거나, 감추고 필요하면 자기 단추를 둔다"),
+    "calendar": ("날짜·시각 칸의 달력 아이콘", "늘 보인다",
+                 "::-webkit-calendar-picker-indicator 를 이 화면의 모양으로 그리거나, 감추고 자기 아이콘을 둔다"),
+    "file": ("파일 고르기 단추", "늘 보인다", "::file-selector-button 을 이 화면의 단추 모양으로 그린다"),
+    "select": ("고르기 상자의 화살표", "늘 보인다", "appearance: none 으로 상자를 이 화면이 그리고 화살표를 둔다"),
+    "accent": ("체크·라디오·범위·진행 막대의 색", "브라우저 기본 강조색으로 그려진다",
+               "accent-color 로 이 화면의 색을 주거나, appearance: none 으로 이 화면이 그린다"),
+}
+
+
 def _design_findings(audit: dict | None) -> tuple[list[str], list[str]]:
     """점검 결과 → (고칠 것, 참고). 고칠 것: WCAG 대비 미달·24px 미만 누르는 곳·가로 넘침·잘린 글자·겹친 버튼·12px 미만 글자·
-    흐린 입력칸 경계(3:1)·보이지 않는 포커스·불러오지 못한 글꼴. 참고: 흐린 안내 글자(placeholder)·같은 버튼의 다른 글자 크기."""
+    흐린 입력칸 경계(3:1)·보이지 않는 포커스·불러오지 못한 글꼴·보이는 글자가 빠진 읽히는 이름(2.5.3)·이름 없는 입력칸. 참고: 흐린 안내 글자(placeholder)·같은 버튼의 다른 글자 크기·자기 모양을 그리는 화면에 기본 모양 그대로 남은 브라우저 부품(검색칸 ×·숫자칸 화살표·달력 아이콘·고르기 화살표·파일 단추·체크 색)."""
     if not audit:
         return ["점검 결과를 읽지 못함 (페이지가 이동 중이었을 수 있음)"], []
     iss, var = audit.get("issues") or {}, audit.get("variety") or {}
@@ -5042,6 +5128,32 @@ def _design_findings(audit: dict | None) -> tuple[list[str], list[str]]:
         fix.append(f"포커스 표시가 없음 — outline 을 없앴는데 대신할 표시가 없음 (외곽선·테두리·그림자를 3:1 이상으로) — {c['el']} '{c['text']}'"
                    if not c.get("ratio") else
                    f"포커스 표시가 흐림 {c['ratio']}:1 ({c['cue']} — 3:1 이상) — {c['el']} '{c['text']}'")
+    same: dict = {}  # 줄마다 되풀이되는 같은 단추(표의 '수정')는 한 줄로 — 첫 곳과 개수
+    for c in iss.get("name_mismatch") or []:
+        same.setdefault((c["el"], c["text"]), []).append(c)
+    for (el, text), cs in same.items():
+        fix.append(f"보이는 글자와 읽히는 이름이 다름 — 화면에는 '{text}' 인데 화면 읽기 프로그램·음성 입력에는 '{cs[0]['label']}' (aria-label) — "
+                   f"보이는 글자를 이름 안에 그대로 넣는다 (음성으로 '{text}' 를 말하는 사람이 누르지 못한다) — {el}"
+                   + (f" 외 {len(cs) - 1}곳" if len(cs) > 1 else ""))
+    for c in iss.get("unlabeled") or []:
+        fix.append(f"이름 없는 입력칸 — 연결된 <label>·aria-label 이 없어 화면 읽기 프로그램이 칸의 종류만 읽는다"
+                   f"{(' (안내 글자 ' + repr(c['text']) + ' 는 입력하면 사라진다)') if c.get('text') else ''} — {c['el']}")
+    more = int(iss.get("unlabeled_total") or 0) - len(iss.get("unlabeled") or [])
+    if more > 0:
+        fix.append(f"이름 없는 입력칸이 이 밖에도 {more}개 더 있다 — 같은 방법으로 모두 이름을 붙인다")
+    nameless = iss.get("nameless") or []
+    for c in nameless:
+        fix.append(f"이름 없는 단추·링크 — 읽을 글자가 없어{(' (보이는 것: ' + repr(c['glyph']) + ')') if c.get('glyph') else ''} 화면 읽기 "
+                   f"프로그램이 '단추'라고만 읽는다 — aria-label 이나 숨긴 글자로 하는 일을 적는다 — {c['el']}")
+    more = int(iss.get("nameless_total") or 0) - len(nameless)
+    if more > 0:
+        fix.append(f"이름 없는 단추·링크가 이 밖에도 {more}개 더 있다 — 같은 방법으로 모두 이름을 붙인다")
+    for w in audit.get("native_widgets") or []:
+        part = _BROWSER_PARTS.get(w.get("kind"))
+        if part:
+            name, when, how = part
+            advice.append(f"{name} — 브라우저 기본 모양: 이 화면은 입력칸·단추를 자기 모양으로 그리는데 이 부분은 브라우저가 그린 그대로라 "
+                          f"한 화면에 모양이 섞인다 ({when}). {how} — {w['el']}")
     for f in iss.get("font_missing") or []:
         fix.append(f"글꼴이 안 불러와짐 — '{f['font']}' 를 쓰게 했지만 {f['why']} — 이름 붙인 글꼴이 하나도 안 보여 기본 글꼴로 보인다 ({f['count']}곳, 예: {f['el']} "
                    f"'{f['text']}'). 불러오는 곳(글꼴 링크·@font-face)과 이름·굵기를 맞춘다. 받을 수 없는 환경이면(인터넷 없이 여는 파일·막힌 주소) "
@@ -5207,7 +5319,8 @@ def _ui_projects(base: Path) -> list[Path]:
 @_record_refusal
 def wb_design_check(files: list | None = None, url: str | None = None, paths: list | None = None,
                     cmd: str | None = None, actions: list[dict] | None = None, compare: list | None = None) -> dict:
-    """디자인 점검 — 화면을 실제 브라우저 엔진으로 모바일(390px)·PC(1280px) 두 크기로 열어, 계산된 스타일과 위치로 잰다:
+    """디자인 점검 — 화면을 실제 브라우저 엔진으로 모바일(390px)·PC(1280px) 두 크기로 열어, 계산된 스타일과 위치로 잰다
+    (그 사이에서 화면 스타일의 미디어 규칙이 배치를 바꾸는 폭마다 배치 — 넘침·꺾인 글자·잘림·겹침 — 도 다시 재어 '중간 폭 Npx' 로 알린다):
     글자와 바탕의 대비(WCAG 4.5:1, 큰 글자 3:1), 누르는 곳 크기(24px 미만은 고칠 것, 모바일 44px 권장), 가로 넘침, 잘린 글자,
     겹친 버튼, 12px 미만 글자, 글꼴·글자 크기·색이 너무 많은지. fix 는 고칠 것, advice 는 참고. 스크린샷도 함께 남긴다.
     인자 없이 부르면 툴킷이 고른다 — 화면 케이스가 여는 화면(같은 경로·같은 동작), 검증(wb_port_verify) 때 화면을 연 서버, 견줄 기존 화면
@@ -5270,7 +5383,7 @@ def wb_design_check(files: list | None = None, url: str | None = None, paths: li
             before = port._files(root)
             if cmd:
                 server = port._Server(port._Side("target", root, root / ".beom"), cmd, url)
-            for item in (paths or ["/"])[:6]:
+            for item in (paths or ["/"]):
                 spec_in = item if isinstance(item, dict) else {"path": item}
                 pth = "/" + str(spec_in.get("path") or "/").lstrip("/")
                 acts = spec_in.get("actions") if isinstance(spec_in.get("actions"), list) else None
@@ -5279,7 +5392,7 @@ def wb_design_check(files: list | None = None, url: str | None = None, paths: li
         else:
             if not files:
                 return {"ok": False, "error": "files(HTML) 또는 url(서버 주소)이 필요함"}
-            for item in files[:6]:
+            for item in files:
                 spec_in = item if isinstance(item, dict) else {"file": item}
                 f = str(spec_in.get("file") or "")
                 acts = spec_in.get("actions") if isinstance(spec_in.get("actions"), list) else None
@@ -5301,12 +5414,15 @@ def wb_design_check(files: list | None = None, url: str | None = None, paths: li
         stamp = time.strftime("%H%M%S") + "-" + hashlib.sha1(json.dumps(actions or [], sort_keys=True).encode()).hexdigest()[:4]
         jobs = [(label, spec, list(actions or []) if acts is None else list(acts), False) for label, spec, acts in targets] + \
                [(label, spec, acts, True) for label, spec, acts in cmp_targets]
+        # The widths between the two are measured once per screen as drawn (app/shot.py SCREEN_JS: the address after the clicks and
+        # the open dialog) — each in-between width costs a resize and a layout read (~5s a state; a check of 25 states spent two more
+        # minutes on repeats). Deciding it here by the starting address missed screens a click opens (request5: the classes table)
         for label, spec, acts, is_cmp in jobs:
             for mobile in (True, False):
                 name = (("cmp-" if is_cmp else "check-") + (re.sub(r"[^\w-]+", "_", label).strip("_")[:50] or "root") + f"-{stamp}"
                         + ("-mobile" if mobile else ""))
-                pages.append((label, mobile, is_cmp, screens.page_spec({**spec, "mobile": mobile, "wait_ms": 700, "audit": True,
-                                                                        "actions": acts},
+                pages.append((label, mobile, is_cmp, screens.page_spec({**spec, "mobile": mobile, "wait_ms": 700, "audit": True, "between": True,
+                                                                        "between_group": "cmp" if is_cmp else "", "actions": acts},
                                                                        base, root, str(out_dir / f"{name}.png"),
                                                                        file_base=srv.base if srv else None)))
         got = screens.capture([pg for *_, pg in pages])
@@ -5332,14 +5448,17 @@ def wb_design_check(files: list | None = None, url: str | None = None, paths: li
         cmp_bad = list(cmp_bad or []) + bad
     for (label, mobile, is_cmp, _pg), r in measured:
         fix, advice = _design_findings(r.get("audit"))
+        fix += _native_dialogs(r)
         layout = []
         if scope == "restyle" and not is_cmp:  # 느낌만 바꾸는 작업 — 배치 문제는 배치를 바꿔 고치지 않는다 (실험: 바꾸다 되돌려졌다)
             layout = [f for f in fix if LAYOUT_FIX.search(f)]
             fix = [f for f in fix if f not in layout]
         row = {"page": label, "size": "모바일 390px" if mobile else "PC 1280px", "shot": r.get("out") if r.get("ok") else None,
-               "fix": fix[:20], "advice": advice[:10], **({"layout_kept": layout[:10]} if layout else {}),
+               "fix": fix, "advice": advice, **({"layout_kept": layout} if layout else {}),
+               **({"screen": r["screen"]} if r.get("screen") else {}),
                **({"errors": r["errors"][:3]} if r.get("errors") else {})}
         (cmp_report if is_cmp else report).append(row)
+        (cmp_report if is_cmp else report).extend(_between_rows(label, r, keep_layout=scope == "restyle" and not is_cmp))
     inbox.log(settings, run["id"], "screen_shots", shots=[x["shot"] for x in report + cmp_report if x["shot"]])
     total = sum(1 for x in report for f in x["fix"] if not f.startswith(UNREAD))  # 잴 수 없었던 화면은 고칠 것이 아니다
     existing_defects, new_issues = split_design_fixes(report, cmp_report)
@@ -5374,8 +5493,9 @@ def wb_design_check(files: list | None = None, url: str | None = None, paths: li
     if tells:
         nxt += (f" AI 티로 읽히는 것 {len(tells)}개(ai_tells) — 모델이 기본값으로 만드는 모습이라 사람이 디자인한 화면으로 보이지 않는다. 적힌 대로 바꾸고 "
                 "다시 점검한다 (분야에 꼭 맞아 일부러 쓴 것이면 남겨도 된다 — 사용자가 인계에서 본다).")
-    mobile_layout = ([f for f in new_issues if "모바일" in f and LAYOUT_ANY.search(f)] if cmp_report else  # 기존 화면에도 있는 것은 고치지 않는다
-                     [f for x in report if str(x["size"]).startswith("모바일") for f in x["fix"] if LAYOUT_FIX.search(f)])
+    # narrower than the desktop width: the phone width and the widths in between where the page's own layout changes
+    mobile_layout = ([f for f in new_issues if ("모바일" in f or BETWEEN in f) and LAYOUT_ANY.search(f)] if cmp_report else  # 기존 화면에도 있는 것은 고치지 않는다
+                     [f for x in report if str(x["size"]).startswith(("모바일", BETWEEN)) for f in x["fix"] if LAYOUT_FIX.search(f)])
     if mobile_layout and scope != "restyle":
         nxt += _layout_how(run)
     again = _layout_repeats(run, [f for x in report for f in x["fix"] if LAYOUT_FIX.search(f)])
@@ -5383,23 +5503,28 @@ def wb_design_check(files: list | None = None, url: str | None = None, paths: li
         nxt += (f" 같은 배치 문제가 세 번째 점검에도 남았다 ({again[0][:80]}) — 같은 방식으로 다시 고치지 않는다. 원인이 공통 부품·공통 스타일이면 "
                 "shared_changes 로 공통 수정을 묻고, 지켜야 할 결정(기존 디자인 그대로 등)과 부딪치면 무엇과 무엇이 부딪치는지와 방법들을 골라 "
                 "사용자에게 묻는다 (wb_person_ask must: true).")
-    out = {"ok": True, "fix_count": total, "pages": report, "next": nxt + same +
+    out = {"ok": True, "fix_count": total, "pages": _pages_once(report), "next": nxt + same +
            " 목록·표가 비어 있으면 actions 로 기간·검색을 채워 데이터가 보이는 상태도 점검한다. 그림(shot)을 열어 직접 본다."}
+    drift = _design_system_drift(run)
+    if drift:  # found while the screens are being built, not first at handoff when the whole implementation has to be redone
+        out["design_system"] = drift
+        out["next"] = drift + " " + out["next"]
     if tells:
-        out["ai_tells"] = tells[:12]
+        out["ai_tells"] = tells
     if kept:
-        out["approved_look_tells"] = kept[:12]
+        out["approved_look_tells"] = kept
         out["next"] += (f" 사용자가 고른 시안에 이미 있던 모습 {len(kept)}개는 승인한 디자인이라 AI 티로 묻지 않는다 (approved_look_tells).")
     if cmp_report:
         out.update(compared=cmp_report, existing_defects=existing_defects, new_issues=new_issues)
     if cmp_bad:
         out["compare_refused"] = cmp_bad
     ui_fp = _ui_changes(run)[1]
-    inbox.log(settings, run["id"], "design_check", ui_fp=ui_fp, fix_count=total, compared=[x["page"] for x in cmp_report][::2],
-              existing_defects=existing_defects[:20], new_issues=new_issues[:20], layout_kept=layout_kept[:20],
-              pages=[{"page": x["page"], "size": x["size"], "state": stamp.split("-")[-1], "fix": x["fix"][:8], "shot": x["shot"],
-                      **({"sig": _shot_sig(x["shot"])} if x.get("shot") else {})} for x in report][:12],
-              ai_tells=tells[:12], work_sig=work_sig,
+    inbox.log(settings, run["id"], "design_check", ui_fp=ui_fp, fix_count=total, compared=list(dict.fromkeys(x["page"] for x in cmp_report)),
+              existing_defects=existing_defects, new_issues=new_issues, layout_kept=layout_kept,
+              pages=[{"page": x["page"], "size": x["size"], "state": stamp.split("-")[-1], "fix": x["fix"], "shot": x["shot"],
+                      **({"screen": x["screen"]} if x.get("screen") else {}),
+                      **({"sig": _shot_sig(x["shot"])} if x.get("shot") else {})} for x in report],
+              ai_tells=tells, work_sig=work_sig,
               result={k: out[k] for k in ("ok", "fix_count", "pages", "next", "compared", "existing_defects", "new_issues", "compare_refused", "ai_tells") if k in out})
     if existing and scope in ("restyle", "redesign") and ui_fp:
         # 인계 때에야 '몇 곳뿐'이라고 알리면 한 번을 더 쓴다 (실험: 디자인을 바꾸는 실행마다) — 점검할 때 바로 센 값을 준다
@@ -5411,13 +5536,67 @@ def wb_design_check(files: list | None = None, url: str | None = None, paths: li
     return out
 
 
+BETWEEN = "중간 폭"  # size label of a width the page's own layout changes at, between the phone and desktop widths
+MARKUP_NAMES = ("보이는 글자와 읽히는 이름이 다름", "이름 없는 입력칸")  # how the markup names controls — built screens, not mockups
+
+
+def _native_dialogs(r: dict) -> list[str]:
+    """A browser's own confirm()/alert()/prompt() window opened by the check's clicks on a page that draws its own dialogs —
+    the one window the product does not draw (its type, buttons and wording are the browser's). request5 asked before deleting
+    through confirm() beside three <dialog>s of its own; the check accepted it and said nothing."""
+    if not (r.get("audit") or {}).get("own_dialog"):
+        return []
+    kinds = {"confirm": "확인", "alert": "알림", "prompt": "입력"}
+    return [f"브라우저 기본 {kinds.get(d.get('kind'), '')}창 ({d.get('kind')}()) — 이 화면은 자기 대화 상자(dialog)를 쓰는데 이 동작만 브라우저가 그린 창을 "
+            f"띄운다: '{str(d.get('text') or '')[:60]}' — 같은 대화 상자 부품으로 묻는다"
+            for d in (r.get("dialogs") or [])[:3]]
+
+
+def _between_rows(label: str, r: dict, keep_layout: bool = False) -> list[dict]:
+    """Rows for the widths between the two measured ones where something broke (app/shot.py measures the layout again at
+    each width the page's own media rules change it). Only broken widths come back — a width where nothing broke is not
+    a page to read. keep_layout: a restyle keeps the layout as it is, so the lines go to layout_kept as they do at 1280px."""
+    rows = []
+    for b in r.get("between") or []:
+        if b.get("unread") or not b.get("issues"):
+            continue
+        fix, _ = _design_findings({"issues": b["issues"]})
+        layout = [f for f in fix if LAYOUT_FIX.search(f)] if keep_layout else []
+        rows.append({"page": label, "size": f"{BETWEEN} {b['width']}px", "shot": b.get("out"),
+                     "fix": [f for f in fix if f not in layout], "advice": [], **({"layout_kept": layout} if layout else {})})
+    return rows
+
+
+def _size_key(size: str) -> str:
+    """Which measurement a size is, for matching a new screen against an existing one: two pages break at their own
+    widths in between, so the in-between widths match each other rather than by the exact number."""
+    return BETWEEN if str(size).startswith(BETWEEN) else str(size)
+
+
+def _pages_once(report: list[dict]) -> list[dict]:
+    """The pages as the agent reads them: each fix and advice line once, on the first page it appears (later pages carry only the
+    count of lines already listed above). The same few elements, measured on every screen a click opens and at both widths, came
+    back as 467 fix lines and 70,000 characters for a handful of distinct problems. The log keeps the full lists (handoff reads them)."""
+    seen_fix: set[str] = set()
+    seen_advice: set[str] = set()
+    out = []
+    for x in report:
+        fix = [f for f in dict.fromkeys(x["fix"]) if f not in seen_fix]
+        advice = [a for a in dict.fromkeys(x["advice"]) if a not in seen_advice]
+        repeated = len(set(x["fix"])) - len(fix)
+        seen_fix.update(x["fix"])
+        seen_advice.update(x["advice"])
+        out.append({**x, "fix": fix, "advice": advice, **({"fix_listed_above": repeated} if repeated else {})})
+    return out
+
+
 _LAYOUT_KEYS = ("overflow", "wrap", "overlap")  # 화면이 깨진 것 (잘림은 따로 본다)
 LAYOUT_FIX = re.compile("^(?:" + "|".join(re.escape(LAYOUT_MSG[k]) for k in _LAYOUT_KEYS) + ")")
 LAYOUT_ANY = re.compile("(?:" + "|".join(re.escape(LAYOUT_MSG[k]) for k in _LAYOUT_KEYS) + ")")
 # 좁은 화면의 배치 문제를 고치는 순서 — 실험 188: 표에 취소 단추 칸을 더하자 모바일에서 단추 글자가 꺾였고, 줄바꿈을 막자 표가 넘쳐 되돌리기를
 # 다섯 번 되풀이했다. 이 화면에만 덮어쓰는 규칙은 다른 화면과 어긋나는 임시방편이다 — 원인이 공통이면 공통에서, 사용자에게 묻고 고친다
 LAYOUT_HOW = (" 깨진 배치(꺾인 글자·넘침·겹침)는 남기지 않는 것이 기본이다 — '기존 디자인 그대로'는 색·글꼴·간격 같은 모양을 바꾸지 않는다는 "
-              "뜻이지 깨진 배치를 두라는 뜻이 아니다. 좁은 화면(모바일 390px)의 배치 문제는 이 순서로 고친다: ① 글자로 푼다 — 문구를 짧게(같은 뜻의 짧은 말), 글자 크기는 이 제품의 "
+              "뜻이지 깨진 배치를 두라는 뜻이 아니다. 좁은 화면(모바일 390px, 그리고 화면의 배치가 바뀌는 중간 폭 — 그 구간에서 가장 좁은 폭)의 배치 문제는 이 순서로 고친다: ① 글자로 푼다 — 문구를 짧게(같은 뜻의 짧은 말), 글자 크기는 이 제품의 "
               "글자 크기 단계 안에서(12px 이상), 자리가 남으면 칸·단추를 키운다. ② 원인이 다른 화면도 쓰는 공통 부품·공통 스타일(표·배지·단추의 "
               "클래스·토큰)이면 이 화면에만 덮어쓰는 규칙을 만들지 않는다 — 다른 화면에서도 같은 문제가 나므로 공통에서 고칠 것을 wb_plan_set 의 "
               "shared_changes 에 [{file, why}] 로 신고한다 — 이 신고가 곧 질문이다: 툴킷이 사용자에게 공통을 고쳐도 되는지 묻는다(계획 카드 또는 바로 뜨는 "
@@ -5499,7 +5678,7 @@ def _auto_design_targets(run: dict, root: Path) -> dict | None:
     ui = [f for f in _ui_changes(run)[0] if f.lower().endswith(conventions.SCREEN_EXTS)]
     existing = [s for s in ((run.get("existing") or {}).get("screens") or []) if (root / s).is_file()]
     if any("path" in s for s in specs) and launch.get("url"):
-        targets = [s for s in specs if "path" in s][:6]
+        targets = [s for s in specs if "path" in s]
         return {"files": None, "url": launch["url"], "paths": targets, "cmd": launch.get("cmd"), "compare": None}
     files = [s for s in specs if "file" in s]
     for s in specs:  # 서버 없이 주소로 연 정적 화면 — 파일로 연다
@@ -5515,7 +5694,6 @@ def _auto_design_targets(run: dict, root: Path) -> dict | None:
         files += [{"file": s} for s in existing if not any(x["file"].split("?")[0] == s for x in files)]
     if not files:
         return None
-    files = files[:6]
     shown = {x["file"].split("?")[0] for x in files}
     # 작업 공간에서 여러 프로젝트를 골랐으면 견줄 기존 화면은 잰 화면과 같은 프로젝트의 것 — 고객 화면을 관리자 화면에 견주지 않는다
     tops = [runner_core.basis_name(run, c) for c in runner_core.basis_candidates(run)] if run.get("mode") != "plan" else []
@@ -5633,12 +5811,13 @@ def _baseline_pages(run: dict, root: Path, cmd: str | None, url: str | None, tar
     server = None
     try:
         server = port._Server(_Before("baseline", dest, root / ".beom"), c2, u2)
-        for label, spec, acts in want:
+        for label, spec, acts in want:  # widths in between: once per screen as drawn, as in the check itself
             for mobile in (True, False):
                 slug = re.sub(r"[^\w-]+", "_", label).strip("_")[:50] or "root"
                 name = f"before-{slug}-{stamp}" + ("-mobile" if mobile else "")
                 pages.append((label + " (시작 전)", mobile, True, screens.page_spec(
-                    {**spec, "mobile": mobile, "wait_ms": 700, "audit": True, "actions": list(actions or []) if acts is None else list(acts)},
+                    {**spec, "mobile": mobile, "wait_ms": 700, "audit": True, "between": True, "between_group": "before",
+                     "actions": list(actions or []) if acts is None else list(acts)},
                     u2, root, str(out_dir / f"{name}.png"))))
         got = screens.capture([pg for *_, pg in pages])
     except Exception as e:  # noqa: BLE001 — 시작 전 코드가 뜨지 않으면(옛 의존성 등) 견주지 못한 것으로 알린다
@@ -5680,7 +5859,7 @@ def _db_files_changed(run: dict) -> str | None:
     hit = [f for f in _changed_files(run) if str(f).lower().endswith(DB_FILE_EXTS)]
     if not hit:
         return None
-    return ("DB 파일을 바꿨다: " + ", ".join(hit[:4]) + " — DB 는 읽기만 한다. 되돌리고(이 실행 전 내용으로), 넣을 데이터·바꿀 구조는 마이그레이션·"
+    return ("DB 파일을 바꿨다: " + ", ".join(_upto(hit, 4)) + " — DB 는 읽기만 한다. 되돌리고(이 실행 전 내용으로), 넣을 데이터·바꿀 구조는 마이그레이션·"
             "시드 SQL 파일로 만들어 인계 how_to_run 에 적용 방법을 적는다 (개발 DB 는 다른 사람도 쓴다 — 적용은 사람이 정한다)")
 
 
@@ -5864,21 +6043,23 @@ def _overflow_classes(fix: str) -> set[str]:
 def split_design_fixes(report: list[dict], cmp_report: list[dict]) -> tuple[list[str], list[str]]:
     """새 화면의 fix 를 기존 화면(compare)에서도 같은 크기로 잰 결과와 견준다 — 같은 것이 기존 화면에도 있으면 기존 제품의 문제,
     아니면 새 화면이 만든 문제. compare 가 없으면 모두 새 화면의 문제로 본다 (기존 문제라는 말만으로는 가르지 않는다)."""
-    seen = {(x["size"], _fix_sig(f)) for x in cmp_report for f in x.get("fix") or []}
-    olds = [(x["size"], f) for x in cmp_report for f in x.get("fix") or []]
+    seen = {(_size_key(x["size"]), _fix_sig(f)) for x in cmp_report for f in x.get("fix") or []}
+    olds = [(_size_key(x["size"]), f) for x in cmp_report for f in x.get("fix") or []]
     old, new = [], []
     for x in report:
         for f in x.get("fix") or []:
             if f.startswith(UNREAD):
                 continue  # 잴 수 없었던 화면(없는 주소·이동 중) — 디자인 문제가 아니다 (점검 결과에는 그대로 보인다)
             item = f"{x['page']} {x['size']}: {f}"
-            same = (x["size"], _fix_sig(f)) in seen or any(sz == x["size"] and _same_cause(f, g) for sz, g in olds)
+            key = _size_key(x["size"])
+            same = (key, _fix_sig(f)) in seen or any(sz == key and _same_cause(f, g) for sz, g in olds)
             (old if same else new).append(item)
     return list(dict.fromkeys(old)), list(dict.fromkeys(new))
 
 
 from beom_workbench.core import designscope as _ds  # noqa: E402 — 규칙 조립(runner)과 같은 판정
 from beom_workbench.core.designscope import design_scope  # noqa: E402
+
 
 
 
@@ -5994,8 +6175,8 @@ def wb_fetch_doc(url: str, find: list[str] | None = None) -> dict:
     if run is None:
         return {"ok": False, "error": "자동 실행 밖"}
     m = re.match(r"^https?://([^/\s:]+)", str(url or ""))
-    if not m or _PRIVATE_HOST.match(m.group(1)):
-        return {"ok": False, "error": "공개 http(s) 주소만 받는다"}
+    if not m or _PRIVATE_HOST.match(m.group(1)) or not _public_url(str(url)):
+        return {"ok": False, "error": "공개 http(s) 주소만 받는다 (사설·내부 주소로 풀리는 이름도 받지 않는다)"}
     decision = inbox.decide(run, "web")
     if decision == "refuse":
         return {"ok": False, "error": "규칙상 웹 접속이 허용되지 않음 — 그 값은 '확인 못 함'으로 남긴다"}
@@ -6011,7 +6192,7 @@ def wb_fetch_doc(url: str, find: list[str] | None = None) -> dict:
         if ans.get("always"):
             inbox.allow_always(settings, run["id"], "web")
     try:
-        final, ctype, raw = docs._get(url, 30, 25_000_000)
+        final, ctype, raw = docs._get(url, 30, 25_000_000, public_only=True)
     except urllib.error.HTTPError as e:
         return {"ok": False, "error": f"HTTP {e.code}" + (" — 로그인이 필요한 문서로 보인다" if e.code in (401, 403) else "")}
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
@@ -6030,6 +6211,8 @@ def wb_fetch_doc(url: str, find: list[str] | None = None) -> dict:
             try:
                 text = docs.to_text(f) or ""
                 out.update(text=text[:6000], **({"found": _find_in(text, find)} if find else {}))
+                if len(text) > 6000:  # 앞부분만 돌려준다는 것과 전체가 어디 있는지 — 말없이 자르면 뒤쪽에 든 값을 '없다'고 적었다
+                    out["text_note"] = f"글 {len(text)}자 중 앞 6000자만 실었다 — 나머지는 저장한 파일({out['saved']})을 Read 로 읽거나 find 로 찾는다"
             except Exception:  # noqa: BLE001 — 글을 뽑지 못해도 파일은 남는다
                 pass
         else:
@@ -6108,12 +6291,16 @@ def _find_in(text: str, words: list[str] | None, width: int = 260, per: int = 3)
 
 @mcp.tool()
 def wb_design_tokens(accent_hue: float, dark: bool = False, chroma: str = "mid", neutral_hue: float | None = None, tint: str = "low",
-                     radius: str = "soft", density: str = "compact", elevation: str = "shadow", write_to: str = "") -> dict:
+                     radius: str = "soft", density: str = "compact", elevation: str = "shadow", write_to: str = "", parts: str = "") -> dict:
     """디자인 시스템 한 벌 — 색과 부품을 손으로 짜지 않는다. write_to="look-a-system.css" 를 주면 툴킷이 토큰(색·글자·간격·모서리·그림자·
     움직임 단계)과 부품 세트(.btn .input .select .textarea .badge .tabs .seg .panel .list .row .table .progress .avatar .stat 같은 클래스,
     토큰만 씀)를 .beom/design/ 아래 그 파일로 써 준다 — 그 파일을 읽어 클래스·변수 이름을 보고 그 위에 구조(배치)와 브랜드(글꼴·그림·
     시그니처 요소)를 얹는다. 부품을 다시 정의하지 않는다 (마감이 고르고 단추 모양이 갈라지지 않는다). 변형은 변수 값을 바꾸거나 파일 끝에 더한다.
     radius: sharp(각진)·soft(둥근), density: compact(촘촘)·comfortable(넉넉), elevation: shadow(그림자로 띄움)·border(선으로 구분).
+    부품 라이브러리(setup 의 design-parts — shadcn/ui 와 같은 부품을 클래스로 쓰는 Basecoat)가 설치되어 있으면 부품은 손으로 짠 세트 대신
+    그 라이브러리의 것이다: 툴킷이 radius·density 에 맞는 스타일 팩(parts — 툴킷이 팩마다 모서리·높이를 재어 둔 것)의 CSS 를
+    .beom/design/parts/ 에 두고 시스템 파일이 불러오며, 부품의 색 변수(--primary·--background…)를 아래 색 역할에 잇는다. 부품 마크업은
+    wb_design_parts(name) 의 문서대로, 아이콘은 wb_design_icons(query).
     아래는 색 계산 — 강조색의 색상과 세기, 바탕의 밝기, 무채색에 섞을 기운만 정하면 툴킷이 지각 색 공간
     (OKLCH)에서 바탕·면·선·글자·강조·뜻 색(성공·경고·위험)을 일정한 밝기 단계로 만들고 글자 대비를 맞춘다 (본문 7:1, 보조 4.5:1,
     채운 면 위 글자 4.5:1). 결과의 css 를 디자인 시스템 파일의 :root 에 그대로 넣고 화면에서는 이 변수만 쓴다.
@@ -6134,7 +6321,12 @@ def wb_design_tokens(accent_hue: float, dark: bool = False, chroma: str = "mid",
     from beom_workbench.core import designkit
     if radius not in designkit.RADIUS or density not in designkit.DENSITY or elevation not in designkit.ELEVATION:
         return {"ok": False, "error": f"radius 는 {'·'.join(designkit.RADIUS)}, density 는 {'·'.join(designkit.DENSITY)}, elevation 은 {'·'.join(designkit.ELEVATION)} 가운데"}
-    sys_css, colors = designkit.system_css(hue, bool(dark), chroma, nh, tint, radius, density, elevation)
+    from beom_workbench.core import designparts
+    measured = designparts.packs(settings)
+    if parts and parts not in measured:
+        return {"ok": False, "error": f"parts 는 설치된 스타일 팩 가운데: {'·'.join(sorted(measured)) or '(부품 라이브러리 없음 — parts 를 비운다)'}"}
+    pack = (parts or designparts.pick(measured, radius, density)) if write_to and measured else None
+    placed = {}
     written = None
     if write_to:
         run0 = _run()
@@ -6142,17 +6334,75 @@ def wb_design_tokens(accent_hue: float, dark: bool = False, chroma: str = "mid",
             return {"ok": False, "error": "write_to 는 폴더 없는 *.css 파일 이름 (자동 실행 안에서만)"}
         out_dir = Path(run0["target_root"]).resolve() / ".beom" / "design"
         out_dir.mkdir(parents=True, exist_ok=True)
+        placed = designparts.place(settings, out_dir, pack) if pack else {}
+    sys_css, colors = designkit.system_css(hue, bool(dark), chroma, nh, tint, radius, density, elevation,
+                                           {"css": placed["css"], "measured": measured[pack]} if placed.get("css") else None)
+    if write_to:
         (out_dir / write_to).write_text(sys_css, encoding="utf-8")
         written = f".beom/design/{write_to}"
     run = _run()
     if run is not None:  # 시안의 색이 계산한 색에서 나왔는지 스튜디오가 견준다
-        inbox.log(settings, run["id"], "design_tokens", args={"accent_hue": hue, "dark": bool(dark), "chroma": chroma, "neutral_hue": nh, "tint": tint},
+        inbox.log(settings, run["id"], "design_tokens", args={"accent_hue": hue, "dark": bool(dark), "chroma": chroma, "neutral_hue": nh, "tint": tint,
+                                                               **({"parts": pack} if placed.get("css") else {})},
                   colors=sorted(set(colors.values())))
+    if written and placed.get("css"):
+        return {"ok": True, "file": written, "lines": sys_css.count("\n"), "colors": colors, "parts": {"pack": pack, **placed},
+                "note": parts_note(bool(dark), placed)}
     if written:
         return {"ok": True, "file": written, "lines": sys_css.count("\n"), "colors": colors,
                 "note": "파일을 Read 로 열어 클래스·변수 이름을 보고 쓴다. 넓은 면은 bg·surface 가, 강조색은 가장 중요한 행동과 지금 상태에만"}
     return {"ok": True, "css": ":root {\n" + designtokens.css(colors) + "\n}", "colors": colors,
             "note": "이 변수만 쓴다 — 넓은 면은 bg·surface 가, 강조색은 가장 중요한 행동과 지금 상태에만. 다른 값이 필요하면 값을 바꿔 다시 부른다"}
+
+
+def parts_note(dark: bool, placed: dict) -> str:
+    """부품 라이브러리로 만든 시스템 파일을 받은 디자이너에게 — 화면 HTML 이 해야 할 것."""
+    return ("시스템 파일이 부품 CSS(" + placed["css"] + ")를 불러오고 부품 색을 위 색 역할에 이어 두었다 — 화면 HTML 은 시스템 파일만 link 하고, "
+            "스크립트가 필요한 부품(탭·펼침 메뉴·선택 상자·알림·대화 상자 등)이 있으면 </body> 앞에 <script src=\"" + placed.get("js", "") + "\" defer></script>. "
+            + ("어두운 바탕이므로 <html class=\"dark\"> (부품의 어두운 바탕용 손질이 이 클래스에 걸린다). " if dark else "")
+            + "부품 마크업은 wb_design_parts(name) 의 문서대로 쓰고 다시 정의하지 않는다 — 브랜드에 맞춘 변형은 이 파일 끝에서 부품 클래스에 더한다. "
+            "배치(격자·간격)는 화면의 CSS 로. 넓은 면은 bg·surface 가, 강조색은 가장 중요한 행동과 지금 상태에만")
+
+
+@mcp.tool()
+def wb_design_parts(name: str = "") -> dict:
+    """화면 부품의 공식 문서 — 설치된 공개 부품 라이브러리(Basecoat, shadcn/ui 와 같은 부품을 프레임워크 없이 클래스로 쓰는 것, MIT)에서.
+    name 없이 부르면 부품 목록, name(예: 목록의 한 이름)을 주면 그 부품의 문서 — HTML 구조, 변형(data-variant 등)·크기 표, 예시 마크업,
+    스크립트가 필요한지. 부품은 이 문서의 마크업 그대로 쓴다 (단추·입력칸·선택 상자·탭·펼침 메뉴·대화 상자·알림을 손으로 짜지 않는다).
+    inert: 문서 예시에 나오지만 부품 CSS 에 없는 클래스 — 문서 사이트의 배치용(Tailwind) 클래스라 여기서는 아무 일도 하지 않는다. 배치는 화면의 CSS 로 한다."""
+    from beom_workbench.core import designparts
+    names = designparts.components(settings)
+    if not names:
+        return {"ok": False, "error": "부품 라이브러리가 설치되지 않음 — 디자인 시스템 파일(wb_design_tokens)의 부품 세트를 쓴다"}
+    if not name:
+        return {"ok": True, "components": names, "library": designparts.entry("components").get("source"),
+                "note": "부품을 쓰기 전에 name 으로 그 문서를 받는다 — 여러 부품이면 차례마다 여럿을 함께 부른다"}
+    out = designparts.doc(settings, str(name).strip().lower())
+    run = _run()
+    if out.get("ok") and run is not None:
+        inbox.log(settings, run["id"], "design_parts", name=out["name"])
+    if out.get("ok"):
+        out["note"] = ("CSS·스크립트는 툴킷이 이미 두었다 — 문서의 설치(Include CSS·npm·import) 단계는 건너뛴다. "
+                       + (f"inert 클래스({len(out['inert'])}개)는 빼고 배치는 화면의 CSS 로." if out["inert"] else ""))
+    return out
+
+
+@mcp.tool()
+def wb_design_icons(query: str, limit: int = 12) -> dict:
+    """아이콘 찾기 — 설치된 공개 아이콘 세트(Lucide, ISC, 2500개 남짓)에서 영어 낱말(여럿 가능, 예: 'calendar check')로 찾아 인라인 SVG 를
+    돌려준다. 글자색(currentColor)을 따르고 24 격자·선 굵기 2 로 한 벌이 고르다 — 화면의 아이콘은 이것으로 쓰고 직접 그리지 않는다
+    (로고·브랜드 그림은 직접). 크기는 CSS 의 width·height 로, 선 굵기는 stroke-width 로 바꾼다."""
+    from beom_workbench.core import designparts
+    if designparts.installed(settings, "icons") is None:
+        return {"ok": False, "error": "아이콘 세트가 설치되지 않음 — 아이콘은 인라인 SVG 한 벌로 직접 그린다"}
+    try:
+        n = max(1, min(int(limit), 30))
+    except (TypeError, ValueError):
+        n = 12
+    found = designparts.icons(settings, str(query or ""), n)
+    if not found:
+        return {"ok": True, "icons": [], "note": "맞는 아이콘이 없다 — 다른 영어 낱말(뜻이 같은 말·더 일반적인 말)로 다시 찾는다"}
+    return {"ok": True, "icons": found}
 
 
 @mcp.tool()
@@ -6166,17 +6416,33 @@ def wb_design_skill(name: str = "", file: str = "") -> dict:
     if run is None:
         return {"ok": False, "error": "자동 실행 밖"}
     found = designskills.find(settings, run, run.get("agent") or "claude")
-    if not found:
-        return {"ok": False, "error": "이 환경에 설치된 화면 디자인 스킬이 없다 — 툴킷 규칙대로 만든다"}
+    if not found:  # the toolkit's own skills are required — fetch them instead of telling the caller there are none
+        sk = designskills.ensure_defaults(settings)
+        found = designskills.find(settings, run, run.get("agent") or "claude") if sk["ok"] else []
+        if not found:
+            return {"ok": False, "error": (sk.get("error") or "디자인 스킬을 찾지 못함") + " — 네트워크를 확인하고 앱의 설치 화면에서 받는다"}
     if not name:
-        return {"ok": True, "skills": [{"name": x["name"], "description": x["description"]} for x in found]}
+        return {"ok": True, "skills": [{"name": x["name"], "description": x["description"], **({"default": True} if x.get("default") else {})}
+                                       for x in found],
+                **({"note": "default=true 는 툴킷 기본 스킬이다 (실제 제품 화면과 섞은 블라인드 순위 실험에서 가장 높았다)"}
+                   if any(x.get("default") for x in found) else {})}
     pick = next((x for x in found if x["name"] == name), None)
     if pick is None:
         return {"ok": False, "error": f"그 이름의 디자인 스킬이 없다: {name}", "skills": [x["name"] for x in found]}
     out = designskills.read(pick, file)
     if out.get("ok"):
         inbox.log(settings, run["id"], "design_skill", skill=pick["name"], file=out["file"])
+        out["environment"] = _SKILL_ENV_STUDIO if os.environ.get("BEOM_WORKBENCH_ROLE") == "studio" else _SKILL_ENV
     return out
+
+
+# 스킬은 사람과 대화하며 셸을 쓰는 하네스를 전제로 쓰였다 — 이 환경에서 그대로 따를 수 없는 단계를 어떻게 하는지 함께 건넨다
+# (실험: 이 안내를 붙인 스킬 갈래들이 스킬의 '먼저 사용자에게 묻기'·스크립트 단계에서 멈추지 않고 시안을 끝까지 만들었다)
+_SKILL_ENV_STUDIO = ("이 환경: 셸·스크립트·외부 서비스를 쓸 수 없다 — 스킬의 그런 단계는 건너뛰고 지침 글로 판단한다. 사용자에게 묻거나 승인을 "
+                     "기다리지 않는다 (디자이너는 사람과 대화하지 않는다). brief 가 정한 것만 스킬보다 우선하고, 그 밖의 색·바탕·테마는 스킬의 기준으로 "
+                     "판단한다. 스킬 폴더의 다른 글은 file 로 읽는다 (scripts/ 의 실행 파일은 설치하지 않았다).")
+_SKILL_ENV = ("이 환경: 스킬이 사용자에게 묻는 단계는 툴킷의 질문 카드로 묻는다. 스킬이 돌리라는 스크립트는 설치하지 않았다 (지침 글만 건넨다) — "
+              "그 단계의 확인은 툴킷 도구(wb_screen_shot·wb_design_check·wb_design_review)로 한다. 스킬 폴더의 다른 글은 file 로 읽는다.")
 
 
 @mcp.tool()
@@ -6191,16 +6457,20 @@ def wb_design_review(looks: list[str]) -> dict:
         return {"ok": False, "error": "자동 실행 밖"}
     if not screens.available():
         return {"ok": False, "error": "이 설치에는 화면 엔진이 없어 시안을 찍지 못함"}
+    if (stop := _budget_refusal(run, "디자인 리뷰")):
+        return stop
     root = Path(run["target_root"]).resolve()
+    if len(looks or []) > 4:  # 리뷰어 한 번이 견주어 보는 시안 수 — 넘는 것을 말없이 빼면 그 시안이 '리뷰 안 받음'으로 계획에서 돌아왔다
+        return {"ok": False, "error": f"시안은 한 번에 4개까지 리뷰한다 (지금 {len(looks)}개) — 나눠서 부른다: {', '.join(map(str, looks[4:]))} 는 다음 호출로"}
     files, bad = [], []
-    for rel in (looks or [])[:4]:
+    for rel in (looks or []):
         f = (root / str(rel)).resolve()
         if f.suffix.lower() in (".html", ".htm") and f.is_file() and f.is_relative_to(root / ".beom"):
             files.append(f)
         else:
             bad.append(str(rel))
     if not files:
-        return {"ok": False, "error": "시안은 대상 폴더 .beom/ 안의 HTML 이어야 함: " + ", ".join(bad[:4])}
+        return {"ok": False, "error": "시안은 대상 폴더 .beom/ 안의 HTML 이어야 함: " + ", ".join(_upto(bad, 4))}
     out_dir = root / ".beom" / "looks"
     with screens.serve_folder(root) as srv:
         pages = []
@@ -6232,6 +6502,39 @@ def wb_design_review(looks: list[str]) -> dict:
                      "것으로 낸다 (리뷰를 " + str(designreview.MAX_ROUNDS) + "번 받아도 못 넘으면 점수와 함께 낸다 — 사용자가 카드에서 본다)")}
 
 
+def _budget_left(run: dict) -> float | None:
+    """What is left of the run's cost cap (dollars) — None when there is no cap. Counted the way the runner counts it between rounds
+    (runner._over_budget): from the moment the person last pressed continue (cost_base)."""
+    from beom_workbench.core import rounds
+    try:
+        cap = float(rounds.get(settings).get("cost_budget_usd") or 0)
+    except Exception:  # noqa: BLE001 — a broken rules file leaves the run as it was (no cap)
+        return None
+    if not cap:
+        return None
+    r = inbox.load_run(settings, run["id"]) or run
+    return cap - (float(r.get("cost_usd") or 0) - float(r.get("cost_base") or 0))
+
+
+def _budget_refusal(run: dict, what: str) -> dict | None:
+    """A paid toolkit step (reviewer, design studio) does not start once the cap is spent. The runner measures the cap only between
+    rounds, so one round could overshoot it by half (trial: cap $25, stopped at $37.32 — the studio alone spent about $20 inside one
+    round). A step already running is left to finish; the round then ends and the runner stops with its usual budget note."""
+    left = _budget_left(run)
+    from beom_workbench.core import rounds
+    try:
+        tcap = int(rounds.get(settings).get("token_budget_k") or 0) * 1000
+    except Exception:  # noqa: BLE001
+        tcap = 0
+    r = inbox.load_run(settings, run["id"]) or run
+    tokens_out = bool(tcap) and int(r.get("tokens") or 0) - int(r.get("token_base") or 0) >= tcap  # 토큰 상한 (모든 에이전트)
+    if (left is None or left > 0) and not tokens_out:
+        return None
+    return {"ok": False, "budget": True,
+            "error": f"{'비용' if left is not None and left <= 0 else '토큰'} 상한에 닿아 {what}을(를) 시작하지 않았다 — 하던 일을 저장된 상태로 두고 이번 응답을 끝낸다 (인계하지 않는다). "
+                     "사용자가 '이어서'를 누르면 상한을 다시 세고 이 단계부터 이어 간다"}
+
+
 def _add_review_cost(run: dict, cost: float) -> None:
     try:
         inbox.update_run(settings, run["id"], lambda r: r.update(cost_usd=round(float(r.get("cost_usd") or 0) + float(cost), 4)))
@@ -6246,7 +6549,7 @@ def wb_design_studio(brief: str) -> dict:
     참고 화면만 가진다)가 방향이 다른 핵심 화면 넷을 그리고, 독립 리뷰어가 아트 디렉터처럼 둘을 고르고, 고른 방향마다 디자인 시스템
     (색 역할·글자·간격 단계·부품, *-system.css)을 세워 화면을 다시 그리며 리뷰 기준을 넘을 때까지 다듬는다 (수십 분 걸린다).
     brief: 디자이너에게 줄 요약 — 무엇을 하는 앱인지, 쓰는 사람, 핵심 화면과 그 화면의 정보·단추, 사용자가 정한 것(형태·데이터), 참고 사례에서
-    본 점. 참고 화면은 먼저 wb_design_refs 로 찍어 둔다 (스튜디오가 그 그림을 쓴다).
+    본 점. 핵심 화면·기능은 계획에 낼 것과 같은 목록이다 (설계가 정하고 시안은 모습을 입힌다 — brief 에 없는 기능은 그리지 않는다). 참고 화면은 먼저 wb_design_refs 로 찍어 둔다 (스튜디오가 그 그림을 쓴다).
     결과 looks 를 점수 높은 순으로 계획의 '디자인 방향' 결정 looks 에 붙인다. 구현은 고른 시안의 *-system.css 를 프로젝트의 디자인 토큰
     파일로 그대로 가져가 쓴다."""
     import threading
@@ -6258,19 +6561,37 @@ def wb_design_studio(brief: str) -> dict:
         return {"ok": False, "error": "이 설치에는 화면 엔진이 없어 디자인 스튜디오를 돌리지 못함 — 시안을 직접 만든다"}
     if len(str(brief or "").strip()) < 40:
         return {"ok": False, "error": "brief 가 너무 짧다 — 무엇을 하는 앱인지, 쓰는 사람, 핵심 화면과 그 정보·단추, 정한 것을 적는다"}
+    if (stop := _budget_refusal(run, "디자인 스튜디오")):
+        return stop
     refs = [{"url": u, "shot": s} for u, s in _design_refs(run, own=True)["shots"].items()]
+    # 견줄 화면을 찍으려면 웹에 접속한다 — 묻는 규칙이면 스튜디오를 시작하기 전에 한 번 묻는다. 시작한 뒤 리서처가 물으면 그 카드에 답이 올 때까지
+    # 리서처가 멈추고, 같은 단계의 다른 디자이너들이 함께 기다렸다 (실험). 거절하면 견줄 화면 없이 진행하고 리서처를 띄우지 않는다
+    web = _studio_web(run)
+    from beom_workbench.core import designskills
+    # the toolkit's design skills are required — fetched now if missing (a skill the person pinned counts as present)
+    sk = {"ok": True, "installed": False} if designskills.find(settings, run, run.get("agent") or "claude") else designskills.ensure_defaults(settings)
+    if not sk["ok"]:
+        return {"ok": False, "error": sk["error"] + " — 디자인 스킬 없이는 스튜디오를 돌리지 않는다. 네트워크를 확인하고 다시 부르거나 앱의 설치 화면에서 받는다"}
+    if sk["installed"]:
+        inbox.log(settings, run["id"], "note", text="기본 디자인 스킬이 없어 받았다 (잠금 파일의 고정 커밋, 체크섬 확인)")
     done = threading.Event()
 
-    def beat():  # 진행 표시 — 앱 화면에 보이고, 실행기는 툴킷이 일하는 중이라 무응답으로 끊지 않는다
+    def beat():  # 진행 표시 — 앱 화면에 보인다 (라운드 감시가 이 시간을 세지 않는 것은 도구 서버가 모든 도구 호출에 다는 표시로 — server._in_flight)
         n = 0
         while not done.wait(120):
             n += 2
             inbox.log(settings, run["id"], "activity", text=f"디자인 스튜디오가 시안을 만드는 중 ({n}분째)")
     threading.Thread(target=beat, daemon=True).start()
     inbox.log(settings, run["id"], "design_studio", step="begin")  # 이 사이에 찍힌 참고 화면은 스튜디오 디자이너의 것 (_design_refs own)
+    from beom_workbench.common.response import ToolError
     try:
-        res = designstudio.run_studio(settings, run, str(brief), refs,
+        res = designstudio.run_studio(settings, run, str(brief), refs, web=web, budget=_budget_left(run),
                                       log=lambda step, **d: inbox.log(settings, run["id"], "design_studio", step=step, **d))
+    except ToolError as e:  # a capture or other toolkit step failed — say what the designers already made, as a failed step does
+        work = Path(run["target_root"]).resolve() / ".beom" / "design"
+        made = sorted(f.name for f in work.glob("*.html")) if work.is_dir() else []
+        res = {"ok": False, "error": str(e) + (f" — 이 스튜디오가 만든 시안은 {work.as_posix()} 에 남아 있다 ({', '.join(made)}). 다시 부르면 "
+                                               "이 시안을 지우고 처음부터 다시 만든다" if made else "")}
     finally:
         done.set()
         inbox.log(settings, run["id"], "design_studio", step="end")
@@ -6282,6 +6603,7 @@ def wb_design_studio(brief: str) -> dict:
     inbox.log(settings, run["id"], "design_review", looks=[
         {"label": Path(x["file"]).stem, "overall": x["overall"], "bar": x.get("bar") or 0, "scores": x.get("scores") or {},
          "verdict": x["verdict"], "fixes": x["fixes"],
+         **({"standing": x["standing"], "bench_n": x.get("bench_n")} if x.get("standing") is not None else {}),
          "file": x["file"],
          "fp": designreview.fingerprint([root / x["file"]]), "by": "studio"} for x in res["looks"]])
     bench_urls = [b["url"] for b in res.get("bench") or [] if b.get("url")]
@@ -6290,7 +6612,39 @@ def wb_design_studio(brief: str) -> dict:
                     "붙이고 선택지 이름은 각 시안의 name 으로"
                     + (". 그 결정의 refs 에 견줄 실제 제품 화면 " + ", ".join(map(repr, bench_urls)) + " 을 넣는다 — 사용자가 시안을 실제 제품 옆에서 본다"
                        if bench_urls else "")
-                    + ". 시안을 다시 손대면 리뷰를 다시 받아야 한다. 구현은 고른 시안의 system 파일을 그대로 쓴다"}
+                    + ". 시안을 다시 손대면 리뷰를 다시 받아야 한다. 구현은 고른 시안의 system 파일을 그대로 쓴다"
+                    + (" — 시안의 parts 폴더(공개 부품 라이브러리 Basecoat 의 스타일 팩 CSS·스크립트·MIT 라이선스)도 프로젝트의 정적 파일로 함께 옮기고 "
+                       "화면은 시안과 같은 부품 마크업을 쓴다 (React 같은 프레임워크 프로젝트면 같은 부품인 shadcn/ui 를 쓰고 그 색 변수를 system 파일의 "
+                       "색 역할에 잇는다). 계획의 의존성·라이선스 고지에 그 라이브러리를 적는다" if any(x.get("parts") for x in res["looks"]) else "")
+                    + (". request_notes 는 리뷰어가 요청 자체에 단 의견이다 (시안을 고쳐서는 풀 수 없다) — 계획의 그 결정 설명에 그대로 적어 "
+                       "사용자가 요청을 바꿀지 정하게 한다" if res.get("request_notes") else ""),
+            **({"request_notes": res["request_notes"]} if res.get("request_notes") else {})}
+
+
+def _studio_web(run: dict) -> bool:
+    """디자인 스튜디오가 견줄 화면을 찍어도 되나 — 웹 규칙이 '묻기'면 지금 한 번 묻는다 (스튜디오 시작 전, 메인 에이전트가 이 답을 기다린다).
+    허락하면 이 작업 동안 공개 페이지 읽기를 다시 묻지 않는다. 거절하면 그 뜻을 기록해 리서처의 찍기가 다시 묻지 않게 한다."""
+    decision = inbox.decide(run, "web")
+    if decision == "refuse":
+        return False
+    if decision == "allow" or WEB_READ in (run.get("always_allow") or []):
+        return True
+    ans = inbox.ask(settings, run["id"], "permission", {
+        "summary": f"디자인 스튜디오가 견줄 실제 제품 화면을 찾아 찍습니다 (웹 접속 — {WEB_READ_NOTE})",
+        "tool": "mcp:wb_design_studio", "input": {}, "permission_kind": "web"})
+    if not ans.get("allow"):
+        inbox.update_run(settings, run["id"], lambda r: r.update(studio_web_declined=True))
+        inbox.log(settings, run["id"], "design_refs_declined", urls=[])
+        return False
+    inbox.allow_always(settings, run["id"], WEB_READ)
+    if ans.get("always"):
+        inbox.allow_always(settings, run["id"], "web")
+    return True
+
+
+def _public_url(url: str) -> bool:
+    from beom_workbench.core import docs
+    return docs.public_url(url)
 
 
 @mcp.tool()
@@ -6308,11 +6662,17 @@ def wb_design_refs(urls: list[str], mobile: bool = False) -> dict:
     picks = [u for u in (urls or [])[:4] if re.match(r"^https?://[^\s/]+", str(u))]
     if not picks:
         return {"ok": False, "error": "urls 에 http(s) 주소를 1~4개"}
+    private = [u for u in picks if not _public_url(u)]
+    picks = [u for u in picks if u not in private]
+    if not picks:
+        return {"ok": False, "error": "공개 인터넷 주소가 아니다 (사설·내부 주소이거나 이름을 풀 수 없음): " + ", ".join(_upto(private, 4))}
     if not screens.available():
         return {"ok": False, "error": "이 설치에는 화면 엔진(PySide6)이 없음 — 참고 서비스는 웹 검색 결과의 설명으로만 본다"}
     decision = inbox.decide(run, "web")
     if decision == "refuse":
         return {"ok": False, "error": "규칙상 웹 접속이 허용되지 않음 — 아는 범위에서 참고 서비스를 적는다"}
+    if run.get("studio_web_declined") and WEB_READ not in (run.get("always_allow") or []):
+        return {"ok": False, "error": "사용자가 이 작업의 참고 화면 찍기를 거절함 — 아는 범위에서 참고 서비스를 적는다"}
     if decision == "ask" and WEB_READ not in (run.get("always_allow") or []):
         ans = inbox.ask(settings, run["id"], "permission", {
             "summary": f"참고 화면 찍기 (웹 접속 — {WEB_READ_NOTE}): " + ", ".join(picks), "tool": "mcp:wb_design_refs", "input": {"urls": picks},
@@ -6398,7 +6758,7 @@ def wb_browser_capture(urls: list[str], mobile: bool = False) -> dict:
     allowed = [h["host"] for h in browser_auth.hosts(settings)]
     blocked = [u for u in picks if browser_auth.cookies_for(settings, u) is None]
     if blocked:
-        return {"ok": False, "error": "로그인 허락된 사이트가 아님: " + ", ".join(blocked[:3]),
+        return {"ok": False, "error": "로그인 허락된 사이트가 아님: " + ", ".join(_upto(blocked, 3)),
                 "allowed_hosts": allowed,
                 "next": "사용자에게 묻는다(wb_person_ask): 앱 오른쪽 '브라우저'에서 그 사이트에 로그인한 뒤 '에이전트가 이 사이트 화면을 찍어도 됨'을 "
                         "눌러 달라고. 허락 전에는 소스(화면 파일·공통 부품)로 구조를 따른다"}

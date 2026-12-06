@@ -30,7 +30,8 @@ MCP_TOOL_SEC = 24 * 3600  # wb_person_ask·wb_action_approve 는 사람이 답�
 def _mcp_server(settings, run: dict) -> dict:
     # 사용자가 정한 툴킷 설정(BEOM_WORKBENCH_* — 엔진 경로·격리 기록 위치·시간 제한 등)을 도구 서버에 그대로 넘긴다.
     # Codex 는 도구 서버를 여기 적은 환경 변수로만 띄워서, 넘기지 않으면 설정이 무시된다 (예: 격리 기록이 기본 위치로 감)
-    env = {k: v for k, v in os.environ.items() if k.startswith("BEOM_WORKBENCH_") and k != "BEOM_WORKBENCH_RUN"}
+    # 실행 id·역할(스튜디오 디자이너 등)은 띄우는 쪽이 정한다 — 부모 프로세스의 값을 물려주지 않는다
+    env = {k: v for k, v in os.environ.items() if k.startswith("BEOM_WORKBENCH_") and k not in ("BEOM_WORKBENCH_RUN", "BEOM_WORKBENCH_ROLE")}
     env.update({"BEOM_WORKBENCH_RUN": run["id"], "BEOM_WORKBENCH_HOME": str(settings.home)})
     return {"command": sys.executable, "args": ["-m", "beom_workbench.main"], "env": env}
 
@@ -535,6 +536,11 @@ class ClaudeCode(Agent):
         env["CLAUDE_CODE_ENTRYPOINT"] = "sdk-cli"
         # 파일 되돌리기용 사본(~/.claude/file-history)을 만들지 않는다 — 툴킷이 자기 체크포인트로 되돌린다 (사용자 쪽에 남는 기록을 줄인다)
         env["CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING"] = "1"
+        # 툴킷 도구의 설명은 필요할 때 싣는다 (ToolSearch) — 이름만 먼저 보이고 부를 때 그 도구의 설명을 받는다. 요청 모드 도구 47개의
+        # 설명이 매 호출 앞에 실려 시작 맥락이 커졌다 (잰 값: 44,234 → 11,789 토큰, 규칙 글 빼고). 'auto' 는 기억 한도의 10% 를 넘을 때만
+        # 미루는데, 1M 모델에서는 한 번도 미루지 않았다. 권한 확인 도구(--permission-prompt-tool)는 미뤄도 그대로 불린다 (확인함).
+        # 규칙 글은 도구를 mcp__beom-workbench__wb_* 이름으로 부르므로 에이전트는 무엇을 찾을지 안다. 사용자가 정한 값이 있으면 그대로
+        env.setdefault("ENABLE_TOOL_SEARCH", "true")
         env.pop("CLAUDECODE", None)
         env.setdefault("MCP_TIMEOUT", str(MCP_STARTUP_SEC * 1000))
         env.setdefault("MCP_TOOL_TIMEOUT", str(MCP_TOOL_SEC * 1000))
@@ -551,7 +557,13 @@ class ClaudeCode(Agent):
         if t == "assistant":
             out = []
             sub = bool(ev.get("parent_tool_use_id"))  # 하위 에이전트(Task·Agent)의 글 — 사용자에게 하는 말이 아니다 (영어 보고 등)
-            u = (ev.get("message") or {}).get("usage") or {}
+            msg = ev.get("message") or {}
+            u = msg.get("usage") or {}
+            # every call of the round, sub-agents too — the runner counts turns and spending in the round (core.meter): --max-turns
+            # counts the main agent only, and Claude Code tells the cost only at the end. A message with neither an id nor usage is
+            # not a model call record (nothing to count, and copies of it could not be told apart)
+            if msg.get("id") or u:
+                out.append({"kind": "turn", "id": msg.get("id"), "sub": sub, "usage": u, "model": msg.get("model")})
             if u and not sub:  # 이 호출이 실은 대화 전체의 크기 — 길어지면 다음 라운드를 새 대화로 시작한다 (실행기)
                 n = int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0)
                 if n:
@@ -578,7 +590,7 @@ class ClaudeCode(Agent):
                 out.append({"kind": "context", "window": max(windows)})
             out.append({"kind": "result", "ok": not ev.get("is_error"), "subtype": ev.get("subtype"),
                         "session_id": ev.get("session_id"), "cost_usd": ev.get("total_cost_usd"), "turns": ev.get("num_turns"),
-                        "usage": ev.get("usage"), "text": (ev.get("result") or "")[:2000]})
+                        "usage": ev.get("usage"), "models": ev.get("modelUsage"), "text": (ev.get("result") or "")[:2000]})
             return out
         return []
 
@@ -985,7 +997,9 @@ class GeminiCLI(Agent):
         d = inbox.run_dir(settings, run["id"]) / "agent"
         d.mkdir(parents=True, exist_ok=True)
         conf = d / "gemini-settings.json"
-        conf.write_text(json.dumps({"mcpServers": {MCP_NAME: {**_mcp_server(settings, run), "trust": True}}},
+        # timeout: Gemini CLI ends a tool call after 10 minutes by default — a person's answer (wb_person_ask), a long test (wb_task) or a
+        # review would be cut and the agent would carry on as if it failed. Same allowance as Claude (MCP_TOOL_TIMEOUT) and Codex.
+        conf.write_text(json.dumps({"mcpServers": {MCP_NAME: {**_mcp_server(settings, run), "trust": True, "timeout": MCP_TOOL_SEC * 1000}}},
                                    ensure_ascii=False), encoding="utf-8")
         argv = [*self.base(), "-p", "표준 입력의 지시를 따른다.", "-o", "stream-json", "--approval-mode", "auto_edit",
                 "--allowed-mcp-server-names", MCP_NAME]

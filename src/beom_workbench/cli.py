@@ -451,6 +451,8 @@ def _run(args: argparse.Namespace) -> Any:
                             recovery="--answer app 으로 앱에서 답하거나, 터미널에서 직접 실행")
         if args.resume:
             run_id = args.resume
+            if not args.create_only:
+                runner.human_continue(settings, run_id)  # same as the app's continue — the stop note promises a fresh budget
             if args.sandbox is not None:
                 from beom_workbench.core import inbox, sandbox
 

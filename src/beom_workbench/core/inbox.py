@@ -246,7 +246,7 @@ class _RunLock:
                         self.path.unlink(missing_ok=True)  # 잡은 쪽이 죽었다
                         continue
                 except OSError:
-                    continue
+                    pass  # 시각을 읽지 못했다 (막 지워짐·잠김) — 쉬지 않고 다시 돌면 시간 제한도 보지 않고 끝없이 돌았다
                 if time.monotonic() > end:
                     raise ToolError("timeout", "실행 상태 파일 잠금을 얻지 못함") from None
                 time.sleep(0.02)
@@ -269,13 +269,6 @@ def update_run(settings: Settings, run_id: str, fn) -> dict:
         fn(run)
         save_run(settings, run)
         return run
-
-
-def _mtime(f: Path) -> int:
-    try:
-        return f.stat().st_mtime_ns
-    except OSError:
-        return 0
 
 
 class _Reads(dict):

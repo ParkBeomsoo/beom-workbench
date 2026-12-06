@@ -97,7 +97,7 @@ beom-workbench doctor
 
 # 3. エンジンのインストール — まず計画だけを確認し、選んだものだけをインストール
 beom-workbench setup --languages python typescript
-beom-workbench setup --apply codebase-memory-mcp ast-grep joern design-detector lsp:python lsp:typescript coverage
+beom-workbench setup --apply codebase-memory-mcp ast-grep joern design-detector design-skills lsp:python lsp:typescript coverage
 ```
 
 - `setup` はオプションなしで実行すると **計画だけ** を表示し、何も変更しません。`--apply` に指定したものだけをインストールします。

@@ -18,6 +18,8 @@ import re
 from pathlib import Path
 
 from beom_workbench.common.response import ToolError
+from beom_workbench.common.listing import upto as _upto  # noqa: E402
+
 
 DOCS = {
     "기획서.md": ["요약", "목표", "참고", "사용자", "기능", "요구사항", "지표", "범위", "질문"],
@@ -136,7 +138,7 @@ def open_question_gaps(plan: str) -> list[tuple[str, str]]:
             continue
         empty = [r[0].strip("* ") for r in qrows if len(r) <= col or not r[col].strip(" -—")]
         if empty:
-            out.append(("open_question_unchecked", "열린 질문의 '확인한 곳'이 빈 줄: " + ", ".join(empty[:8])
+            out.append(("open_question_unchecked", "열린 질문의 '확인한 곳'이 빈 줄: " + ", ".join(_upto(empty, 8))
                         + " — 답을 찾아본 문서·코드(파일:줄)·DB 조회·웹 주소를 적는다. 찾아서 알 수 있으면 질문으로 남기지 말고 확정해 쓴다"))
     return out
 
@@ -180,7 +182,8 @@ STATES = {"기본": ("기본", "초기", "평소"), "빈": ("빈", "비어", "�
           "오류": ("오류", "에러", "실패"), "로딩": ("로딩", "불러오", "확인 중", "처리 중", "저장 중", "기다리는 중")}
 NO_SCREEN = "화면 없음"   # 기획서 요구사항 줄에 '(화면 없음)' — 자동 처리·서버 규칙처럼 화면이 없는 요구사항
 STATUSES = ("그대로 따름", "변경", "신규(추천)", "외부 규격", "가정(기존 문서 없음)", "사용자 결정")
-_EXT_CITE = re.compile(r"https?://|\d+\s*쪽|\d+\s*p\b|절|가이드|문서|규격서|레퍼런스|reference|guide|docs?", re.I)
+# 외부 규격의 출처 — 찾아갈 수 있는 위치(주소·쪽·절·조)가 있어야 한다. '문서'·'가이드' 같은 낱말만 있으면 어느 문서인지 모른다
+_EXT_CITE = re.compile(r"https?://|\d+\s*쪽|\bp\.?\s*\d+|\d+\s*p\b|§\s*\d|\d+(?:\.\d+)*\s*절|제\s*\d+\s*조|\b(?:section|sec\.|chapter|clause)\s*\d", re.I)
 # 기획서 글자 수 상한 (공백·마크다운 기호·링크 주소 빼고, 표 안 글자 포함) — '한두 화면'. 표를 빼고 세면 막지 못한다: 실제 기획서는
 # 글이 300~800자, 표가 1,500~3,000자였고 읽기 어렵다던 것은 표가 길어진 쪽이었다. 넘는 설명·규칙은 정책서·화면설계로
 PLAN_BODY_LIMIT = 3500
@@ -303,11 +306,11 @@ def requirements(target_root: str | Path) -> dict[str, str]:
         for r in rows:
             m = re.match(rf"\s*\**({_R}\d{{1,3}})\**\s*$", r[0]) if r else None
             if m and len(r) > 1:
-                reqs.setdefault(f"R{int(m.group(1)[1:])}", re.sub(r"<[^>]+>", "", r[1]).strip()[:160])
+                reqs.setdefault(f"R{int(m.group(1)[1:])}", re.sub(r"<[^>]+>", "", r[1]).strip())
     for line in plan.splitlines():
         m = re.match(rf"\s*[-*]\s+\**({_R}\d{{1,3}})\**[\s:.)—-]+(.+)", line)
         if m:
-            reqs.setdefault(f"R{int(m.group(1)[1:])}", re.sub(r"<[^>]+>|\*\*", "", m.group(2)).strip()[:160])
+            reqs.setdefault(f"R{int(m.group(1)[1:])}", re.sub(r"<[^>]+>|\*\*", "", m.group(2)).strip())
     return reqs
 
 
@@ -367,7 +370,7 @@ def checklist(target_root: str | Path) -> str:
     rows_q = [r for _, rows in _tables(_section(plan, "열린 질문") or _section(plan, "질문")) for r in rows if r and re.match(r"\s*\**Q\d", r[0])]
     if rows_q or qs:
         out += ["## 만들기 전에 정해야 할 것 (열린 질문)", ""]
-        out += [f"- [ ] {' — '.join(c for c in r if c)[:220]}" for r in rows_q] if rows_q else [f"- [ ] {q[:220]}" for q in qs[:20] if not q.startswith("|")]
+        out += [f"- [ ] {' — '.join(c for c in r if c)}" for r in rows_q] if rows_q else [f"- [ ] {q}" for q in qs if not q.startswith("|")]
         out.append("")
     secs = _screen_sections(scr)
     if secs:
@@ -463,7 +466,7 @@ def check(target_root: str | Path, policies: list[str] | None = None, changes: l
         if miss:
             bare.append(f"{c[0].strip()}({', '.join(miss)})")
     if bare:
-        problem("external_unverified", "외부 연동 확인 표에 출처가 없는 칸: " + "; ".join(bare[:6])
+        problem("external_unverified", "외부 연동 확인 표에 출처가 없는 칸: " + "; ".join(_upto(bare, 6))
                 + " — 공식 문서(시험 방법은 개발자 문서)를 열어 URL 을 적거나, 찾지 못했으면 '확인 못 함 — 찾아본 곳'으로 적는다")
     plan = texts["기획서.md"]
     for code, text in open_question_gaps(plan):
@@ -476,7 +479,7 @@ def check(target_root: str | Path, policies: list[str] | None = None, changes: l
     if policies and policy:
         heads = [h for h in policy.splitlines() if h.startswith("#")]
         if not any("기존 정책" in h for h in heads):
-            problem("no_policy_compare", "정책서.md 에 '기존 정책 대조' 절이 없음 — 대상 폴더의 정책·규칙 문서(" + ", ".join(policies[:4])
+            problem("no_policy_compare", "정책서.md 에 '기존 정책 대조' 절이 없음 — 대상 폴더의 정책·규칙 문서(" + ", ".join(_upto(policies, 4))
                     + ")를 인용해 그대로 따름·변경·신규(추천)과 상충 여부를 표로 쓴다")
     if policy and "|" not in policy:
         note("no_policy_table", "정책서.md 에 표가 없음 — 조건별 결과는 표(결정표)로 쓰면 개발·QA 가 그대로 확인할 수 있음")
@@ -516,7 +519,7 @@ def check(target_root: str | Path, policies: list[str] | None = None, changes: l
                      for n in re.findall(r"""(?:href|data-go)\s*=\s*["']?(?:[^"'>]*[\\/])?S(\d{1,3})(?![0-9])""", _read(p), re.I)
                      if f"S{int(n)}" not in known})
     if broken:
-        problem("broken_link", f"없는 화면으로 가는 링크: {', '.join(broken[:8])}")
+        problem("broken_link", f"없는 화면으로 가는 링크: {', '.join(_upto(broken, 8))}")
     if htmls and not any(re.search(r"""href\s*=\s*["']?(?:[^"'>]*[\\/])?S\d{1,3}""", _read(p), re.I) for p in htmls) and len(htmls) > 1:
         note("no_links", "화면끼리 이어지는 링크가 없음 — 버튼·메뉴를 <a href=\"S2-이름.html\"> 로 이으면 앱에서 눌러 보며 이동할 수 있음")
     # 보기 틀(sandbox) 안에서는 저장소가 막히고, 스크립트로 옮긴 화면은 보기가 모른다 — 에이전트 시험(일반 브라우저)과 달라진다
@@ -530,10 +533,10 @@ def check(target_root: str | Path, policies: list[str] | None = None, changes: l
     if wf.is_dir() and (wf / "_theme.css").is_file():
         plain = [p.name for p in htmls if "_kit.css" in _read(p) and "_theme.css" not in _read(p)]
         if plain:
-            problem("wireframe_no_product_look", "제품 모양(_theme.css)을 안 쓰는 화면: " + ", ".join(plain[:8])
+            problem("wireframe_no_product_look", "제품 모양(_theme.css)을 안 쓰는 화면: " + ", ".join(_upto(plain, 8))
                     + " — <link href=\"_kit.css\"> 바로 다음에 <link rel=\"stylesheet\" href=\"_theme.css\"> 를 넣는다")
     if bad_js:
-        problem("wireframe_storage_or_nav", "와이어프레임이 앱 보기에서 깨지는 것을 씀: " + ", ".join(bad_js[:8])
+        problem("wireframe_storage_or_nav", "와이어프레임이 앱 보기에서 깨지는 것을 씀: " + ", ".join(_upto(bad_js, 8))
                 + " — 화면 이동은 <a href>·data-go 로만(스크립트에서는 그 링크를 .click() 하거나 pv.go(\"S2-이름.html\")), "
                   "화면 사이 값은 pv.state.get/set 로만 (도우미 줄은 <head> 맨 앞에 그대로)")
     if screens_md and screens and not re.search(r"^\s*\|\s*S\s*\|[^\n]*기능", screens_md, re.M):
@@ -574,7 +577,7 @@ def check(target_root: str | Path, policies: list[str] | None = None, changes: l
         if miss:
             unmarked.append(f"{sid} {''.join(miss)}")
     if unmarked:
-        problem("missing_markers", "설명 번호가 와이어프레임에 없음: " + ", ".join(unmarked[:10])
+        problem("missing_markers", "설명 번호가 와이어프레임에 없음: " + ", ".join(_upto(unmarked, 10))
                 + " — 해당 요소 옆에 <span class=\"n\">①</span> 로 붙인다")
     # 정의 안 된 번호 — 다른 문서가 없는 질문·요구사항·화면·시나리오를 가리키면 읽는 사람이 따라갈 수 없다
     q_sec = _section(plan, "질문") if plan else ""
@@ -621,7 +624,7 @@ def check(target_root: str | Path, policies: list[str] | None = None, changes: l
         metrics = _section(body, "지표")
         found = list(dict.fromkeys(m.group(0) for m in _CAMEL.finditer(body.replace(metrics, " ") if metrics else body)))
         if found:
-            problem("plan_jargon", "기획서.md 에 코드 이름: " + ", ".join(found[:10])
+            problem("plan_jargon", "기획서.md 에 코드 이름: " + ", ".join(_upto(found, 10))
                     + " — 화면에 보이는 이름·사용자가 겪는 말로 바꾸고, 엔지니어링 세부는 정책서 '## 개발 참고' 절로")
     open_q = [l.strip() for l in q_sec.splitlines() if re.match(r"\s*([-*]|\d+\.)\s+", l)] + \
         [" | ".join(c) for c in _rows(q_sec) if any(x.strip("-—  ") for x in c)]
@@ -726,14 +729,14 @@ def _check_changes(roots: list, policy: str, problem) -> None:
             if not re.search(r":\d+|\b\d+\s*[-~]\s*\d+\s*행|\b\d+\s*행|L\d+", " ".join(c)):
                 unlined.append(Path(path).name)
     if unlined:
-        problem("dev_use_without_line", "개발 참고의 '사용'·'수정' 줄에 기존 코드의 줄 번호가 없음: " + ", ".join(unlined[:6])
+        problem("dev_use_without_line", "개발 참고의 '사용'·'수정' 줄에 기존 코드의 줄 번호가 없음: " + ", ".join(_upto(unlined, 6))
                 + " — 부를 함수·설정·고칠 곳의 파일:줄을 근거 칸에 적는다 (그 함수가 이번 용도에 맞는지 열어 본 뒤). 맞지 않으면 '새로'로")
     if untagged:
-        problem("change_without_reason", "기존 것을 바꾸는데 왜 바꾸는지 없는 줄: " + "; ".join(untagged[:6])
+        problem("change_without_reason", "기존 것을 바꾸는데 왜 바꾸는지 없는 줄: " + "; ".join(_upto(untagged, 6))
                 + " — '요청:'(사용자가 시킴 — 그 말을 인용) · '필요:'(안 바꾸면 이번 기능이 안 됨 — 어느 R 이 막히는지) · '제안:'(안 바꿔도 됨 "
                 "— 열린 질문 Q 로 묻고 추천은 그대로 둠) 중 하나로 적는다. 개발 참고의 '수정' 줄은 관련 R 번호로도 된다")
     if unasked:
-        problem("change_suggestion_unasked", "'제안'으로 바꾸는 줄에 열린 질문 번호가 없음: " + "; ".join(unasked[:6])
+        problem("change_suggestion_unasked", "'제안'으로 바꾸는 줄에 열린 질문 번호가 없음: " + "; ".join(_upto(unasked, 6))
                 + " — 안 바꿔도 되는 것은 기획서 '열린 질문·가정'에 Q 로 묻고(추천: 그대로 둠) 그 줄에 Q 번호를 적는다")
 
 
@@ -813,10 +816,10 @@ def _picture_rule_check(screens_md: str, wf_of: dict, problem, note) -> None:
         problem("picture_rule_uncovered", "'그림과 규칙 대조' 표에 없는 화면: " + ", ".join(missing)
                 + " — 그 화면의 예시 값이 규칙대로 보이는지 한 줄씩 (닿는 규칙이 없으면 '해당 없음')")
     if bad_val:
-        problem("picture_value_missing", "대조 표의 예시 값이 그림에 없음: " + "; ".join(bad_val[:6])
+        problem("picture_value_missing", "대조 표의 예시 값이 그림에 없음: " + "; ".join(_upto(bad_val, 6))
                 + " — 그림에 실제로 보이는 값을 적거나, 그림을 그 값으로 고친다")
     if bad_btn:
-        problem("picture_button_state", "대조 표와 그림의 단추 상태가 다름: " + "; ".join(bad_btn[:6])
+        problem("picture_button_state", "대조 표와 그림의 단추 상태가 다름: " + "; ".join(_upto(bad_btn, 6))
                 + " — 규칙대로라면 그림의 단추에 disabled 를 넣거나 켜고, 표도 그림과 같게")
 
 
@@ -842,7 +845,7 @@ def _user_decision_check(texts: dict, user_words: str, problem) -> None:
                 if not quotes or not any(_squash(q) in said for q in quotes):
                     bad.append(f"{name} '{(c[0] if c else '')[:30]}'")
     if bad:
-        problem("user_decision_unbacked", "'사용자 결정'인데 사용자의 말(요청·보낸 말·질문의 답)에서 찾을 수 없음: " + "; ".join(bad[:6])
+        problem("user_decision_unbacked", "'사용자 결정'인데 사용자의 말(요청·보낸 말·질문의 답)에서 찾을 수 없음: " + "; ".join(_upto(bad, 6))
                 + " — 사용자의 말을 따옴표로 그대로 인용한다. 사용자가 말하지 않았으면 '신규(추천)' 또는 '가정(기존 문서 없음)'과 열린 질문 Q 로")
 
 
@@ -868,13 +871,13 @@ def _check_compare(roots: list, policy: str, policies: list[str] | None, problem
             elif any(x.strip().startswith("가정") for x in c) and not _ids("Q", " ".join(c)):  # 상태 칸만 ('가정용 요금' 같은 말은 아님)
                 unasked.append((c[0] if c else "")[:40])
     if unasked:  # 가정은 확인된 규칙이 아니다 — 사용자가 답할 열린 질문(Q)으로 이어져야 정해진다
-        problem("assumption_unasked", "기존 정책 대조 표의 '가정' 줄에 열린 질문 번호가 없음: " + "; ".join(unasked[:5])
+        problem("assumption_unasked", "기존 정책 대조 표의 '가정' 줄에 열린 질문 번호가 없음: " + "; ".join(_upto(unasked, 5))
                 + " — 기획서 '열린 질문·가정' 절에 Q 로 묻고 그 줄에 Q 번호를 적는다 (추천안을 함께)")
     if ext_bare:
-        problem("external_without_source", "'외부 규격'인데 어느 문서인지 없는 줄: " + "; ".join(ext_bare[:5])
+        problem("external_without_source", "'외부 규격'인데 어느 문서인지 없는 줄: " + "; ".join(_upto(ext_bare, 5))
                 + " — 공식 문서 이름과 쪽·절(또는 주소)을 적는다. 열어서 확인하지 못한 값이면 '가정(기존 문서 없음)'과 Q 로")
     if odd:
-        problem("compare_status", "기존 정책 대조 표에 상태가 없는 줄: " + "; ".join(odd[:5])
+        problem("compare_status", "기존 정책 대조 표에 상태가 없는 줄: " + "; ".join(_upto(odd, 5))
                 + " — " + "·".join(f"'{s}'" for s in STATUSES) + " 중 하나로")
     if not follow:
         return
@@ -886,7 +889,7 @@ def _check_compare(roots: list, policy: str, policies: list[str] | None, problem
         return
     bare = [f[:50] for f in follow if not _cites(f, known, src["truncated"])]
     if bare:
-        problem("follow_without_source", "'그대로 따름'인데 기존 문서·코드를 인용하지 않은 줄: " + "; ".join(bare[:5])
+        problem("follow_without_source", "'그대로 따름'인데 기존 문서·코드를 인용하지 않은 줄: " + "; ".join(_upto(bare, 5))
                 + " — 문서 이름·절(또는 파일:줄)을 적거나, 근거가 없으면 '가정(기존 문서 없음)'으로")
 
 

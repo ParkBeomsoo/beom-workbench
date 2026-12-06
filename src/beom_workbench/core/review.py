@@ -34,7 +34,11 @@ EXT = {".py": "python", ".js": "javascript", ".jsx": "javascript", ".mjs": "java
        ".cs": "csharp", ".html": "web", ".jsp": "web", ".sql": "sql", ".xml": "sql"}
 MAX_DIFF = 60_000  # 리뷰어 한 번이 읽는 diff 길이 — 넘으면 파일 경계에서 나눠 여러 번 돌린다 (split_diff)
 MAX_REVIEWS = 4    # 한 번 부를 때 돌리는 리뷰어 수 (시간·비용 한도) — 넘는 묶음의 파일은 건너뛰고 이름으로 알린다 (unreviewed)
-TIMEOUT = 420
+# A reviewer call is judged by its progress, not by a clock: it is ended as stalled when its streamed output stops for IDLE seconds and
+# tried once more; one still working runs up to TIMEOUT. A fixed 420/240-second clock was set from sonnet reviews of 1-2 minutes — an opus
+# review of four brand boards took 274 s and was cut twice, failing the whole design studio after 15 minutes of designer work.
+IDLE = 150
+TIMEOUT = 1800
 
 PROMPT = """너는 이 저장소를 처음 보는 시니어 리뷰어다. 아래 diff 는 다른 개발자가 방금 만든 변경이다. 이 변경이 들여온 결함만 찾는다.
 
@@ -49,7 +53,8 @@ PROMPT = """너는 이 저장소를 처음 보는 시니어 리뷰어다. 아래
 - 같은 결함이 diff 의 여러 곳에 있으면 곳마다 따로 적는다 — 한 곳만 알리면 그곳만 고쳐진다.
 - 쓰이지 않게 들어온 것: 스타일 규칙이 어디에도 없는데 붙인 클래스, 부르는 곳이 없는 함수·상수, 같은 선택자를 나눠 정의한 규칙 — severity low.
 - 사용자 흐름: 필수 값을 고르지 않아도 눌리는 확인·제출 단추(눌렀다가 창이 닫히고 다시 뜨는 것 포함), 실패 뒤 입력한 값이 사라지는 것,
-  같은 화면·명령줄의 다른 동작은 결과를 알려 주는데 새 동작만 아무것도 알리지 않는 것 — medium.
+  같은 화면·명령줄의 다른 동작은 결과를 알려 주는데 새 동작만 아무것도 알리지 않는 것, 만들거나 고친 항목이 저장 뒤 목록에 보이지 않는 것
+  (그 화면에 남아 있는 검색어·거르기·쪽이 새 항목을 가린다) — medium.
 - 책임이 흩어진 곳: 한 기능의 상태(알림 상태·캐시 등)를 그 기능 모듈 밖의 다른 모듈이 직접 고친 곳 — 한쪽만 고쳐지기 쉽다, severity low.
 - 이름 사전(아래 intent 에 있을 때만): 이번에 새로 지은 이름이 사전에 약어가 있는 뜻을 다른 낱말로 쓴 곳 (예: 사전에 취소=cncl 인데
   cancelOrder) — 곳마다, severity low, "kind": "naming". 원래 있던 이름과 그 이름을 그대로 부르는 곳은 보지 않는다.
@@ -107,10 +112,66 @@ low = 거의 영향 없음.
 {diff}
 </diff>"""
 
+# The built screens get no designer's eye otherwise: the diff reviewer reads code, the design check measures (contrast, sizes,
+# overflow), and the design reviewer saw only the look. request5 handed over a mobile home that put today's classes above the list
+# the approved look led with, an attendance screen that made the user pick the class the home screen already knew, and a new student
+# hidden by the list's own filter — all clear on the screens, none in a diff or a measurement.
+SCREEN_PROMPT = """너는 이 제품을 처음 보는 시니어 제품 디자이너다. 아래 그림은 다른 사람이 방금 만든 제품의 실제 화면이다 (툴킷이 PC 1280px·휴대폰
+390px 로 찍었다). 코드는 코드 리뷰어가, 잴 수 있는 결함(대비·누르는 크기·가로 넘침·꺾인 글자)은 디자인 점검기가 이미 봤다 — 너는 화면을
+쓰는 사람의 눈으로만 보이는 결함을 찾는다. 그림을 모두 Read 로 열어 본다.
+
+<scope>
+- 고른 시안과 다른 곳 (아래 <look> 이 있을 때): 사용자가 고른 시안과 견주어, 만든 화면의 배치·정보의 순서와 무게·부품의 모습이 다른 곳 —
+  PC 와 휴대폰을 따로 견준다 (휴대폰에서 무엇이 먼저 오는가도). 시안에만 있고 계획에 없는 기능은 만들지 않은 것이 맞다 — 지적하지 않는다.
+  다른 곳은 high, "kind": "spec" (사용자는 그 시안을 보고 승인했다).
+- 핵심 과업: 계획의 기능을 화면에서 직접 해 본다고 생각한다 — 사용자가 가장 자주 하는 일이 가장 적은 동작으로 끝나는가. 화면이 이미 아는
+  것(오늘·지금·방금 고른 것)을 다시 고르게 하는 곳, 한 일의 결과가 그 자리에서 보이지 않는 곳, 좁은 화면에서 핵심 과업이 뒤로 밀린 곳 —
+  medium. 흐름은 화면 코드를 Read·Grep 으로 열어 확인한다 (그림 한 장으로 단정하지 않는다).
+- 마감: 사용자가 '덜 만든 화면'으로 읽는 것 — 디자인 시스템을 입히지 않아 브라우저 기본 모습으로 남은 부품, 줄 끝의 한 개만 다음 줄로 넘어간
+  묶음, 같은 줄에 놓인 부품끼리 높이·기준선이 다른 곳 — low.
+</scope>
+
+<do_not_report>
+- 취향 (색·글꼴·모양을 바꾸라는 것) — 모습은 고른 시안이 정했다.
+- 계획에 없는 기능·화면을 더하라는 것.
+- 디자인 점검기가 재는 것 (대비·누르는 크기·가로 넘침·잘림·글자 꺾임·글꼴).
+- 확신이 0.8 미만인 것.
+</do_not_report>
+
+<output>
+JSON 하나만 출력한다: {{"findings": [{{"severity": "high|medium|low", "file": "그 화면을 그리는 코드 파일 (Grep 으로 찾는다)", "line": 줄번호,
+"problem": "어느 화면·어느 크기에서 무엇이 어떤지 한 문장", "fix": "고치는 방법 한 문장", "confidence": 0.0~1.0, "kind": "spec (시안·계획과 다른 곳만 — 아니면 뺀다)"}}]}}
+결함이 없으면 {{"findings": []}}. 문장은 한국어로.
+</output>
+
+<intent>
+만들려던 것 — 사용자가 승인한 요구사항·계획·결정이다.
+{intent}
+</intent>
+
+<screens>
+만든 화면 (그림):
+{screens}
+</screens>
+{look}"""
+
+
+def build_screen_prompt(intent: str, screens: list[dict], look: dict | None, root: str | Path | None = None) -> str:
+    """screens: [{label, pc?, mobile?}] — 툴킷이 찍은 만든 화면. look: {name, html, pc?, mobile?} — 사용자가 고른 시안."""
+    lines = "\n".join(f"- {s['label']}: " + " · ".join(x for x in (f"PC {s['pc']}" if s.get("pc") else "",
+                                                                  f"휴대폰 {s['mobile']}" if s.get("mobile") else "") if x)
+                      for s in screens)
+    look_block = ""
+    if look:
+        pics = " · ".join(x for x in (f"PC {look['pc']}" if look.get("pc") else "", f"휴대폰 {look['mobile']}" if look.get("mobile") else "") if x)
+        look_block = (f"\n<look>\n사용자가 고른 시안 '{look.get('name')}': 파일 {look.get('html')}" + (f" · 그림 {pics}" if pics else "")
+                      + " — 그림이 없거나 휴대폰 모습이 궁금하면 시안 파일을 Read 로 열어 그 크기의 규칙(@media)을 읽는다.\n</look>")
+    return SCREEN_PROMPT.format(intent=intent_block(root, intent or "(요구사항·계획 기록 없음)", "intent-screens"), screens=lines, look=look_block)
+
 
 PLAN_PROMPT = """너는 이 제품을 처음 보는 시니어 기획 리뷰어다. 다른 기획자가 방금 만든 기획 패키지(아래 문서)를 근거와 견주어 검토한다.
 만든 사람의 대화·생각은 일부러 주지 않는다 — 문서와 근거만 본다. 문서는 Read 로 열고, 근거(규칙 문서·프로젝트 문서·코드)는 Read·Grep 으로,
-바깥 공식 문서는 WebFetch 로 직접 열어 확인한다.
+바깥 공식 문서는 mcp__beom-workbench__wb_fetch_doc(url) 로 열어 확인한다.
 
 <scope>
 - 근거 없는 단정: '그대로 따름'·'외부 규격'·'사용(기존 코드)'·숫자·문구가 인용한 문서·파일:줄·주소를 열어, 정말 그렇게 적혀 있는지 본다.
@@ -149,19 +210,38 @@ JSON 하나만 출력한다: {{"findings": [{{"severity": "high|medium|low", "fi
 </documents>"""
 
 
-def build_plan_prompt(docs: list[str], intent: str) -> str:
-    return PLAN_PROMPT.format(docs="\n".join(f"- {d}" for d in docs[:80]), intent=(intent or "(기록 없음)")[:12000])
+INTENT_INLINE = 12000  # 리뷰어 지시에 그대로 싣는 의도의 글자 수 — 넘으면 자르지 않고 파일로 두고 읽게 한다
+
+
+def intent_block(root: str | Path | None, intent: str, name: str) -> str:
+    """리뷰어에게 줄 의도 — 길면 앞부분만 싣고 뒤를 버리지 않는다 (요구사항 61번 뒤·결정·구조가 리뷰어에게 가지 않아 그것을 어긴 코드가
+    '문제 없음'으로 통과했다). 대상 폴더 .beom/review/ 에 전부 쓰고 처음부터 끝까지 읽으라고 알린다."""
+    text = intent or "(기록 없음)"
+    if len(text) <= INTENT_INLINE or not root:
+        return text
+    f = Path(root) / ".beom" / "review" / f"{name}.md"
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text, encoding="utf-8")
+    except OSError:
+        return text  # 파일을 못 쓰면 그대로 싣는다 (자르지 않는다)
+    return (f"의도가 길어 파일에 모두 두었다 ({len(text)}자) — {f.as_posix()} 를 처음부터 끝까지 Read 로 읽고 그것과 견준다. "
+            "읽지 않은 부분을 '문제 없음'으로 보지 않는다.")
+
+
+def build_plan_prompt(docs: list[str], intent: str, root: str | Path | None = None) -> str:
+    return PLAN_PROMPT.format(docs="\n".join(f"- {d}" for d in docs), intent=intent_block(root, intent, "plan-intent"))
 
 
 def plan_intent(settings, run: dict) -> str:
     """기획 리뷰어에게 줄 것 — 사용자의 말과 근거가 있는 곳(규칙·프로젝트 문서·기획 기준 폴더·첨부). 대화·생각은 넣지 않는다."""
     from beom_workbench.core import runner
     lines = [f"요청: {run.get('request') or ''}"]
-    lines += [f"사용자가 보낸 말: {m.get('text')}" for m in run.get("messages") or [] if m.get("text")][:10]
+    lines += [f"사용자가 보낸 말: {m.get('text')}" for m in run.get("messages") or [] if m.get("text") and not m.get("undone")]
     try:
         from beom_workbench.core import inbox
         evs = inbox.events(settings, run["id"])[0]
-        lines += ["질문의 답: " + json.dumps(e.get("answer"), ensure_ascii=False)[:400] for e in evs if e.get("kind") == "answer"][:12]
+        lines += ["질문의 답: " + json.dumps(e.get("answer"), ensure_ascii=False) for e in evs if e.get("kind") == "answer"]
     except Exception:  # noqa: BLE001
         pass
     lines.append(f"대상 폴더: {run.get('target_root')}")
@@ -171,13 +251,13 @@ def plan_intent(settings, run: dict) -> str:
     lines += runner._guides_lines(run.get("guides"))
     att = [str(a) for a in ((run.get("origin") or {}).get("attachments") or run.get("attachments") or [])]
     if att:
-        lines.append("첨부: " + ", ".join(att[:10]))
+        lines.append("첨부: " + ", ".join(att))
     return "\n".join(lines)
 
 
 def run_plan_review(settings, run: dict, docs: list[str]) -> dict:
     """기획 패키지 리뷰를 한 번 돌린다 → {"ok", "findings", "error"?}."""
-    return _run(settings, run, build_plan_prompt(docs, plan_intent(settings, run)), plan=True)
+    return _run(settings, run, build_plan_prompt(docs, plan_intent(settings, run), run.get("target_root")), plan=True)
 
 
 def languages(files: list[str]) -> list[str]:
@@ -189,10 +269,10 @@ def languages(files: list[str]) -> list[str]:
     return seen
 
 
-def build_prompt(diff: str, files: list[str], intent: str = "") -> str:
+def build_prompt(diff: str, files: list[str], intent: str = "", root: str | Path | None = None, name: str = "intent") -> str:
     langs = languages(files) or ["javascript"]
     checks = "\n".join(f"  · {lang}: {CHECKS[lang]}" for lang in langs if lang in CHECKS)
-    return PROMPT.format(checks=checks, diff=diff[:MAX_DIFF], intent=(intent or "(요구사항·계획 기록 없음)")[:12000])
+    return PROMPT.format(checks=checks, diff=diff[:MAX_DIFF], intent=intent_block(root, intent or "(요구사항·계획 기록 없음)", name))
 
 
 def _findings_json(text: str) -> dict | None:
@@ -232,14 +312,22 @@ def parse(text: str) -> list[dict] | None:
         if conf < 0.8 or sev not in ("high", "medium", "low"):
             continue
         out.append({"severity": sev, "file": str(f.get("file") or "")[:200], "line": f.get("line"),
-                    "problem": str(f.get("problem") or "")[:400], "fix": str(f.get("fix") or "")[:300], "confidence": round(conf, 2),
+                    "problem": _clip(f.get("problem"), 600), "fix": _clip(f.get("fix"), 400), "confidence": round(conf, 2),
                     **({"kind": str(f["kind"])} if str(f.get("kind") or "") in ("naming", "spec", "scope") else {})})
     order = {"high": 0, "medium": 1, "low": 2}
-    return sorted(out, key=lambda x: order[x["severity"]])[:12]
+    # 개수로 자르지 않는다 — 심각도 순으로 12개만 두면 중간·낮음의 요구사항·범위·이름 지적이 뒤로 밀려 관문이 묻지 않았다
+    return sorted(out, key=lambda x: order[x["severity"]])
 
 
-def _argv(settings, run: dict, prompt: str, out_file: Path, plan: bool = False) -> tuple[list[str], dict, str | None]:
-    """리뷰어 명령 — 실행의 에이전트 그대로, 읽기만. 표준 입력으로 줄 글(Codex)과 함께."""
+def _clip(text, limit: int) -> str:
+    t = " ".join(str(text or "").split())
+    return t if len(t) <= limit else t[:limit].rstrip() + " …(줄임)"
+
+
+def _argv(settings, run: dict, prompt: str, out_file: Path, plan: bool = False, stream: bool = False) -> tuple[list[str], dict, str | None]:
+    """리뷰어 명령 — 실행의 에이전트 그대로, 읽기만. 표준 입력으로 줄 글(Codex)과 함께.
+    stream: Claude prints its progress as it works (stream-json, with partial messages where the CLI has them) — so a caller can
+    tell a stalled reviewer from a slow one by whether output still grows."""
     from beom_workbench.core import agenthome, agents
     agent_id = run.get("agent") or "claude"
     agent = agents.get(agent_id)
@@ -247,8 +335,22 @@ def _argv(settings, run: dict, prompt: str, out_file: Path, plan: bool = False) 
     model = run.get("model") or ""
     if agent_id == "claude":
         env.update(agenthome.prepare(settings, "claude", run))
-        argv = [*agent.base(), "-p", "표준 입력의 리뷰 요청을 따른다.", "--output-format", "json", "--max-turns", "20",
-                "--allowedTools", "Read,Grep,Glob" + (",WebFetch" if plan else ""), "--no-session-persistence", *(["--model", model] if model else [])]
+        tools, extra = "Read,Grep,Glob", []
+        if plan and run.get("id"):
+            # 바깥 문서는 툴킷의 문서 받기(사설 주소 거절·웹 규칙)로만 — 경로 제한 없는 Read 와 아무 주소나 여는 WebFetch 가 같이 있으면
+            # 읽은 문서 속 숨은 지시로 로컬 파일을 주소에 실어 내보낼 수 있다
+            mcp_file = out_file.with_name(out_file.stem + "-mcp.json")
+            mcp_file.write_text(json.dumps({"mcpServers": {agents.MCP_NAME: agents._mcp_server(settings, run)}}, ensure_ascii=False),
+                                encoding="utf-8")
+            tools += ",mcp__beom-workbench__wb_fetch_doc"
+            # 문서 받기도 아무 공개 주소나 연다 — 그래서 읽기는 제품 폴더·툴킷 파일로 막는다 (스튜디오 디자이너와 같은 문지기)
+            from beom_workbench import hookgate
+            extra = ["--mcp-config", str(mcp_file), "--strict-mcp-config",
+                     *hookgate.scoped_settings(getattr(settings, "home", None), run.get("id"), out_file.parent)]
+        argv = [*agent.base(), "-p", "표준 입력의 리뷰 요청을 따른다.", *(["--output-format", "stream-json", "--verbose"]
+                  + (["--include-partial-messages"] if "--include-partial-messages" in agents._claude_flags(agent.exe) else [])
+                  if stream else ["--output-format", "json"]), "--max-turns", "20",
+                "--allowedTools", tools, *extra, "--no-session-persistence", *(["--model", model] if model else [])]
         return argv, env, prompt
     if agent_id == "codex":
         env.update(agenthome.prepare(settings, "codex", run))
@@ -264,23 +366,23 @@ def intent_of(settings, run: dict) -> str:
     새 함수 하나만 영어로 짓고 나머지는 약어로 지은 것을 넘겼다 (실험 189)."""
     lines = []
     if str(run.get("request") or "").strip():
-        lines.append("사용자 요청 원문: " + str(run["request"]).strip()[:1500])
+        lines.append("사용자 요청 원문: " + str(run["request"]).strip())
     said = [str(m.get("text") or "").strip() for m in run.get("messages") or []
             if m.get("delivered") and not m.get("undone") and m.get("from") not in ("edit", "decision", "approve_with") and str(m.get("text") or "").strip()]
     if said:
-        lines.append("진행 중에 사용자가 보낸 말: " + " / ".join(t[:300] for t in said[-6:]))
+        lines.append("진행 중에 사용자가 보낸 말: " + " / ".join(said))
     try:
         from beom_workbench.core import make, project
         conn, _ = project.load(settings, run["project_id"])
-        lines += [f"{r['id']} {r['text']}" for r in make.requirements(conn, run["port_id"])][:60]
+        lines += [f"{r['id']} {r['text']}" for r in make.requirements(conn, run["port_id"])]
     except Exception:  # noqa: BLE001 — 기록이 없어도 리뷰는 한다
         pass
     plan = run.get("plan") or {}
     if plan.get("summary"):
         lines.append("계획: " + str(plan["summary"]))
-    lines += [f"{i + 1}단계 {s.get('title')}" + (f" — 파일: {', '.join(map(str, s['files'][:12]))}" if s.get("files") else "")
-              for i, s in enumerate(plan.get("steps") or [])][:20]  # 파일까지 — 계획한 구조와 다른 곳에 둔 코드를 리뷰어가 견준다
-    lines += [f"결정 {d.get('topic')}: {d.get('choice')}" for d in plan.get("decisions") or []][:12]
+    lines += [f"{i + 1}단계 {s.get('title')}" + (f" — 파일: {', '.join(map(str, s['files']))}" if s.get("files") else "")
+              for i, s in enumerate(plan.get("steps") or [])]  # 파일까지 — 계획한 구조와 다른 곳에 둔 코드를 리뷰어가 견준다
+    lines += [f"결정 {d.get('topic')}: {d.get('choice')}" for d in plan.get("decisions") or []]
     if run.get("mode") == "reference":  # 원본과 결과가 갈리는 곳 — 케이스(expect)로 정해 승인받았어야 한다
         src = ""
         try:
@@ -295,7 +397,7 @@ def intent_of(settings, run: dict) -> str:
     for n in (g.get("naming") or []) if rulechoice.choice(run, "naming") != "free" else []:  # 사용자가 사전을 따르기로 했을 때만
         lines.append(f"이름 사전 {(g.get('texts') or {}).get(n) or n} — 이번에 새로 지은 이름(파일·테이블·컬럼·변수·화면 문구)이 이 사전을 따르는지 본다")
     lines += [f"구조 {x.get('path')}: {x.get('role')}" + (" (기존 공통 부품 — 그대로 씀)" if x.get("existing") else " (공통 부품)" if x.get("shared") else "")
-              for x in plan.get("structure") or []][:40]  # 코드 전에 정한 구조 — 다른 곳에 둔 코드·다시 만든 공통 부품을 견준다
+              for x in plan.get("structure") or []]  # 코드 전에 정한 구조 — 다른 곳에 둔 코드·다시 만든 공통 부품을 견준다
     return "\n".join(lines)
 
 
@@ -329,7 +431,7 @@ def new_names(diff: str) -> list[str]:
                 added += rx.findall(line[1:])
         else:
             old.update(re.findall(r"[A-Za-z_$][\w$-]*", line[1:] if line[:1] in "- " else line))
-    return [n for n in dict.fromkeys(added) if n not in old and n.lower() not in _NOT_NAMES and len(n) > 1][:60]
+    return [n for n in dict.fromkeys(added) if n not in old and n.lower() not in _NOT_NAMES and len(n) > 1]
 
 
 def _dict_words(run: dict) -> set[str]:
@@ -340,7 +442,7 @@ def _dict_words(run: dict) -> set[str]:
     for n in g.get("naming") or []:
         rel = (g.get("texts") or {}).get(n) or n
         try:
-            text = (root / rel).read_text(encoding="utf-8", errors="replace")[:400_000]
+            text = (root / rel).read_text(encoding="utf-8", errors="replace")  # 사전은 끝까지 — 뒤쪽 낱말을 못 읽으면 맞는 이름을 사전에 없다고 짚는다
         except OSError:
             continue
         words.update(w.lower() for w in re.findall(r"[A-Za-z][A-Za-z0-9]{0,23}", text))
@@ -367,8 +469,10 @@ def naming_checklist(run: dict, diff: str) -> str:
             "이름·사전에 없는 뜻이면 넘어간다): " + "; ".join(rows))
 
 
-def run_review(settings, run: dict, diff: str, files: list[str], others: list[str] | None = None) -> dict:
-    """리뷰어를 한 번 돌린다 → {"ok", "findings", "error"?, "langs"}. others: 코드가 아니라 diff 에 넣지 않은 바뀐 파일."""
+def run_review(settings, run: dict, diff: str, files: list[str], others: list[str] | None = None,
+               screens: list[dict] | None = None, look: dict | None = None) -> dict:
+    """리뷰어를 한 번 돌린다 → {"ok", "findings", "error"?, "langs"}. others: 코드가 아니라 diff 에 넣지 않은 바뀐 파일.
+    screens: 툴킷이 찍은 만든 화면 — 있으면 화면 리뷰어 하나를 코드 리뷰어와 함께 돌린다 (look: 사용자가 고른 시안)."""
     intent = intent_of(settings, run)
     if others:  # 실험 189: 계획의 README 단계를 'README 변경이 없다'고 잘못 짚었다 — diff 는 코드만 담는다
         intent += "\n이 diff 에 넣지 않은 바뀐 파일 (문서·설정 — 리뷰 대상은 아니지만 바뀌었다. '안 바꿨다'고 하지 않는다): " + ", ".join(others)
@@ -381,21 +485,28 @@ def run_review(settings, run: dict, diff: str, files: list[str], others: list[st
         names = naming_checklist(run, chunk)
         mine = [f for f in cut if f in _diff_files(chunk)]
         note = (f"\n이 묶음의 {', '.join(mine)} 는 diff 가 길어 뒤쪽이 이 리뷰에 없다 (없는 부분은 '문제 없음'이라 하지 않는다)." if mine else "")
-        return _run(settings, run, build_prompt(chunk, files, (names + "\n" if names else "") + intent + note))
+        # 이 묶음에 대한 알림(뒤쪽이 빠진 파일)을 맨 앞에 — 의도가 길어도 가장 먼저 읽힌다
+        body = (note.strip() + "\n" if note else "") + (names + "\n" if names else "") + intent
+        return _run(settings, run, build_prompt(chunk, files, body, run.get("target_root"), f"intent-{abs(hash(chunk)) % 10**8}"))
 
-    if len(run_now) == 1:
-        results = [one(run_now[0])]
-    else:
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=len(run_now)) as pool:
-            results = list(pool.map(one, run_now))
+    def on_screens() -> dict:
+        r = _run(settings, run, build_screen_prompt(intent, screens or [], look, run.get("target_root")))
+        for f in r.get("findings") or []:
+            f["screen"] = True  # 화면 리뷰어의 지적 — 인계 카드에서 코드 지적과 가른다
+        return r
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=len(run_now) + 1) as pool:
+        side = pool.submit(on_screens) if screens else None
+        results = list(pool.map(one, run_now))
+        shown = side.result() if side else None
     good = [r for r in results if r.get("ok")]
     unreviewed = [f for c in skipped for f in _diff_files(c)] + [f for c, r in zip(run_now, results) if not r.get("ok") for f in _diff_files(c)]
-    cost = round(sum(float(r.get("cost_usd") or 0) for r in results), 4)
+    cost = round(sum(float(r.get("cost_usd") or 0) for r in results + ([shown] if shown else [])), 4)
     if not good:  # 한 묶음도 못 봤다 — 깨끗한 리뷰로 세지 않는다
         return {**results[0], "cost_usd": cost}
     seen, merged = set(), []
-    for r in good:
+    for r in good + ([shown] if shown and shown.get("ok") else []):
         for f in r.get("findings") or []:
             key = (f.get("file"), f.get("line"), f.get("problem"))
             if key not in seen:
@@ -403,6 +514,10 @@ def run_review(settings, run: dict, diff: str, files: list[str], others: list[st
                 merged.append(f)
     merged.sort(key=lambda f: {"high": 0, "medium": 1}.get(f.get("severity"), 2))
     out = {"ok": True, "findings": merged, "cost_usd": cost, "langs": languages(files)}
+    if shown is not None:  # 화면 리뷰를 돌렸다 — 못 돌렸으면 그 까닭을 남긴다 ('화면 지적 없음'이 아니다)
+        out["screens"] = len(screens or [])
+        if not shown.get("ok"):
+            out["screen_error"] = str(shown.get("error") or "화면 리뷰어를 돌리지 못함")[:200]
     if unreviewed:
         out["unreviewed"] = list(dict.fromkeys(unreviewed))
     if cut:
@@ -435,24 +550,73 @@ def split_diff(diff: str, limit: int = MAX_DIFF) -> tuple[list[str], list[str]]:
     return chunks or [""], cut
 
 
-def _run(settings, run: dict, prompt: str, plan: bool = False, timeout: int | None = None) -> dict:
+def _result_of(stdout: str) -> dict:
+    """Claude's final result object — the whole output (--output-format json) or the last "result" line of a stream (stream-json)."""
+    try:
+        j = json.loads(stdout or "{}")
+        if isinstance(j, dict):
+            return j
+    except ValueError:
+        pass
+    for line in reversed((stdout or "").splitlines()):
+        try:
+            j = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(j, dict) and j.get("type") == "result":
+            return j
+    raise ValueError("no result in the reviewer's output")
+
+
+def _streams_progress(run: dict) -> bool:
+    """Whether this reviewer's output grows while it works: Claude with partial messages. Without them a stream carries whole messages
+    only, and one long turn (thinking plus a long verdict) would look stalled; Codex writes its answer to a file at the end."""
+    if (run.get("agent") or "claude") != "claude":
+        return False
+    from beom_workbench.core import agents
+    try:
+        return "--include-partial-messages" in agents._claude_flags(agents.get("claude").exe)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _run(settings, run: dict, prompt: str, plan: bool = False, timeout: int | None = None, idle: int | None = None) -> dict:
+    """One reviewer call, judged by progress where the agent shows it: ended as stalled when its output stops for `idle` seconds (IDLE by
+    default) and tried once more; `timeout` (TIMEOUT by default) caps the whole call. Without visible progress only the cap applies."""
+    idle = (idle or IDLE) if _streams_progress(run) else None
+    out = _run_once(settings, run, prompt, plan, timeout or TIMEOUT, idle)
+    if out.get("stalled"):
+        spent = float(out.get("cost_usd") or 0)  # the cut try's tokens were spent — keep its estimate in the call's cost
+        out = _run_once(settings, run, prompt, plan, timeout or TIMEOUT, idle)
+        out["cost_usd"] = round(float(out.get("cost_usd") or 0) + spent, 4)
+    return out
+
+
+def _run_once(settings, run: dict, prompt: str, plan: bool, timeout: int, idle: int | None) -> dict:
     from beom_workbench.core import agenthome
     tmp = Path(tempfile.mkdtemp(prefix="wb-review-"))
     out_file = tmp / "last.txt"
     try:
-        argv, env, stdin = _argv(settings, run, prompt, out_file, plan)
+        argv, env, stdin = _argv(settings, run, prompt, out_file, plan, stream=idle is not None)
     except RuntimeError as e:
         shutil.rmtree(tmp, ignore_errors=True)
         return {"ok": False, "error": str(e), "findings": []}
     agent_id = run.get("agent") or "claude"
+    from beom_workbench.core import procjob
+    from beom_workbench.core.runner import add_helper_tokens
     try:
-        cp = subprocess.run(argv, input=stdin, cwd=run["target_root"], env=env, capture_output=True, text=True, encoding="utf-8",
-                            errors="replace", timeout=timeout or TIMEOUT)
+        # The reviewer's whole process tree ends with the call (its tool server and anything it started): subprocess.run's limit stops
+        # only the direct child and then waits, with no limit, for pipes a grandchild may still hold (procjob.run)
+        done = procjob.run(argv, input=stdin.encode("utf-8") if isinstance(stdin, str) else stdin, cwd=run["target_root"], env=env,
+                           timeout=timeout or TIMEOUT, idle=idle)
+        cp = subprocess.CompletedProcess(argv, done.returncode, (done.stdout or b"").decode("utf-8", "replace"),
+                                         (done.stderr or b"").decode("utf-8", "replace"))
         text = out_file.read_text(encoding="utf-8", errors="replace") if out_file.is_file() else cp.stdout
         cost = 0.0
         if agent_id == "claude":  # 결과는 JSON — 글은 result, 비용은 total_cost_usd (실행 비용에 더한다)
             try:
-                j = json.loads(cp.stdout or "{}")
+                j = _result_of(cp.stdout)
+                add_helper_tokens(settings, run, j)
                 text, cost = str(j.get("result") or ""), float(j.get("total_cost_usd") or 0)
                 if j.get("is_error"):  # 턴 한도·오류로 끝난 리뷰 — 깨끗한 리뷰로 세지 않는다
                     return {"ok": False, "error": f"리뷰어가 끝까지 하지 못함 ({j.get('subtype') or 'error'})", "findings": [],
@@ -461,8 +625,15 @@ def _run(settings, run: dict, prompt: str, plan: bool = False, timeout: int | No
                 pass
         if cp.returncode != 0 and not text.strip():
             return {"ok": False, "error": (cp.stderr or "")[-300:] or f"종료 코드 {cp.returncode}", "findings": []}
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "error": f"{timeout or TIMEOUT}초 안에 끝나지 않음", "findings": [], "timeout": True}
+    except subprocess.TimeoutExpired as e:
+        # cut before the result event: estimate what it spent from the streamed usage (it used to be recorded as nothing)
+        from beom_workbench.core import meter
+        spent = meter.from_stream(settings, e.output)[1] if agent_id == "claude" else 0.0
+        if getattr(e, "stalled", False):
+            return {"ok": False, "error": f"리뷰어의 출력이 {idle}초 동안 멈춤", "findings": [], "timeout": True, "stalled": True,
+                    "cost_usd": spent, "estimated": True}
+        return {"ok": False, "error": f"{timeout or TIMEOUT}초 안에 끝나지 않음", "findings": [], "timeout": True, "cost_usd": spent,
+                "estimated": True}
     except OSError as e:
         return {"ok": False, "error": str(e), "findings": []}
     finally:

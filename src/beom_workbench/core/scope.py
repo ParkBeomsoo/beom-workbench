@@ -196,7 +196,7 @@ def scoped_existing(run: dict, sc: dict | None) -> dict | None:
     return out
 
 
-GUIDE_RULE_KEYS = ("hubs", "docs", "naming")
+GUIDE_RULE_KEYS = ("hubs", "docs", "naming", "declared")
 
 
 def apply(settings, run_id: str, sc: dict | None) -> tuple[dict, str]:
@@ -218,7 +218,7 @@ def apply(settings, run_id: str, sc: dict | None) -> tuple[dict, str]:
             r[f"{gk}_all"] = r.get(gk)
         g = dict(r.get(f"{gk}_all") or {})
         if (sc or {}).get("rule_docs") == "skip" and g:  # 사용자가 따르지 말라고 했다 — 참고로만 이름을 남긴다
-            skipped = [x for k in GUIDE_RULE_KEYS for x in g.get(k) or []]
+            skipped = list(dict.fromkeys(x for k in GUIDE_RULE_KEYS for x in g.get(k) or []))
             g = {k: v for k, v in g.items() if k not in GUIDE_RULE_KEYS}
             if skipped:
                 g["skipped_rules"] = skipped

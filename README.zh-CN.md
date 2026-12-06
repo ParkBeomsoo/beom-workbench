@@ -97,7 +97,7 @@ beom-workbench doctor
 
 # 3. 安装引擎 — 先只查看计划，再只安装选中的项
 beom-workbench setup --languages python typescript
-beom-workbench setup --apply codebase-memory-mcp ast-grep joern design-detector lsp:python lsp:typescript coverage
+beom-workbench setup --apply codebase-memory-mcp ast-grep joern design-detector design-skills lsp:python lsp:typescript coverage
 ```
 
 - 不带任何选项运行 `setup` 时，**只显示计划**，不做任何更改。只安装 `--apply` 中列出的项。

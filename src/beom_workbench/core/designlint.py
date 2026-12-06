@@ -15,7 +15,9 @@ import sys
 import time
 from pathlib import Path
 
-PACKAGE = "impeccable@4.10.0"   # the detector, pinned
+from beom_workbench.core import procjob
+
+PACKAGE = "impeccable@4.13.2"   # the detector, pinned (4.13.2: same rules and JSON as 4.10.0 on our mockups, checked 2026-12-04)
 _TARGET = ({"win32": "windows", "darwin": "darwin"}.get(sys.platform, "linux") + "-"
            + ("arm64" if __import__("beom_workbench.common.arch", fromlist=["is_arm64"]).is_arm64() else "x64"))
 _EXE = "impeccable.exe" if sys.platform == "win32" else "impeccable"
@@ -43,28 +45,36 @@ def _env(settings) -> dict:
     return env
 
 
+def _installed_version(settings) -> str:
+    try:
+        return json.loads((folder(settings) / "node_modules" / "impeccable" / "package.json").read_text(encoding="utf-8")).get("version") or ""
+    except (OSError, ValueError):
+        return ""
+
+
 def ensure(settings, timeout: int = 240) -> Path | None:
-    """The detector's binary — installs it once if npm is there. None when it cannot be had now."""
+    """The detector's binary — installs it once if npm is there (and again when the pinned version changes; if that update cannot be
+    installed now, the installed older version keeps working). None when it cannot be had now."""
     exe = binary(settings)
-    if exe:
+    if exe and _installed_version(settings) == PACKAGE.split("@", 1)[1]:
         return exe
+    old = exe
     root = folder(settings)
     mark = root / ".install-failed"
     try:
         if mark.is_file() and time.time() - mark.stat().st_mtime < RETRY_AFTER:
-            return None
+            return old
     except OSError:
         pass
     npm = shutil.which("npm") or shutil.which("npm.cmd")
     if not npm:
-        return None
+        return old
     root.mkdir(parents=True, exist_ok=True)
     if not (root / "package.json").is_file():
         (root / "package.json").write_text(json.dumps({"name": "beom-design-detector", "private": True}), encoding="utf-8")
     try:
-        cp = subprocess.run([npm, "install", PACKAGE, "--no-audit", "--no-fund", "--ignore-scripts", "--loglevel", "error"], cwd=root,
-                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=_env(settings),
-                            shell=sys.platform == "win32")
+        cp = procjob.run([npm, "install", PACKAGE, "--no-audit", "--no-fund", "--ignore-scripts", "--loglevel", "error"], cwd=root,
+                         timeout=timeout, env=_env(settings), shell=sys.platform == "win32")
         ok = cp.returncode == 0
     except (OSError, subprocess.SubprocessError):
         ok = False
@@ -74,7 +84,7 @@ def ensure(settings, timeout: int = 240) -> Path | None:
             mark.write_text(time.strftime("%Y-%m-%d %H:%M:%S"), encoding="utf-8")
         except OSError:
             pass
-        return None
+        return old if old and old.is_file() else None
     try:
         mark.unlink()
     except OSError:
@@ -90,17 +100,22 @@ def scan(settings, targets: list[str], viewport: str | None = None, timeout: int
     exe = ensure(settings)
     if not exe:
         return {"ok": False, "findings": [], "error": "외부 디자인 검출기를 설치하지 못함 (npm 없음 또는 오프라인)"}
+    # The same address once: screens that differ only by clicks share one URL, and the detector only loads the page
+    targets = list(dict.fromkeys(targets))
     argv = [str(exe), "detect", "--json", "--no-config", *(["--viewport", viewport] if viewport else []), *targets]
     try:
-        cp = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=_env(settings))
+        # It drives a headless browser: run as a tree that ends with the call (a browser left holding subprocess.run's pipes kept
+        # a design check waiting 20 minutes past this limit)
+        cp = procjob.run(argv, timeout=timeout, env=_env(settings))
     except subprocess.TimeoutExpired:
         return {"ok": False, "findings": [], "error": f"{timeout}초 안에 끝나지 않음"}
     except OSError as e:
         return {"ok": False, "findings": [], "error": str(e)[:200]}
+    stdout, stderr = cp.stdout.decode("utf-8", "replace"), cp.stderr.decode("utf-8", "replace")
     try:
-        raw = json.loads(cp.stdout or "[]")
+        raw = json.loads(stdout or "[]")
     except ValueError:
-        return {"ok": False, "findings": [], "error": (cp.stderr or "결과를 읽지 못함")[-200:]}
+        return {"ok": False, "findings": [], "error": (stderr or "결과를 읽지 못함")[-200:]}
     rows = raw if isinstance(raw, list) else raw.get("findings") or []
     out = []
     for f in rows:

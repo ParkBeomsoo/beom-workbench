@@ -77,7 +77,10 @@ def _snapshot(settings: Settings, src: Path, slug: str) -> tuple[Path, str]:
                GIT_COMMITTER_EMAIL="snapshot@localhost", GIT_AUTHOR_DATE="2000-01-01T00:00:00Z", GIT_COMMITTER_DATE="2000-01-01T00:00:00Z")
     import subprocess
     for cmd in (["init", "-q"], ["add", "-A"], ["-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", f"snapshot of {src.name}"]):
-        proc = subprocess.run(["git", *cmd], cwd=tmp, env=env, capture_output=True)
+        try:  # 큰 저장소의 'add -A' 는 오래 걸릴 수 있다 — 멈춘 git(잠긴 색인 등)만 끊는 넉넉한 시간
+            proc = subprocess.run(["git", *cmd], cwd=tmp, env=env, capture_output=True, timeout=1800)
+        except subprocess.TimeoutExpired:
+            proc = subprocess.CompletedProcess(cmd, 124, b"", b"git timed out")
         if proc.returncode:
             git.remove_tree(tmp)
             raise ToolError("engine_error", f"원본 폴더를 뜨지 못함: {proc.stderr.decode('utf-8', 'replace').strip()[-400:]}")

@@ -44,7 +44,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "beom_workbench.rulepacks" = ["*.yml"]
-"beom_workbench.core" = ["*.ps1"]
+"beom_workbench.core" = ["*.ps1", "*.json"]
 "beom_workbench" = ["skills/*/*.md"]
 "beom_workbench.app" = ["web/*", "web/fonts/*"]
 "beom_workbench.i18n" = ["*.json"]

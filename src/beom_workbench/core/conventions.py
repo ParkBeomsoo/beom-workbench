@@ -622,8 +622,10 @@ def _popup_ranges(text: str) -> list[tuple[int, int]]:
     return out
 
 
-HTML_POPUP_RX = re.compile(r"<(div|section|aside|form)\b(?=[^>]*\b(?:class|id)\s*=\s*[\"'][^\"']*"
-                           r"(?:modal|popup|pop-|layer|dialog|팝업))[^>]*>|<(dialog)\b[^>]*>", re.I)
+# 먼저 표준이 정한 사실 — <dialog>, role="dialog"/"alertdialog", aria-modal="true" (WAI-ARIA: 화면 읽기 프로그램도 그것으로 대화 상자를 안다).
+# 그다음 class·id 의 낱말 — 표준 표시 없이 만든 옛 화면(부트스트랩·jQuery 레이어)은 이름 말고 알 길이 없다
+HTML_POPUP_RX = re.compile(r"<(div|section|aside|form)\b(?=[^>]*(?:\brole\s*=\s*[\"'](?:alert)?dialog[\"']|\baria-modal\s*=\s*[\"']true[\"']"
+                           r"|\b(?:class|id)\s*=\s*[\"'][^\"']*(?:modal|popup|pop-|layer|dialog|팝업)))[^>]*>|<(dialog)\b[^>]*>", re.I)
 
 
 _PARSED: dict[tuple, dict] = {}  # (경로, 이름, 수정 시각, 크기) → 결과 — 도구 서버는 오래 살아 한 실행에서 같은 파일을 여러 번 읽는다
@@ -2919,6 +2921,9 @@ def _in_const_annotation(rel: str, text: str, pos: int, keyed: set[str] | frozen
     if attr and attr.group(1) in keyed:
         return False  # 이 프로젝트가 이 속성에 목록의 키를 쓴다 — 그대로 짚는다
     return inside.count("(") >= inside.count(")") and ";" not in inside and "{" not in inside
+
+
+def _dup_catalog(now: dict, before: dict, touched: set) -> list[dict]:
     """새 번역 값이 이미 있는 값과 같음 · 코드에 직접 쓴 글이 이미 메시지 목록에 있음."""
     out = []
     by_val: dict[str, tuple[str, str, int]] = {}

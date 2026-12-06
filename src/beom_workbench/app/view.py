@@ -777,7 +777,8 @@ def _summary(settings, run: dict, alive: bool = True) -> dict:
     label, tone = _status(run, asks, reviews, alive)
     return {"id": run["id"], "name": run.get("name"), "mode": run["mode"], "mode_text": MODE_TEXT[run["mode"]], "archived": bool(run.get("archived")),
             "status": label, "tone": tone, "state": run.get("status"), "created_at": run.get("created_at"), "agent": run.get("agent", "claude"),
-            "target_root": run.get("target_root") or ""}  # 작업 목록 찾기 (폴더 이름으로도)
+            "target_root": run.get("target_root") or "",  # 작업 목록 찾기 (폴더 이름으로도)
+            "alive": alive}  # a process holds the run — the menu does not offer what the bridge refuses then (trash)
 
 
 def runs(settings) -> list[dict]:

@@ -93,3 +93,87 @@ def close(job: int | None) -> None:
             _k32.CloseHandle(job)
         except OSError:
             pass
+
+
+def run(args, *, timeout: float, input: bytes | None = None, cwd=None, env=None, shell: bool = False,
+        creationflags: int = 0, idle: float | None = None) -> subprocess.CompletedProcess:
+    """Like subprocess.run(capture_output=True, timeout=...), but the call owns its whole process tree: nothing it started outlives it.
+
+    subprocess.run ends only the direct child on timeout and then waits, with no limit, for the output pipes to close. A grandchild
+    holding them (the headless browser a design detector starts, a browser engine's helper, a server a test left running) kept a
+    design check waiting for 20 minutes past its 180-second limit. So output goes to temporary files (waiting ends when the direct
+    child ends) and the tree is ended as a unit: on Windows through a kill-on-close Job Object (exact even when the middle process
+    already died, unlike `taskkill /T`, which follows parent PIDs), elsewhere through the child's own session. Processes the command
+    left running after a normal exit are ended too. On timeout raises subprocess.TimeoutExpired carrying the output so far.
+
+    idle: also end the call when its output has not grown for this many seconds — for a command that streams its progress, this tells
+    a stalled call from a slow one that is still working (the raised TimeoutExpired then has `stalled = True`)."""
+    import os
+    import tempfile
+    import threading
+    import time
+    win = sys.platform == "win32"
+    kw: dict = {"creationflags": creationflags | subprocess.CREATE_NEW_PROCESS_GROUP | spawn_flags()} if win else \
+        {"start_new_session": True}
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(args, shell=shell, cwd=cwd, env=env, stdout=out, stderr=err,
+                                stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL, **kw)
+        job = contain(proc)
+        timed_out = stalled = False
+        try:
+            if idle is None:
+                proc.communicate(input=input, timeout=timeout)
+            else:
+                if input is not None:
+                    def feed():
+                        try:
+                            proc.stdin.write(input)
+                            proc.stdin.close()
+                        except OSError:
+                            pass
+                    threading.Thread(target=feed, daemon=True).start()
+                start = seen_at = time.monotonic()
+                size = 0
+                while proc.poll() is None:
+                    time.sleep(1)
+                    now = time.monotonic()
+                    grown = os.fstat(out.fileno()).st_size
+                    if grown != size:
+                        size, seen_at = grown, now
+                    if now - start > timeout or now - seen_at > idle:
+                        stalled = now - seen_at > idle
+                        raise subprocess.TimeoutExpired(args, timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        finally:
+            _end_tree(proc, job)
+            close(job)
+        out.seek(0)
+        err.seek(0)
+        stdout, stderr = out.read(), err.read()
+    if timed_out:
+        exc = subprocess.TimeoutExpired(args, timeout, output=stdout, stderr=stderr)
+        exc.stalled = stalled
+        raise exc
+    return subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
+
+
+def _end_tree(proc: subprocess.Popen, job: int | None) -> None:
+    """End the child and everything it started, including what it left running after a normal exit."""
+    if sys.platform == "win32":
+        if not terminate(job) and proc.poll() is None:  # not in a job (assignment refused): follow parent PIDs while the child lives
+            try:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=30)
+            except (OSError, subprocess.SubprocessError):
+                pass
+    else:
+        import os
+        import signal
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)  # its own session: the group lives on while any member does
+        except OSError:
+            pass
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass

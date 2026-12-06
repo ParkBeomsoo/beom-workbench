@@ -77,13 +77,16 @@ def _max_c(l: float, h: float, cap: float) -> float:
     return lo
 
 
-def _fit_l(l0: float, c: float, h: float) -> float:
-    """이 색상이 바라는 세기를 (가장 가깝게) 낼 수 있는 밝기 가운데 l0 에 가장 가까운 것 — 색상마다 선명해지는 밝기가 다르다
-    (노랑은 밝을 때, 파랑은 어두울 때). 정해진 밝기에 억지로 맞추면 노랑이 탁한 겨자색이 된다."""
-    ls = [0.40 + k * 0.01 for k in range(51)]
-    got = {l: _max_c(l, h, c) for l in ls}
-    top = max(got.values())
-    return min((l for l in ls if got[l] >= top - 0.004), key=lambda l: abs(l - l0))
+def oklch_of(hex_: str) -> tuple[float, float, float]:
+    """sRGB #rrggbb → OKLCH (L, C, H°) — the inverse of to_hex, to measure colors already on a screen."""
+    r, g, b = (_lin(int(hex_[i:i + 2], 16) / 255) for i in (1, 3, 5))
+    l_ = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b) ** (1 / 3)
+    m_ = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b) ** (1 / 3)
+    s_ = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b) ** (1 / 3)
+    lightness = 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_
+    a = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_
+    b2 = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_
+    return lightness, math.hypot(a, b2), math.degrees(math.atan2(b2, a)) % 360
 
 
 def luminance(hex_: str) -> float:
@@ -115,7 +118,7 @@ def palette(accent_hue: float, dark: bool = False, chroma: str = "mid", neutral_
     nh = accent_hue if neutral_hue is None else neutral_hue
     nc = TINT.get(tint, TINT["low"])
     c = CHROMA.get(chroma, CHROMA["mid"])
-    out = {k: to_hex(v[i], nc * (1.6 if k.startswith("text") else 1.0), nh) for k, v in NEUTRAL.items()}
+    out = {k: to_hex(v[i], nc, nh) for k, v in NEUTRAL.items()}
     # 바탕 위·면 위 어디서나 읽히게 — 둘 중 대비가 낮은 쪽에 맞춘다
     worst = min((out["bg"], out["surface"], out["surface-2"]), key=lambda x: contrast(x, out["text"]))
     for k, want in MIN.items():
@@ -128,8 +131,8 @@ def palette(accent_hue: float, dark: bool = False, chroma: str = "mid", neutral_
             l, ratio = pair[i]
             out[f"{name}-{tone}"] = to_hex(l, cc * ratio, hue)
         out[f"{name}-text"] = _reach(TONE["text"][i][0], cc * TONE["text"][i][1], hue, worst, 4.5, dark)
-        # 채운 면 — 이 색상이 선명해지는 밝기에서. 그 위의 글자는 흰색과 먹색 가운데 더 잘 읽히는 쪽, 모자라면 면의 밝기를 옮긴다
-        sl = _fit_l(TONE["solid"][i][0], cc, hue)
+        # 채운 면 — 역할의 밝기에서 (화면이 낼 수 없는 세기는 줄인다). 그 위의 글자는 흰색과 먹색 가운데 더 잘 읽히는 쪽, 모자라면 면의 밝기를 옮긴다
+        sl = TONE["solid"][i][0]
         white, ink = "#ffffff", to_hex(0.18, 0.02, hue)
         solid = to_hex(sl, cc, hue)
         on = white if contrast(white, solid) >= contrast(ink, solid) else ink

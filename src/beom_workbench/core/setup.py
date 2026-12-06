@@ -112,6 +112,22 @@ def components(settings: Settings, languages: list[str] | None, scope: str = "us
     from beom_workbench.core import designlint
     out.append({"id": "design-detector", "why": "디자인 점검의 'AI 티' 검출 (요청사항 화면·기획 목업)", "license": "Apache-2.0",
                 "installed": bool(designlint.binary(settings)), "kind": "design"})
+    # 기본 디자인 스킬 — 시안·화면을 만드는 디자이너가 받는 지침. 잠금 파일의 고정 커밋 글 파일만 체크섬으로 맞춰 받는다
+    from beom_workbench.core import designskills
+    skills = designskills.defaults()
+    if skills:
+        out.append({"id": "design-skills", "why": "화면 디자인 지침 (" + ", ".join(f"{x['name']} @{x['commit'][:7]}" for x in skills) + ")",
+                    "license": ", ".join(sorted({x.get("license") or "?" for x in skills})),
+                    "installed": len(designskills.installed_defaults(settings)) == len(skills), "kind": "design-skills",
+                    "target": str(designskills.default_root(settings))})
+    # 공개 화면 부품 — 시안·화면이 쓰는 부품 라이브러리와 아이콘 세트. 잠금 파일의 고정 버전 파일만 체크섬으로 맞춰 받는다
+    from beom_workbench.core import designparts
+    parts = designparts.lock().get("parts") or []
+    if parts:
+        out.append({"id": "design-parts", "why": "화면 부품·아이콘 (" + ", ".join(f"{x['name']} {x['version']}" for x in parts) + ")",
+                    "license": ", ".join(sorted({x.get("license") or "?" for x in parts})),
+                    "installed": all(designparts.installed(settings, x["kind"]) for x in parts), "kind": "design-parts",
+                    "target": str(designparts.root(settings))})
     # 프로젝트 도구 — 프로젝트가 요구할 때 툴킷이 그 버전을 받는다. 미리 받아 둘 수도 있다 (시스템에는 설치하지 않음)
     from beom_workbench.core import toolchains
     for tool, spec, name in (("java", ">=21", "JDK 21"), ("node", "lts", "Node.js LTS"), ("go", "lts", "Go"), ("dotnet", "lts", ".NET SDK")):
@@ -127,9 +143,9 @@ def components(settings: Settings, languages: list[str] | None, scope: str = "us
 
 
 # 툴킷이 늘 쓰는 것 — 앱의 [설치] 한 번으로 받는다. 나머지(언어 서버·격리 실행·프로젝트 도구·Claude Code 연동)는 고르면 받는다
-REQUIRED = ("codebase-memory-mcp", "ast-grep", "joern", "coverage", "design-detector")
+REQUIRED = ("codebase-memory-mcp", "ast-grep", "joern", "coverage", "design-detector", "design-skills", "design-parts")
 NAMES = {"codebase-memory-mcp": "구조 지도", "ast-grep": "진입점 규칙", "joern": "데이터 흐름 (JDK 21 포함)", "coverage": "실행 범위 측정",
-         "design-detector": "외부 디자인 검출기", "sandbox": "컨테이너 — 레퍼런스 원본을 따로 돌려 볼 때", "cli": "beom-workbench 명령", "mcp-register": "Claude Code 연동 (MCP)",
+         "design-detector": "외부 디자인 검출기", "design-skills": "기본 디자인 스킬", "design-parts": "화면 부품·아이콘", "sandbox": "컨테이너 — 레퍼런스 원본을 따로 돌려 볼 때", "cli": "beom-workbench 명령", "mcp-register": "Claude Code 연동 (MCP)",
          "skill": "Claude Code 스킬", "toolchain:java": "JDK 21", "toolchain:node": "Node.js", "toolchain:go": "Go", "toolchain:dotnet": ".NET SDK"}
 
 
@@ -157,7 +173,8 @@ def _blocked(comps: list[dict], cid: str) -> bool:
 
 def _run(argv: list[str], timeout: int = 1800) -> dict:
     exe = shutil.which(argv[0]) or argv[0]
-    proc = subprocess.run([exe, *argv[1:]], capture_output=True, timeout=timeout)
+    from beom_workbench.core import procjob  # installers start helpers (node, pip's build backends): they end with the call
+    proc = procjob.run([exe, *argv[1:]], timeout=timeout)
     return {"argv": argv, "exit_code": proc.returncode,
             "output_tail": (proc.stdout + proc.stderr).decode("utf-8", "replace")[-800:]}
 
@@ -407,6 +424,14 @@ def apply(settings: Settings, ids: list[str], languages: list[str] | None = None
                         os.environ["PATH"] = os.pathsep.join(toolchains.managed_bins_for("node")) + os.pathsep + os.environ.get("PATH", "")
                 exe = designlint.ensure(settings, timeout=600)
                 results.append({"id": cid, "ok": bool(exe), **({"path": str(exe)} if exe else {"error": "npm 으로 받지 못함 — 네트워크·npm 상태 확인"})})
+            elif c["kind"] == "design-skills":
+                from beom_workbench.core import designskills
+                got = designskills.install_defaults(settings)
+                results.append({"id": cid, "ok": got["ok"], "steps": got["results"]})
+            elif c["kind"] == "design-parts":
+                from beom_workbench.core import designparts
+                got = designparts.install(settings)
+                results.append({"id": cid, "ok": got["ok"], "steps": got["results"]})
             elif c["kind"] == "toolchain":
                 from beom_workbench.core import toolchains
                 got = toolchains.fetch(c["tool"], c["spec"])

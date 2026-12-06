@@ -132,12 +132,13 @@ class Checkpoints:
         hit = _LIST_CACHE.get(key)
         if hit and hit[0] == stamp:
             return [dict(r) for r in hit[1]]
-        out = _git(self.shadow, self.root, "log", "--format=%H%x1f%s%x1f%cI", check=False).stdout
+        # %T: the content of the snapshot — a folder put back to an earlier state is not a new state (runner._round_repeats)
+        out = _git(self.shadow, self.root, "log", "--format=%H%x1f%s%x1f%cI%x1f%T", check=False).stdout
         rows = []
         for line in out.splitlines():
-            h, s, at = (line.split("\x1f") + ["", ""])[:3]
+            h, s, at, tree = (line.split("\x1f") + ["", "", ""])[:4]
             if h:
-                rows.append({"id": h, "label": s, "at": at})
+                rows.append({"id": h, "label": s, "at": at, "tree": tree})
         _LIST_CACHE[key] = (stamp, rows)
         return [dict(r) for r in rows]
 

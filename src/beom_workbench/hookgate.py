@@ -209,6 +209,42 @@ def outside_read(home: str, run: dict, tool: str, tool_input: dict) -> str | Non
     return None
 
 
+def studio_read(home: str, run: dict, tool: str, tool_input: dict) -> str | None:
+    """A helper agent that opens web pages (a design-studio designer, the plan reviewer) reads only the product and the toolkit's own
+    files: a hidden instruction in a page could otherwise have it read any file on this PC and carry it out in an address it opens.
+    No person is there to answer a card, so a read elsewhere is refused, not asked."""
+    if tool not in ("Read", "Grep", "Glob"):
+        return None
+    path = tool_input.get("file_path") or tool_input.get("path") or ""
+    if not path:
+        return None  # the designer's own folder (inside the product)
+    from beom_workbench.core import inbox
+    roots = [Path(run["target_root"]), *map(Path, inbox.read_roots(run, home=home)), Path(home) / "tools"]
+    try:
+        target = _res(path)
+    except (OSError, ValueError):
+        return f"읽을 수 없는 경로다: {path}"
+    for r in roots:
+        try:
+            target.relative_to(_res(r))
+            return None
+        except (OSError, ValueError):
+            continue
+    return (f"이 일은 제품 폴더와 툴킷 파일만 읽는다 — {path} 는 그 밖이다. "
+            "바깥 화면·문서는 툴킷 도구(wb_design_refs·wb_fetch_doc)로 받는다")
+
+
+def scoped_settings(home, run_id, folder: Path) -> list[str]:
+    """Claude arguments that run studio_read before each read of a helper agent — [] when there is no run to read the rules from."""
+    if not home or not run_id:
+        return []
+    gate = f'"{Path(sys.executable).as_posix()}" -X utf8 -m beom_workbench.hookgate "{Path(home).as_posix()}" {run_id} scoped'
+    cfg = {"hooks": {"PreToolUse": [{"matcher": "Read|Grep|Glob", "hooks": [{"type": "command", "command": gate, "timeout": 20}]}]}}
+    sfile = Path(folder) / "scoped-settings.json"
+    sfile.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+    return ["--settings", str(sfile)]
+
+
 def _secret_name(path: str) -> bool:
     """툴킷의 파일 분류(classify)가 비밀(secret)로 보는 이름인가 — .env 하나만 보던 것을 키·인증서·자격 증명 파일까지 같은 규칙으로."""
     from beom_workbench.core import classify
@@ -289,6 +325,13 @@ def main(argv: list[str]) -> int:
         if run is None:
             return 0
         tool, inp = str(data.get("tool_name") or ""), data.get("tool_input") or {}
+        if len(argv) > 3 and argv[3] == "scoped":
+            why = secret_read(run, tool, inp) or studio_read(home, run, tool, inp)
+            if why:
+                sys.stderr.buffer.write((why + "\n").encode("utf-8"))
+                sys.stderr.flush()
+                return 2
+            return 0
         if data.get("hook_event_name") == "PostToolUse":
             undo = after_shell(home, run, tool)
             if undo:

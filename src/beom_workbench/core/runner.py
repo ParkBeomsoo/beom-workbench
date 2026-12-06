@@ -28,6 +28,8 @@ from beom_workbench.core import inbox, integrity, make, port, port_guard, projec
 from beom_workbench.core import sandbox as _sandbox_mod
 from beom_workbench.core.checkpoints import Checkpoints
 from beom_workbench.core.mask import mask_command
+from beom_workbench.common.listing import upto as _upto  # noqa: E402
+
 
 MCP_NAME = "beom-workbench"
 TOOL_PREFIX = f"mcp__{MCP_NAME}__"
@@ -297,7 +299,8 @@ RULES = """너는 beom-workbench 툴킷의 자동 실행 단계에서 일하는 
   설정·테스트·README·.gitignore 파일을 더하지 않고, wb_plan_set 의 layout_basis 에 그 말을 그대로 적는다. 동작 확인은 툴킷의 합격
   케이스로 한다 (.beom 안이라 사용자의 폴더에 남지 않는다). 그런 실행에서는 프로젝트 테스트 파일도 요구하지 않는다(테스트 도구가 없다).
 {SCAFFOLD}
-- 요청이 정하지 않은 입력·경계(음수·0·빈 값·아주 큰 값·잘못된 형식·중복 등)가 결과를 바꾸면, 넘기지 말고 동작을 정해 요구사항과
+- 요청이 정하지 않은 입력·경계(음수·0·빈 값·아주 큰 값·잘못된 형식·중복 등)나 시간이 흐르며 바뀌는 상태(날짜·시각이 있는 데이터:
+  이미 지난 것·기한이 지난 것, 주·달·해가 바뀐 뒤, 같은 시간에 겹침)가 결과를 바꾸면, 넘기지 말고 동작을 정해 요구사항과
   합격 케이스에 넣는다 — 요청·기존 코드·문서에 근거가 있으면 그대로 따르고(요구사항의 출처 칸으로 — 문서의 값이면 from=existing 과
   그 문서), 없으면 정하지 말고 위 '사전 설계'의 결정과 함께
   추천안(업계 관행이면 그 근거)으로 먼저 묻고 계획의 decisions 에 싣는다. 가정한 값을 요구사항·코드에 넣지 않는다.
@@ -374,6 +377,10 @@ RULES = """너는 beom-workbench 툴킷의 자동 실행 단계에서 일하는 
   선택 칸(select)은 {"select": "#사유", "value": "옵션의 value"}(fill 과 같다), 체크박스·라디오는 click.
   브라우저 기본 확인창(confirm·alert)은 툴킷이 답한다 — '확인'이 기본, 누르기 전에 {"dialog": "dismiss"} 를 두면 '취소'.
   확인창 글은 visible 로 확인한다 (손으로 확인하라고 사용자에게 넘기지 않는다).
+  저장해 두고 다시 열어도 남아야 하는 것(localStorage·쿠키·서버 저장)은 actions 에 {"reload": true} 를 넣어 새로고침한 뒤의 모습을 본다 —
+  '새로고침은 못 하니 저장소 값을 본다'로 기대값을 바꾸지 않는다. 케이스끼리는 저장소가 이어지지 않는다 (케이스마다 새 브라우저).
+  날짜·시각에 따라 달라지는 동작(이미 지난 것·기한·주가 바뀐 뒤)은 screen 에 "now": "2026-12-07T09:00" 을 넣어 그 페이지의 지금
+  시각을 정하고 확인한다 (그 시각에서 시계가 흐른다, 새로고침해도 유지) — 실제 오늘 날짜에 기대는 케이스는 날마다 결과가 바뀐다.
   네이티브 데스크톱 앱(Qt·WinForms·WPF 등, Windows)은 "screen": {"app": "dist/App.exe" 또는 ["python", "main.py"],
   "actions": [{"set": "Edit:수량", "value": "10"}, {"click": "Button:계산"}]} — selectors 는 "종류:이름"(예: "Button:계산"),
   visible 은 창 안 글자. 앱은 접근성 이름이 있게 만든다 (버튼·입력에 보이는 이름 또는 AutomationId).
@@ -397,6 +404,9 @@ RULES = """너는 beom-workbench 툴킷의 자동 실행 단계에서 일하는 
      화면도 다르다). 시안끼리는 서로 다른 사례나 다른 근거에서 나와야 한다. 찍은 사례의 주소는 '디자인 방향' 결정의 refs 에,
      시안마다 어느 사례의 무엇을 가져왔는지는 why 에 적는다 — 툴킷이 찍은 기록과 맞춰 보고, 사용자가 계획 카드에서 참고 화면과
      시안을 함께 본다. 맞는 사례가 정말 없으면 refs_none 에 찾아본 곳과 까닭을.
+     설계가 먼저다: 화면과 기능(계획에 낼 단계·합격 케이스가 다룰 것)을 먼저 정하고, 시안은 그 화면·기능에 모습을 입힌다. 스튜디오에
+     주는 brief 의 핵심 화면·기능은 계획에 낼 것과 같은 목록으로 쓴다 — 쓰는 사람 설명에 기능처럼 읽히는 말(실험: '학부모 연락 담당')을
+     넣으면 디자이너가 그것을 기능으로 그렸다. 계획을 내며 기능이 바뀌면 brief 도 같이 고친다.
      시안은 디자인 스튜디오에 맡긴다 — 참고 화면을 wb_design_refs 로 찍어 둔 뒤 mcp__beom-workbench__wb_design_studio(brief) 를
      부르면 전담 디자이너가 방향을 넓게 탐색하고, 독립 리뷰어가 고르고, 디자인 시스템을 세워 기준을 넘을 때까지 다듬는다 (직접 그린
      시안은 독립 리뷰 6점대 — 일반 개발자가 만든 화면 — 에 머물렀다). 스튜디오를 쓸 수 없을 때(화면 엔진·에이전트가 지원하지 않음)만 아래대로 직접 만든다.
@@ -407,7 +417,8 @@ RULES = """너는 beom-workbench 툴킷의 자동 실행 단계에서 일하는 
      요청이 불만을 말했으면(예: '밋밋하다') 추천(choice)은 그 불만을 푸는 쪽이어야 하고, why 에 어떻게 푸는지 쓴다.
      계획의 '디자인 방향' 결정에 looks=[".beom/looks/a.html", ".beom/looks/b.html"](choice, options 순서대로 시안 경로만)로 붙이면
      툴킷이 찍어 사용자에게 그림으로 보여 주고,
-     사용자가 고른다. 승인 뒤에는 고른 시안의 HTML 을 출발점으로 구현한다. 툴킷은 (요청사항 모드에서) 계획을 받을 때 시안이 붙었는지
+     사용자가 고른다. 승인 뒤에는 계획의 기능을 만들고, 모습은 고른 시안에서 가져온다 (*-system.css 를 토큰 파일로, 시안 HTML 의
+     배치·부품을 화면의 출발점으로) — 시안에만 있고 계획에 없는 기능은 만들지 않는다. 툴킷은 (요청사항 모드에서) 계획을 받을 때 시안이 붙었는지
      확인한다 — 사용자가 브랜드·디자인을 정해 주었으면(요청 문장·첨부) 시안 대신 wb_plan_set 의 design_basis 에 그
      근거를 적는다. 사용자 확인을 마지막에 받는 실행이면 시안 중 추천
      (choice)으로 구현하고, 완성 후 확인 카드에서 사용자가 시안들을 본다.
@@ -627,11 +638,11 @@ _SECTIONS = {
     "ui_existing": ("  3) 화면 톤앤매너 — 기존 화면을", "  '기존 것을 따름'은 계획의 follows"),
     "tone_existing": ("  3) 화면 톤앤매너 — 기존 화면을", "  디자인 범위 — 기존 화면이 있는 제품에서"),
     # 새 디자인을 정하는 단계 — 조사·정체성·시안 (기존 디자인을 따르는 작업에는 싣지 않는다: 두 지시가 부딪쳤다)
-    "design_new": ("- 화면 디자인 — 목표는 '디자이너가", "  3) 화면의 주인공을 정한다"),
+    "design_new": ("- 화면 디자인 — 목표는 디자이너가", "  3) 화면의 주인공을 정한다"),
     "states_new": ("  4) 상태와 손맛:", "     문구: 명사가 정해진 곳에"),
     "identity_review": ("그리고 정체성을 본다 — 로고·글자를 가려도", "     mcp__beom-workbench__wb_design_check 로 모바일·PC"),
     "existing_check": ("     기존 제품에 화면을 더하거나 고쳐도 같다", "     눌러 본 뒤의 모습은 actions"),
-    "avoid": ("  피할 것(AI 티", "- 효율 — 토큰과 시간을 아낀다"),
+    "avoid": ("  모델이 기본으로 만드는 모습(AI 티)", "- 효율 — 토큰과 시간을 아낀다"),
     # 새 디자인의 미적 판단(정체성·색·글꼴·그림·기억에 남는 요소) — 디자인 스킬이 있으면 스킬에 맡긴다
     "aesthetic": ("  2) 정체성: 분야와 쓰는 사람", "     시안은 디자인 스튜디오에 맡긴다"),
     "form": ("- 형태는 요청에 적힌 말을 따른다", "- 사전 설계"),
@@ -1133,6 +1144,7 @@ def _shared_parts(target_root, existing: dict | None) -> dict:
 from beom_workbench.core.sharedlock import shared_approved, shared_locked  # noqa: E402,F401 — 훅도 같은 판단을 가볍게 불러 쓴다
 
 
+
 def lock_shared(settings: Settings, run: dict) -> list[str]:
     """승인 안 된 기존 공통 부품을 읽기 전용으로 — 잠근 것을 실행 기록에 남긴다 (비정상 종료 뒤에도 풀 수 있게)."""
     import stat
@@ -1206,7 +1218,7 @@ def unlock_shared(settings: Settings, run: dict, only: set[str] | None = None) -
             pass
     if undone:
         inbox.log(settings, run["id"], "note", tone="warn",
-                  text="잠근 공통 부품이 잠금을 돌아가 바뀌어 원래대로 되돌렸습니다: " + ", ".join(undone[:5])
+                  text="잠근 공통 부품이 잠금을 돌아가 바뀌어 원래대로 되돌렸습니다: " + ", ".join(_upto(undone, 5))
                        + " — 바꿔야 하면 계획의 shared_changes 로 신고해 승인을 받습니다")
     inbox.update_run(settings, run["id"], lambda r: r.update(shared_lock=[x for x in (r.get("shared_lock") or []) if x not in free]))
 
@@ -1454,14 +1466,53 @@ def guides(target_root: str | Path) -> dict | None:
         return d == root or root.is_relative_to(d) or d.is_relative_to(root)
     near = [a for a in agents if on_line(a)]
     other = [a for a in agents if not on_line(a)]
-    out = {"hubs": hubs[:6], "agents": near[:10], "agents_other": other[:10], "docs": docs[:15], "repos": repos,
-           **({"naming": naming[:6]} if naming else {})}
+    # 프로젝트가 읽으라고 밝힌 문서 — 이번 대상에 적용되는 에이전트 지시(대상 폴더와 그 위)·규칙 허브가 직접 이어 둔 문서 (사실).
+    # 이름의 낱말(rules·guide·규칙…)로 찾은 문서는 짐작이라 후보로만 둔다: 그 낱말이 없는 '개발하기 전에.md' 는 못 찾고, 'guide' 가 든
+    # 사용 설명서는 규칙으로 셌다. README 의 링크는 넣지 않는다 — 번역본·라이선스·기여 안내까지 모두 '반드시 읽기'가 됐다
+    applies = [a for a in near if (root / a).resolve().parent in {root, *root.parents}]
+    declared = []
+    for src in [*applies, *hubs]:
+        for d in _linked_docs(root, (root / src).resolve(), top):
+            v = rel(d)
+            if v not in declared and v not in near and v not in hubs and len(declared) < 60:
+                declared.append(v)
+    docs = [*declared, *[d for d in docs if d not in declared]]
+    out = {"hubs": hubs, "agents": near, "agents_other": other, "docs": docs, "repos": repos,
+           **({"declared": declared} if declared else {}), **({"naming": naming} if naming else {})}
     listed = {(root / x.rstrip("/")).resolve() for k in ("hubs", "agents", "agents_other", "docs", "naming") for x in out.get(k) or []}
     listed |= {c.resolve() for c in covered}  # 허브로 실은 규칙 폴더 — 그 안의 정책 문서는 허브의 읽기 순서로
     refs =_project_docs(root, top, listed)
     if refs:
         out["refs"] = refs
     return out if any(out.values()) else None
+
+
+_LINK = re.compile(r"\]\(([^)\s#?]+)[^)]*\)|`([^`\r\n]+\.(?:md|mdx|txt|pdf|docx|adoc|rst))`", re.I)
+
+
+def _linked_docs(root: Path, src: Path, top: Path | None) -> list[Path]:
+    """src 문서가 이어 둔 문서 (마크다운 링크·백틱으로 적은 경로) 중 실제로 있는 저장소 안의 문서 — 그 문서가 '읽으라'고 한 사실."""
+    try:
+        text = src.read_text(encoding="utf-8", errors="replace")[:200_000]
+    except OSError:
+        return []
+    bound = (top or root).resolve()
+    out = []
+    for a, b in _LINK.findall(text):
+        from urllib.parse import unquote
+        target = unquote((a or b).strip())  # 링크는 빈칸을 %20 으로 적는다
+        if "://" in target or target.startswith("mailto:"):
+            continue
+        try:
+            p = (src.parent / target).resolve()
+            if not p.is_file():
+                p = (bound / target.lstrip("/")).resolve()  # 저장소 맨 위 기준으로 적은 경로
+            ok = p.is_file() and p.suffix.lower() in DOC_EXTS and p.is_relative_to(bound)
+        except (OSError, ValueError):  # 경로가 될 수 없는 링크 (%00 같은 글자)
+            continue
+        if ok and p != src and p not in out:
+            out.append(p)
+    return out[:60]
 
 
 def _doc_title(p: Path) -> str:
@@ -1579,8 +1630,12 @@ def _guides_lines(g: dict | None) -> list[str]:
     def shown(n: str) -> str:
         return n + (f" (글로 바꾼 것: {text[n]})" if text.get(n) else "")
 
-    if g.get("docs"):
-        parts.append("정책·가이드·화면 설계 문서: " + ", ".join(map(shown, g["docs"])))
+    declared = g.get("declared") or []
+    if declared:
+        parts.append("에이전트 지시·규칙 허브가 읽으라고 이어 둔 문서(모두 읽는다): " + ", ".join(map(shown, declared)))
+    guessed = [d for d in g.get("docs") or [] if d not in declared]
+    if guessed:
+        parts.append("이름으로 보아 정책·가이드·화면 설계일 수 있는 문서 (열어 보고 규칙이면 따른다): " + ", ".join(map(shown, guessed)))
     if g.get("naming"):
         parts.append("이름 사전·명명 규칙(모두 읽는다): " + ", ".join(map(shown, g["naming"]))
                      + " — 묻지 않고 사전대로 한다: 새로 짓는 이름(파일·함수·변수·컬럼·화면 문구의 용어)은 사전의 단어·약어로 짓고, 사전에 없는 "
@@ -1592,7 +1647,7 @@ def _guides_lines(g: dict | None) -> list[str]:
         lines.append("[작업 규칙·정책 — 대화창에 붙이지 않았어도 이 저장소에 있으니 시작 전에 직접 읽고 따른다] " + " · ".join(parts))
     folder_texts = [f"{k} → {v}" for k, v in text.items() if not any(k == x.split("「")[0] for x in [*(g.get("docs") or []), *(g.get("naming") or []), *(g.get("refs") or [])])]
     if folder_texts:
-        lines.append("[글로 바꿔 둔 문서 — 규칙 폴더 안의 오피스 문서] " + ", ".join(folder_texts[:12]))
+        lines.append("[글로 바꿔 둔 문서 — 규칙 폴더 안의 오피스 문서] " + ", ".join(_upto(folder_texts, 12)))
     if g.get("refs"):
         lines.append("[프로젝트 문서 — 규칙 밖의 설명·명세·자료] " + ", ".join(
             r + (f" (글로 바꾼 것: {text[r.split('「')[0]]})" if text.get(r.split("「")[0]) else "") for r in g["refs"])
@@ -1854,7 +1909,8 @@ def _design_tools_line(run: dict, settings: Settings | None) -> str | None:
         return None
     if not found:
         return None
-    return ("[디자인 도구] 이 환경에 설치된 화면 디자인 스킬: " + "; ".join(f"{x['name']} — {x['description'][:120]}" for x in found)
+    return ("[디자인 도구] 이 환경에 설치된 화면 디자인 스킬: " + "; ".join(f"{x['name']}{' (툴킷 기본)' if x.get('default') else ''} — {x['description']}"
+                                                         for x in found)
             + " — 시안·화면을 만들기 전에 wb_design_skill(name) 으로 지침을 받아 따른다 (색·글꼴·배치·AI 티 피하기는 스킬이, "
               "참고 화면·시안 비교·디자인 점검으로 확인하는 것은 툴킷이 맡는다). 스킬에 평가·다듬기 지침(비평·마감 같은 참고 문서)이 있으면 "
               "시안을 찍어(wb_screen_shot) 직접 본 뒤 그 지침으로 평가해 고치고 나서 계획을 낸다 — 처음 그린 시안을 그대로 내지 않는다. "
@@ -2002,7 +2058,7 @@ def restored_line(run: dict, answers: list[str] | None = None) -> str:
         how = ("계획 카드의 decisions 에 지난 답을 고른 채로 싣는다 — 사용자가 카드에서 다시 고른다 (같은 것을 따로 또 묻지 않는다)" if waits else
                "이 실행은 계획 카드가 없으니 그 결정에 다시 닿으면 같은 질문을 다시 한다 (wb_person_ask must: true — 툴킷이 카드에 지난 답을 미리 골라 둔다)")
         parts.append("그 시점 뒤에 받은 답(되돌렸으니 아직 정하지 않은 상태다 — 사용자가 바꾸려고 되돌렸을 수 있으니 그대로 정했다고 보지 않는다): "
-                     + " / ".join(answers[:8]) + " — " + how + ". 되돌린 까닭이 그 답을 정하면 묻지 않고 따른다.")
+                     + " / ".join(_upto(answers, 8)) + " — " + how + ". 되돌린 까닭이 그 답을 정하면 묻지 않고 따른다.")
     msgs = list(r.get("messages") or [])
     if msgs:
         parts.append("그 시점 뒤에 사용자가 보낸 말(지금은 반영되지 않은 상태다 — 되돌린 까닭이 다시 하라고 하지 않으면 다시 반영하지 않는다): "
@@ -2514,6 +2570,19 @@ def request_stop(settings: Settings, run_id: str) -> None:
     (inbox.run_dir(settings, run_id) / STOP_FILE).write_text(inbox._now(), encoding="utf-8")
 
 
+def human_continue(settings: Settings, run_id: str) -> None:
+    """A person chose to continue a stopped run (the app's '이어서 진행' or the CLI's --resume) — give it more rounds if it used them up,
+    and count the cost budget again from now. The stop note promises exactly this; the CLI did not do it, so a resumed run stopped at once."""
+    def more(x):
+        if int(x.get("round") or 0) >= rounds.get(settings)["hard_rounds"]:
+            x["round"] = 0  # 안전 상한에 걸렸던 실행 — 사람이 이어 가기로 했다
+        if x.get("max_rounds") and int(x.get("round") or 0) >= int(x["max_rounds"]):
+            x["max_rounds"] = int(x.get("round") or 0) + 4
+        x["cost_base"] = x.get("cost_usd") or 0  # 비용 상한은 이어서 누른 때부터 다시 센다
+        x["token_base"] = x.get("tokens") or 0  # 토큰 상한도
+    inbox.update_run(settings, run_id, more)
+
+
 def lock_owner(settings: Settings, run_id: str) -> dict | None:
     """이 실행을 지금 진행 중인 실행기 — 앱 스레드든 CLI 든 다른 앱 창이든. 심장 박동이 끊기면 없는 것으로 본다."""
     p = inbox.run_dir(settings, run_id) / LOCK_FILE
@@ -2606,6 +2675,21 @@ def context_window(agent: str | None, model: str | None) -> int:
     return 1_000_000 if "1m" in m else 0
 
 
+# 도구 입력에서 '무엇을 대상으로 했나'를 담는 칸 — 에이전트 CLI 도구들의 입력 이름(파일 경로·주소·명령·찾는 꼴). 파일 내용(content·
+# new_string 등)은 담지 않는다 (기록이 커지고 근거가 아니다)
+_REF_KEYS = ("file_path", "path", "paths", "files", "notebook_path", "url", "urls", "command", "commands", "cmd", "pattern", "glob", "query")
+
+
+def _tool_refs(inp) -> str:
+    """도구 입력의 대상 칸만 온전히 — 기록의 근거 판정(문서·주소를 열었나)용. 비밀 값은 명령 가리기를 거친다."""
+    if not isinstance(inp, dict):
+        return ""
+    sub = {k: inp[k] for k in _REF_KEYS if inp.get(k)}
+    if not sub:
+        return ""
+    return mask_command(json.dumps(sub, ensure_ascii=False))
+
+
 def carry_over(settings: Settings, run: dict) -> str:
     """새 대화로 이어 갈 때 — 앞 대화를 모르는 에이전트가 툴킷 기록만으로 이어 가게 한 일을 모아 준다."""
     why = ("사용자가 앞 시점으로 되돌려(파일과 진행 상태) 새 대화로 시작했다 — 되돌린 뒤의 대화는 없던 일이다"
@@ -2621,17 +2705,13 @@ def carry_over(settings: Settings, run: dict) -> str:
             fs = [str(f) for f in s.get("files") or []]
             if fs:
                 lines.append(f"  단계 {i + 1} 고칠 파일 {len(fs)}개: " + ", ".join(fs))
-        ds = [f"{d.get('topic')} → {str(d.get('choice') or '')[:120]}" for d in plan.get("decisions") or [] if d.get("topic")]
+        ds = [f"{d.get('topic')} → {d.get('choice') or ''}" for d in plan.get("decisions") or [] if d.get("topic")]
         if ds:
             lines.append("계획의 결정: " + " / ".join(ds))
         lines.append("계획을 다시 낼 때는 위 파일·결정을 바탕으로 바뀐 곳만 더하고 뺀다. 폴더는 새로 만들 파일의 자리이고 이미 있는 파일은 "
                      "파일 경로로 적는다 — 저장소나 폴더 이름 하나로 뭉치지 않는다.")
-    said = [m.get("text") for m in run.get("messages") or [] if m.get("delivered") and m.get("text") and not m.get("undone")]
-    if said:
-        lines.append("앞에서 사용자가 보낸 말 (반영했어야 한다):\n" + "\n".join(f"- {str(t)[:300]}" for t in said[-6:]))
+    said = [str(m.get("text")) for m in run.get("messages") or [] if m.get("delivered") and m.get("text") and not m.get("undone")]
     ho = run.get("handoff") or {}
-    if ho.get("summary"):
-        lines.append(f"마지막 인계: {str(ho['summary'])[:500]}")
     try:
         from beom_workbench.core import tasks
         from beom_workbench.core.checkpoints import Checkpoints
@@ -2640,9 +2720,61 @@ def carry_over(settings: Settings, run: dict) -> str:
     except Exception:  # noqa: BLE001
         files = []
     files = [f for f in files if not f.startswith(".beom/")]
+    # 넘길 것 전부를 파일로도 남긴다 — 앞 대화를 모르는 에이전트에게 사용자의 말은 하나도 빠지면 안 된다 (마지막 6개·300자만 넘기던 때는
+    # 두 번째 메시지의 '결제 모듈은 건드리지 마'가 새 대화에서 사라졌다). 지시 글에는 들어가는 만큼 최근 것부터 그대로 싣고, 못 실은 것이
+    # 있으면 몇 개인지와 파일을 알린다
+    note = _write_carry_over(run, said, ho, files)
+    if said:
+        shown, size = [], 0
+        for t in reversed(said):
+            if shown and size + len(t) > CARRY_TEXT_BUDGET:
+                break
+            shown.insert(0, t)
+            size += len(t)
+        head = "앞에서 사용자가 보낸 말 (반영했어야 한다)"
+        if len(shown) < len(said):
+            head += f" — 앞의 {len(said) - len(shown)}개는 지시에 다 싣지 못해 {note} 에 있다. 그 파일을 먼저 읽는다"
+        lines.append(head + ":\n" + "\n".join(f"- {t}" for t in shown))
+    if ho.get("summary"):
+        lines.append(f"마지막 인계: {ho['summary']}")
     if files:
-        lines.append("이번 실행에서 바꾼 파일: " + ", ".join(files[:30]) + (" …" if len(files) > 30 else ""))
+        lines.append("이번 실행에서 바꾼 파일: " + ", ".join(files[:CARRY_FILES])
+                     + (f" 외 {len(files) - CARRY_FILES}개 — 전체는 {note}" if len(files) > CARRY_FILES else ""))
     return "\n".join(lines)
+
+
+CARRY_TEXT_BUDGET = 8000  # 새 대화 지시에 그대로 싣는 사용자 말의 글자 수 — 넘는 앞쪽은 파일로 알린다 (자르지 않는다)
+CARRY_FILES = 30          # 지시에 이름을 싣는 바꾼 파일 수 — 넘으면 수와 파일을 알린다
+
+
+def _write_carry_over(run: dict, said: list[str], ho: dict, files: list[str]) -> str:
+    """이어 갈 때 필요한 것 전부(사용자의 말·마지막 인계·바꾼 파일)를 대상 폴더 .beom/carry-over.md 에 — 에이전트가 읽을 수 있는 자리."""
+    rel = ".beom/carry-over.md"
+    body = ["# 이어 가는 작업에 넘기는 것 (툴킷이 씀)", "", "## 사용자가 보낸 말 (보낸 차례대로)"]
+    body += [f"{i + 1}. {t}" for i, t in enumerate(said)] or ["(없음)"]
+    body += ["", "## 마지막 인계", str(ho.get("summary") or "(없음)"), "", "## 이번 실행에서 바꾼 파일"]
+    body += [f"- {f}" for f in files] or ["(없음)"]
+    try:
+        p = Path(run["target_root"]) / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("\n".join(body) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    return rel
+
+
+def add_helper_tokens(settings: Settings, run: dict | None, result: dict | None) -> None:
+    """Tokens of a helper agent the toolkit started for this run (a studio designer, a design or code reviewer, the blind-rank judge) —
+    from its final JSON (Claude Code's result event: usage + session_id). Their cost was added to the run's cost, but not their tokens,
+    and the screens show tokens: request4's run read 514k while its studio's dozen designer and judge sessions were nowhere in the count
+    or in the usage window. Each helper session counts once under its own id; a missing or unreadable result adds nothing."""
+    if not run or not run.get("id") or not isinstance(result, dict) or not isinstance(result.get("usage"), dict):
+        return
+    sid = "helper:" + str(result.get("session_id") or id(result))
+    try:
+        add_tokens(settings, run["id"], sid, result["usage"])
+    except Exception:  # noqa: BLE001 — a count that cannot be written must not fail the helper's work
+        pass
 
 
 def add_tokens(settings: Settings, run_id: str, sid: str, usage: dict) -> dict | None:
@@ -2994,6 +3126,8 @@ class Runner:
         self.context = None  # 이 라운드 마지막 호출의 대화 크기 — 끝날 때 남긴다
         last = {"t": time.monotonic()}
         proc = self.proc
+        from beom_workbench.core.meter import Meter
+        meter = self._meter = Meter()  # 라운드 안에서 쓴 턴(하위 에이전트까지)·토큰·어림 비용 — 다음 걸음 전에 상한을 본다
 
         def watchdog():
             worked, tick = 0.0, time.monotonic()
@@ -3001,7 +3135,14 @@ class Runner:
                 time.sleep(WATCHDOG_SEC)
                 now, rules = time.monotonic(), self._loop_rules()
                 waiting = bool(inbox.pending(self.settings, self.run_id))
-                if not waiting:  # 사람 답을 기다린 시간은 라운드 시간에 넣지 않는다
+                # 툴킷 도구가 도는 동안 (도구 서버가 모든 도구 호출에 표시를 단다 — server._in_flight) — 그 도구는 자기 시간 제한이 있다.
+                # 라운드 상한·무응답에 넣으면 스튜디오·긴 테스트가 중간에 끊겨 그 작업과 비용이 함께 버려졌다
+                try:  # 도구 서버가 1분마다 표시를 새로 쓴다 — 도구 서버가 죽어 남은 표시는 10분 뒤 무시한다
+                    busy_file = inbox.run_dir(self.settings, self.run_id) / "toolkit_busy.json"
+                    tool_running = time.time() - busy_file.stat().st_mtime < 600
+                except OSError:
+                    tool_running = False
+                if not waiting and not tool_running:  # 사람 답을 기다린 시간은 라운드 시간에 넣지 않는다
                     worked += now - tick
                 tick = now
                 idle = rules["round_idle_min"] * 60
@@ -3010,7 +3151,7 @@ class Runner:
                     toolkit_busy = time.time() - (inbox.run_dir(self.settings, self.run_id) / "events.jsonl").stat().st_mtime < idle
                 except OSError:
                     toolkit_busy = False
-                if now - last["t"] > idle and not waiting and not toolkit_busy:
+                if now - last["t"] > idle and not waiting and not toolkit_busy and not tool_running:
                     inbox.log(self.settings, self.run_id, "note", tone="warn",
                               text=f"에이전트가 {idle // 60}분 동안 아무 출력이 없어 이번 라운드를 끝냈습니다")
                     kill_tree(proc)
@@ -3046,7 +3187,14 @@ class Runner:
                 if kind in ("text", "tool", "result") and stream["chars"]:
                     stream.update(chars=0, tool=None)
                     self._set(streaming=None)
+                if kind == "turn":
+                    meter.turn(e)
+                    self._meter_check(run, meter, proc)
+                    continue
                 if kind == "context":
+                    if self.agent.id != "claude":  # 호출마다의 사용량을 주지 않는 에이전트 — 대화가 늘어난 만큼을 새로 쓴 토큰으로 어림
+                        meter.context(int(e.get("tokens") or 0))
+                        self._meter_check(run, meter, proc)
                     # 대화 크기(매 호출)와 기억 한도(결과에서 — 에이전트가 알려 줄 때만)를 따로 받는다. 한도는 에이전트가 알려 준 값만 쓰고
                     # (실행에 남겨 다음 라운드도), 모르면 0 — 툴킷이 짐작한 한도로 대화를 끊지 않는다 (context_window)
                     prev = self.context or {}
@@ -3063,8 +3211,12 @@ class Runner:
                     inbox.log(self.settings, self.run_id, "agent", items=[{"text": e["text"]}])
                 elif kind == "tool":
                     self.tools_used += 1
+                    shown = mask_command(json.dumps(e.get("input"), ensure_ascii=False)[:300])
+                    refs = _tool_refs(e.get("input"))
+                    # 화면에 보일 글은 줄여도, 무엇을 열고 돌렸는지(경로·주소·명령)는 온전히 남긴다 — 그 기록이 '문서를 열었나'·'그 주소를
+                    # 열었나'의 근거다 (300자로 자른 기록으로 판정해 긴 명령 끝의 정책 문서를 '열지 않았다'고 되돌려 보냈다)
                     inbox.log(self.settings, self.run_id, "agent",
-                              items=[{"tool": e.get("tool"), "input": mask_command(json.dumps(e.get("input"), ensure_ascii=False)[:300])}])
+                              items=[{"tool": e.get("tool"), "input": shown, **({"refs": refs} if refs and refs not in shown else {})}])
                     short = str(e.get("tool") or "").split("__")[-1]
                     self._note_outside_edit(run, short, e.get("input"))
                     if short in REVISION_WORK and run.get("revision_round") == run.get("round") and not run.get("revision_touched") \
@@ -3075,6 +3227,10 @@ class Runner:
                     if short in ("wb_make_requirements", "wb_port_capture") and run.get("auto_approve_round") == run.get("round"):
                         self._auto_approve()
                 elif kind == "result":
+                    if e.get("models"):  # 모델마다 쓴 금액과 토큰 — 라운드 안 어림에 쓸 이 PC 의 가격을 잰다
+                        from beom_workbench.core import meter as _meter_mod
+                        _meter_mod.calibrate(self.settings, e.pop("models"))
+                    e.pop("models", None)
                     result = {"is_error": not e.get("ok", True), **e}
                     if e.get("ok", True):
                         threading.Thread(target=self._close_after_result, args=(proc,), daemon=True).start()
@@ -3094,6 +3250,12 @@ class Runner:
         if self._stop.is_set():
             kill_tree(self.proc)
         code = self.proc.wait()
+        if (not result or not (result.get("cost_usd") or result.get("usage"))) and (meter.turns or meter.ctx_new):
+            # 결과 없이 끝난 라운드(툴킷이 끊음·무응답·시간 상한) — 에이전트가 금액을 알려 주지 못했다. 쓴 만큼을 어림해 남긴다
+            # (남기지 않으면 끊긴 라운드의 비용이 빠져 상한이 늦게 걸린다)
+            self._record_estimate(run, meter)
+        if meter.cut and not result:
+            result = {"is_error": True, "subtype": "toolkit_cut", "text": ""}  # 툴킷이 끊은 라운드 — 실패가 아니라 라운드 끝
         if self.context and self.context.get("tokens"):
             self._set(context=self.context)
         from beom_workbench.core import procjob as _pj
@@ -3131,7 +3293,7 @@ class Runner:
             # 사용자가 멈춰서 툴킷이 에이전트를 끝낸 것 — 오류가 아니다 (예전엔 멈출 때마다 '에이전트가 까닭을 남기지 않고 끝났습니다 …
             # 로그인·업데이트 상태를 확인하세요'가 빨간 줄로 남았다)
             return result
-        if code != 0 and not result:
+        if code != 0 and not result and not meter.cut:
             # 까닭을 stderr 에 남기지 않고 끝나는 경우가 있다 (로그인 만료·업데이트 중) — 마지막으로 한 말이라도 남겨 화면이 '오류'만 띄우지 않게
             inbox.log(self.settings, self.run_id, "agent_error", exit_code=code, stderr=err,
                       **({"last_output": texts[-1].strip()[-600:]} if texts and texts[-1].strip() else {}))
@@ -3231,7 +3393,13 @@ class Runner:
 
     def _checkpoint(self, run: dict, label: str) -> None:
         try:
-            cid = Checkpoints(inbox.run_dir(self.settings, self.run_id), run["target_root"]).snapshot(label)
+            cps = Checkpoints(inbox.run_dir(self.settings, self.run_id), run["target_root"])
+            last = (cps.list() or [{}])[0].get("id")
+            cid = cps.snapshot(label)
+            if cid and cid == last:
+                # nothing changed since the last restore point — no second row with the same point under a new round's name
+                # (the timeline showed 'round 2' as the same checkpoint as round 1, missing from the changes list)
+                return
             if cid:
                 inbox.log(self.settings, self.run_id, "checkpoint", id=cid, label=label)
                 save_cp_state(self.settings, run, cid, label)
@@ -3564,6 +3732,8 @@ class Runner:
             before_wo = self._progress_sig(run, with_cp=False)
             _cps = Checkpoints(inbox.run_dir(self.settings, self.run_id), run["target_root"]).list()
             before_cp = _cps[0]["id"] if _cps else None
+            before_trees = [c.get("tree") for c in _cps if c.get("tree")]
+            ev_off = self._events_size()
             if self._guard_note:
                 prompt += self._guard_note  # 지난 라운드에 툴킷이 되돌린 것 — 같은 길로 다시 쓰지 않게
                 self._guard_note = ""
@@ -3582,7 +3752,13 @@ class Runner:
             same = self._progress_sig(run) == before or (self._progress_sig(run, with_cp=False) == before_wo and self._only_outputs(run, before_cp))
             if same and not inbox.pending(self.settings, self.run_id) and self._answered_only(run):
                 return self._finish()  # 끝난 작업에 온 질문에 답만 했다 — 앞의 인수인계로 다시 끝낸다
-            if self._progress_sig(run) == before and not inbox.pending(self.settings, self.run_id):
+            # 파일은 바뀌었지만 새로 된 것이 없는 라운드 — 앞 라운드의 상태로 되돌아갔거나, 돌린 검사가 앞 라운드와 똑같이 실패했다.
+            # 파일이 바뀌기만 하면 진전으로 셌을 때는 같은 실패를 고치는 척 되풀이해도 안전 상한(50라운드)까지 돌았다
+            repeat = self._round_repeats(run, before_trees, ev_off, judge=not same and self._progress_sig(run, with_cp=False) == before_wo,
+                                         before_cp=before_cp)
+            if repeat:
+                inbox.log(self.settings, self.run_id, "note", tone="warn", text=f"이번 라운드는 진전으로 세지 않습니다 — {repeat}")
+            if (self._progress_sig(run) == before or repeat) and not inbox.pending(self.settings, self.run_id):
                 now = status(self.settings, run)
                 if now and now["complete"] and run.get("handoff"):
                     # 코드는 그대로지만 다시 검증해 완료 조건이 채워졌다 — 진전이 없다고 멈추지 말고 완료 판정으로 (실험 135: 다시 검증해
@@ -3612,11 +3788,14 @@ class Runner:
                 continue
             if run["mode"] == "free" and run["round"] > 0 and not self._new_messages():
                 self._set(status="waiting_input")
-                if not self._wait(self._new_messages):
+                if not self._wait(self._when_run_changes(self._new_messages)):
                     break
                 self._set(status="running")
                 continue
-            if run.get("max_rounds") and run["round"] >= run["max_rounds"]:
+            # 기획·자유도 '끝날 때까지'의 안전 상한을 지킨다 — 이 길에는 없어서, 인계(wb_handoff)를 끝내 못 하는 기획 실행이 문서를 고치는 한
+            # (진전 없음 판정에 걸리지 않고) 라운드를 끝없이 이어 갈 수 있었다. 사용자가 메시지를 보내면 그 라운드는 그대로 돈다
+            hard = self._loop_rules()["hard_rounds"]
+            if (run.get("max_rounds") and run["round"] >= run["max_rounds"]) or (run["round"] >= hard and not self._new_messages()):
                 inbox.log(self.settings, self.run_id, "max_rounds", round=run["round"])
                 return self._set(status="stopped_max_rounds")
             if self._over_budget(run):
@@ -3630,6 +3809,14 @@ class Runner:
             revising = run["mode"] == "plan" and bool(run.get("revision")) and bool(msgs) and nxt > 1
             run = self._set(round=nxt, round_msgs=bool(msgs), **({"revision_round": nxt, "revision_at": inbox._now(), "revision_touched": False,
                                            "revision_sig": self._progress_sig(run)} if revising else {}))
+            ctx = run.get("context") or {}
+            if run.get("session_id") and ctx.get("window") and int(ctx.get("tokens") or 0) >= context_fresh() * int(ctx["window"]):
+                # 기획·자유도 요청 모드처럼 — 대화가 기억 한도에 가까워지면 넘치기 전에 새 대화로. 이 길에는 없어서 한 기획 실행이 7라운드에
+                # 584k 토큰을 매번 다시 보냈다. 이어 가는 데 필요한 것(사용자의 말·인계·바꾼 문서)은 carry_over 가 다시 준다
+                inbox.log(self.settings, self.run_id, "note", tone="",
+                          text=f"앞 대화가 길어져(약 {int(ctx['tokens']) // 1000}k 토큰, 한도의 {int(100 * int(ctx['tokens']) / int(ctx['window']))}%) "
+                               "새 대화로 이어 갑니다 — 진행 상황은 툴킷 기록과 문서에서 다시 읽습니다")
+                run = self._set(session_id=None, context=None, fresh_why=None, fresh_context=nxt)
             if run["round"] == 1:
                 prompt = run.get("request") or ""
                 if msgs:
@@ -3691,8 +3878,12 @@ class Runner:
                     prompt += "\n\n" + block
             else:
                 prompt = "\n\n".join(m["text"] for m in msgs) or "이어서 진행한다."
-                if run["mode"] == "plan" and run.get("fresh_context") == run["round"] and _scope_mod().plan_line(run):
-                    prompt += "\n\n" + _scope_mod().plan_line(run)  # 새 대화 — 앞에서 정한 범위를 다시 알린다
+                if run.get("fresh_context") == run["round"]:
+                    # 새 대화(길어져서·넘쳐서·되돌려서) — 앞 대화를 모르는 에이전트에게 사용자의 말·인계·바꾼 파일을 다시 준다
+                    # (이 길에는 없어서 새 대화가 '이어서 진행한다' 한 줄만 받았다)
+                    prompt += carry_over(self.settings, run)
+                    if run["mode"] == "plan" and _scope_mod().plan_line(run):
+                        prompt += "\n\n" + _scope_mod().plan_line(run)  # 앞에서 정한 범위도 다시 알린다
                 if run.get("restored"):  # 기획도 — 되돌린 사실을 알고 이어 간다
                     prompt += "\n\n" + restored_line(run)
                     run = self._set(restored=None)
@@ -3755,7 +3946,7 @@ class Runner:
         # 툴킷 도구 서버가 도구 묶음 일부를 못 불러온 채 떴다 (실험 142: 권한 처리 도구가 없어 Claude Code 가 1초 만에 끝났다) —
         # 에이전트의 오류 문구가 아니라 도구 서버가 남긴 기록으로 안다. 오류 없이 끝난 라운드라도 도구가 빠진 채 돈 라운드다
         missing = toolserver_failures(self.settings, self.run_id, getattr(self, "_round_t0", 0.0) or time.time())
-        if not missing and (not result.get("is_error") or result.get("subtype") in ("error_max_turns",)):
+        if not missing and (not result.get("is_error") or result.get("subtype") in ("error_max_turns", "toolkit_cut")):
             self._fails = {}
             return None
         why = result.get("_why") or ""
@@ -3837,7 +4028,8 @@ class Runner:
             inbox.log(self.settings, self.run_id, "limit_wait", agent=self.agent.name, text=line, known=bool(reset),
                       until=until.isoformat(timespec="seconds"), seconds=int(wait))
             # 기다리는 동안 사용자가 메시지를 보내면 (한도가 풀렸다고 보고) 바로 다시 시도한다
-            if not self._wait(lambda: datetime.now().astimezone() >= until or self._new_messages()):
+            news = self._when_run_changes(self._new_messages)
+            if not self._wait(lambda: datetime.now().astimezone() >= until or news()):
                 self._set(status="stopped", limit_until=None)
                 return "stop"
             self._set(status="running", limit_until=None)
@@ -3924,14 +4116,71 @@ class Runner:
         inbox.update_run(self.settings, self.run_id, put)
 
     def _over_budget(self, run: dict) -> bool:
-        """비용 상한 — 사람이 '이어서'를 누른 뒤부터 다시 센다(cost_base)."""
-        cap = self._loop_rules().get("cost_budget_usd") or 0
+        """비용·토큰 상한 — 사람이 '이어서'를 누른 뒤부터 다시 센다(cost_base·token_base)."""
+        rules = self._loop_rules()
+        cap = rules.get("cost_budget_usd") or 0
         spent = float(run.get("cost_usd") or 0) - float(run.get("cost_base") or 0)
-        if not cap or spent < cap:
-            return False
-        inbox.log(self.settings, self.run_id, "note", tone="warn",
-                  text=f"비용 상한 ${cap} 에 닿아 멈췄습니다 (이번에 ${spent:.2f}) — 이어서 진행하면 다시 ${cap} 까지 씁니다")
-        return True
+        if cap and spent >= cap:
+            inbox.log(self.settings, self.run_id, "note", tone="warn",
+                      text=f"비용 상한 ${cap} 에 닿아 멈췄습니다 (이번에 ${spent:.2f}) — 이어서 진행하면 다시 ${cap} 까지 씁니다")
+            return True
+        tcap = int(rules.get("token_budget_k") or 0) * 1000
+        used = int(run.get("tokens") or 0) - int(run.get("token_base") or 0)
+        if tcap and used >= tcap:
+            inbox.log(self.settings, self.run_id, "note", tone="warn",
+                      text=f"토큰 상한 {tcap:,} 에 닿아 멈췄습니다 (이번에 {used:,}) — 이어서 진행하면 다시 {tcap:,} 까지 씁니다")
+            return True
+        return False
+
+    def _meter_check(self, run: dict, meter, proc) -> None:
+        """라운드 안 — 하위 에이전트까지 합친 턴이 턴 상한을 넘었거나, 이번 라운드의 어림을 더해 비용·토큰 상한에 닿으면 라운드를 끝낸다.
+        라운드 사이의 점검(진전·비용·되풀이)은 라운드가 끝나야 돈다 — 하위 에이전트에 일을 맡긴 라운드는 --max-turns 에 걸리지 않아
+        한 라운드에 도구를 437번 부르고 $19 를 쓰고도 끝나지 않았다. 끊어도 대화는 남아 다음 라운드가 이어 간다."""
+        if meter.cut or proc.poll() is not None:
+            return
+        n, sub_n = meter.count()
+        limit = int(run.get("max_turns", 60) or 60)
+        why = None
+        if sub_n and n > limit:  # 하위 에이전트가 없으면 에이전트 자신이 --max-turns 로 끝낸다
+            why = (f"하위 에이전트까지 합쳐 {n}턴(이 중 하위 에이전트 {sub_n}턴)을 써 턴 상한 {limit} 을 넘었습니다 — 이번 라운드를 끝내고 "
+                   "라운드 사이 점검(진전·비용)을 거쳐 같은 대화로 이어 갑니다")
+        else:
+            now = time.monotonic()
+            if now - getattr(self, "_meter_t", 0.0) < 5:  # 실행 기록을 읽는 것은 몇 초에 한 번만
+                return
+            self._meter_t = now
+            rules, r = self._loop_rules(), inbox.load_run(self.settings, self.run_id)
+            tokens, usd = meter.estimate(self.settings)
+            cap, tcap = float(rules.get("cost_budget_usd") or 0), int(rules.get("token_budget_k") or 0) * 1000
+            spent = float(r.get("cost_usd") or 0) - float(r.get("cost_base") or 0) + (usd or 0)
+            used = int(r.get("tokens") or 0) - int(r.get("token_base") or 0) + tokens
+            if cap and usd is not None and spent >= cap:
+                why = f"이번 라운드까지 약 ${spent:.2f} 로 비용 상한 ${cap:g} 에 닿아 라운드를 끝냈습니다 (라운드 몫은 이 PC 에서 잰 가격으로 어림)"
+            elif tcap and used >= tcap:
+                why = f"이번 라운드까지 새로 쓴 토큰이 약 {used:,} 로 토큰 상한 {tcap:,} 에 닿아 라운드를 끝냈습니다"
+        if why:
+            meter.cut = why
+            inbox.log(self.settings, self.run_id, "note", tone="warn", text=why)
+            kill_tree(proc)
+
+    def _record_estimate(self, run: dict, meter) -> None:
+        """결과 없이 끝난 라운드의 어림 — 비용(값을 잴 수 있을 때)과 새로 쓴 토큰을 그 대화의 몫에 더한다."""
+        tokens, usd = meter.estimate(self.settings)
+        r = inbox.load_run(self.settings, self.run_id)
+        sid = r.get("session_id") or run.get("session_id") or f"round-{run.get('round')}"
+
+        def put(x):
+            # 비용 어림은 세션의 누적값(cost_sessions)에 섞지 않는다 — 끊긴 프로세스는 제 비용을 알리지 못해, 이어 받은 세션이 알리는
+            # 누적값에 그 라운드가 빠진다. 섞으면 다음 누적값이 더 작아 '새 세션'으로 보고 전부를 다시 더했다
+            if usd:
+                x["cost_estimated"] = round(float(x.get("cost_estimated") or 0) + usd, 4)
+                x["cost_usd"] = round(float(x.get("cost_usd") or 0) + usd, 4)
+            if tokens:
+                per = x.setdefault("token_sessions", {})
+                per[sid] = int(per.get(sid) or 0) + tokens
+                x["tokens"] = sum(per.values())
+        inbox.update_run(self.settings, self.run_id, put)
+        inbox.log(self.settings, self.run_id, "agent_cost_estimate", session_id=sid, tokens=tokens, added_usd=usd)
 
     def _loop_rules(self) -> dict:
         """사용자가 정한 라운드 규칙 — 매번 읽으므로 도는 중에 바꿔도 다음 판단부터 반영된다."""
@@ -3976,6 +4225,54 @@ class Runner:
             return False
         return not [f for f in files if not str(f).replace("\\", "/").startswith(".beom/")]
 
+    def _events_size(self) -> int | None:
+        try:
+            return (inbox.run_dir(self.settings, self.run_id) / "events.jsonl").stat().st_size
+        except OSError:
+            return None
+
+    def _round_repeats(self, run: dict, before_trees: list[str], ev_off: int | None, judge: bool = True,
+                       before_cp: str | None = None) -> str | None:
+        """파일은 바뀌었는데 결과가 새롭지 않은가 — (1) 대상 폴더가 앞 라운드에 있던 상태로 되돌아갔다 (2) 이번 라운드에 바꾼 파일에서
+        난 실패가 모두 앞 라운드에서 본 그대로이고, 앞 라운드에 실패한 검사 중 이번에 통과한 것이 없다.
+        이번에 바꾸지 않은 파일에서만 나는 실패(원래 있던 린트·타입 오류)는 보지 않는다 — 여러 라운드에 걸친 단계를 다른 파일에서
+        진행하는 동안 그 실패가 그대로라고 '진전 없음'으로 세면 일하는 실행을 멈춘다. 검사를 돌리지 않은 라운드(구현 중)는 판정하지 않는다.
+        검사 결과는 판정하지 않는 라운드에도 남긴다 — 나중 라운드가 같은 실패를 알아보게.
+        judge: 파일 말고는(기록·계획·인계) 바뀐 것이 없는 라운드만 판정한다."""
+        seen = run.get("check_seen") or {}
+        fails_seen, failed_last = set(seen.get("fail") or []), set(seen.get("failed_last") or [])
+        tasks_ = []
+        if ev_off is not None:
+            try:
+                tasks_ = [e for e in inbox.events(self.settings, self.run_id, ev_off)[0] if e.get("kind") == "task" and not e.get("regression")]
+            except Exception:  # noqa: BLE001
+                tasks_ = []
+        fails = {e["fail_print"]: e for e in tasks_ if e.get("fail_print")}
+        key = lambda e: f"{e.get('task')}|{e.get('project')}"  # noqa: E731
+        passes = {key(e) for e in tasks_ if int(e.get("exit_code") or 0) == 0}
+        failed_now = {key(e) for e in tasks_ if int(e.get("exit_code") or 0) != 0} - passes
+        if tasks_:
+            inbox.update_run(self.settings, self.run_id, lambda r: r.update(check_seen={
+                "fail": list(dict.fromkeys([*(r.get("check_seen") or {}).get("fail", []), *fails]))[-300:],
+                "failed_last": sorted(failed_now)}))
+        if not judge:
+            return None
+        cps = Checkpoints(inbox.run_dir(self.settings, self.run_id), run["target_root"]).list()
+        tree = cps[0].get("tree") if cps else None
+        if tree and before_trees and tree != before_trees[0] and tree in before_trees[1:]:
+            return "대상 폴더가 앞 라운드에 있던 상태로 되돌아갔습니다"
+        if fails and not (passes & failed_last):
+            try:
+                changed = [f["path"] for f in Checkpoints(inbox.run_dir(self.settings, self.run_id), run["target_root"])
+                           .changes(before_cp, detail=False).get("files") or []] if before_cp else []
+            except Exception:  # noqa: BLE001
+                changed = []
+            from beom_workbench.core import tasks
+            touched = {fp for fp, e in fails.items() if tasks.mentions(e.get("tail") or "", changed)}
+            if touched and touched <= fails_seen:
+                return "이번에 바꾼 파일에서 난 실패가 앞 라운드와 똑같습니다 (앞서 실패한 검사 중 새로 통과한 것도 없음)"
+        return None
+
     def _only_outputs(self, run: dict, before_cp: str | None) -> bool:
         """이 라운드에 바뀐 것이 프로그램을 한 번 돌려 생긴 데이터·기록 파일뿐인가 (코드·화면·문서·설정은 그대로) — 사용법 질문에
         답하며 프로그램을 돌려 data.json 이 생겼다고 앞의 인수인계를 버리지 않게."""
@@ -4009,7 +4306,7 @@ class Runner:
         plan = run.get("plan") or {}
         plan_sig = [[(s.get("title"), s.get("status")) for s in plan.get("steps") or []], plan.get("approved"),
                     plan.get("decisions"), plan.get("follows")]
-        return json.dumps([state, plan_sig, run.get("handoff"), (cps[0]["id"] if cps else None) if with_cp else None],
+        return json.dumps([state, plan_sig, run.get("handoff"), ((cps[0].get("tree") or cps[0]["id"]) if cps else None) if with_cp else None],
                           ensure_ascii=False, default=str, sort_keys=True)
 
     def _settle_orphans(self) -> bool:
@@ -4073,7 +4370,7 @@ class Runner:
             self._apply_late(q, ans)  # 묻던 쪽은 끝났다 — 답이 뜻하는 규칙·동작을 툴킷이 직접 (글로만 전하면 다시 물었다)
             if q.get("kind") == "question":
                 text = ans.get("text") or ans.get("choice") or ""
-                add.append({"text": f"앞서 한 질문에 대한 답 — 질문: {q.get('question', '')[:1000]} / 답: {text[:3000]}",
+                add.append({"text": f"앞서 한 질문에 대한 답 — 질문: {q.get('question', '')} / 답: {text}",
                             "at": inbox._now(), "delivered": False, "answer_to": q["id"]})
             else:
                 inp = q.get("input") or {}
@@ -4126,6 +4423,22 @@ class Runner:
         d = inbox.run_dir(self.settings, self.run_id) / "inbox"
         return any(q.get("kind") == "question" and (d / f"{q['id']}.answer.json").exists()
                    for q in inbox.pending(self.settings, self.run_id))
+
+    def _when_run_changes(self, check):
+        """check 를 실행 기록(run.json)이 바뀌었을 때만 — 기다리는 동안 1초마다 기록 전체를 읽어 풀던 것을 파일 시각 한 번 보기로.
+        자유 대화는 다음 메시지를 몇 시간이고 기다린다 (사용자의 말은 run.json 에 쓰인다)."""
+        f = inbox.run_dir(self.settings, self.run_id) / "run.json"
+        seen = {"m": None}
+
+        def ready() -> bool:
+            m = inbox._mtime(f)
+            if m == seen["m"]:
+                return False
+            got = check()
+            if not got:
+                seen["m"] = m
+            return got
+        return ready
 
     def _new_messages(self) -> bool:
         """사용자가 새로 보낸 메시지가 있나 — 앱에서 직접 고쳤다는 알림(from=edit)은 깨우지 않고 다음 라운드에 함께 전한다."""

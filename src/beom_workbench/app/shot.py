@@ -18,6 +18,57 @@ import os
 import sys
 from pathlib import Path
 
+SLAB = 6000  # 창 하나의 최대 높이(px) — 큰 창은 그래픽 버퍼를 넘긴다. 더 긴 페이지는 스크롤하며 이 높이씩 이어 찍는다
+
+# The widths between the two measured ones where the page's own layout changes. Each layout the stylesheet defines is
+# narrowest at the low edge of its width range, so that is where it squeezes or overflows: for a rule that applies up to
+# 900px the wider layout begins at 901px. Read from the page's media rules (same-origin sheets; em in a media query is
+# the initial 16px), so a page with no breakpoint between the two widths costs nothing more.
+# request4: a five-column task row in a two-pane layout fit at 1280px and was stacked at 390px, while at 901–1100px
+# (the range its own 1100px rule set) every title was 18px wide, one letter per line; nothing measured that range.
+WIDTHS_JS = r"""((lo, hi) => {
+  const out = new Set();
+  const at = (op, v, flip) => {
+    if (flip) op = { "<": ">", "<=": ">=", ">": "<", ">=": "<=" }[op];
+    return op === "<=" || op === ">" ? Math.floor(v) + 1 : Math.ceil(v);
+  };
+  const px = (n, u) => parseFloat(n) * (u === "px" ? 1 : 16);
+  const walk = (rules) => {
+    for (const r of rules) {
+      if (r instanceof CSSMediaRule) {
+        const t = r.media.mediaText;
+        for (const m of t.matchAll(/\b(min|max)-width\s*:\s*([\d.]+)(px|em|rem)/g)) add(at(m[1] === "max" ? "<=" : ">=", px(m[2], m[3])));
+        for (const m of t.matchAll(/\bwidth\s*(<=|>=|<|>)\s*([\d.]+)(px|em|rem)/g)) add(at(m[1], px(m[2], m[3])));
+        for (const m of t.matchAll(/([\d.]+)(px|em|rem)\s*(<=|>=|<|>)\s*width\b/g)) add(at(m[3], px(m[1], m[2]), true));
+      }
+      let inner = null;
+      try { inner = r.cssRules; } catch (e) { inner = null; }
+      if (inner) walk(inner);
+    }
+  };
+  const add = (w) => { if (w > lo && w < hi) out.add(w); };
+  for (const s of document.styleSheets) { let rules = null; try { rules = s.cssRules; } catch (e) { rules = null; } if (rules) walk(rules); }
+  return JSON.stringify([...out].sort((a, b) => a - b));
+})(%d, %d)"""
+BETWEEN_KEYS = ("overflow", "broken_wrap", "clipped", "overlap")  # what breaks when a layout is squeezed
+# Which screen is drawn: the address with its numbers folded (/students/16 and /students/1 are one screen) and the open dialog.
+# Two states of one screen squeeze at the same widths; another route or an open dialog is other content.
+SCREEN_JS = r"""(() => {
+  // a value someone typed is data, not another screen — a list searched for one name and for another is the same screen (request6
+  // measured the students screen again for each search word). Only a value standing in a text field is folded: ?view=list against
+  // ?view=grid, or ?status=left, may draw another layout and stays apart. A typed word the page does not show in a field is measured
+  // again — the safe side: an extra measurement, never a screen left unmeasured
+  const typed = new Set([...document.querySelectorAll("input:not([type]), input[type=text], input[type=search], textarea")]
+    .map((e) => e.value.trim()).filter(Boolean));
+  const word = (v) => { try { return decodeURIComponent(v.replace(/\+/g, " ")).trim(); } catch (e) { return v; } };
+  const names = (q) => q.replace(/=([^&#]*)/g, (all, v) => typed.has(word(v)) ? "=" : all);
+  const h = location.hash.replace(/\?.*$/, (q) => names(q));
+  const u = (location.host + location.pathname + names(location.search) + h).replace(/\d+/g, "#");
+  const d = [...document.querySelectorAll("dialog[open], [role=dialog], [aria-modal=true]")].filter((e) => e.getClientRects().length)
+    .map((e) => e.id || e.getAttribute("aria-labelledby") || e.className || e.tagName).join(",");
+  return u + "|" + d;
+})()"""
+
 
 # 화면 점검 — 대비·누르는 곳 크기·넘침·잘림·겹침·글꼴 등. 앱 자신의 화면 점검(tests/ui_audit)도 같은 것을 쓴다
 AUDIT_JS = r"""(() => {
@@ -129,7 +180,8 @@ AUDIT_JS = r"""(() => {
       const FIELD = (el) => /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) && !/^(checkbox|radio|range|color|file|button|submit|reset|image|hidden)$/.test(el.type);
       const BTN = "button,[role=button],input[type=button],input[type=submit],input[type=reset],a[class*=btn],a[class*=button]";
       const out = { contrast: [], small_text: [], tiny_targets: [], small_targets: [], clipped: [], overlap: [], broken_wrap: [], overflow: null,
-                    control_border: [], focus_hidden: [], placeholder: [], button_mismatch: [], font_missing: [], font_fallback: [] };
+                    control_border: [], focus_hidden: [], placeholder: [], button_mismatch: [], font_missing: [], font_fallback: [],
+                    name_mismatch: [], unlabeled: [], nameless: [] };
       const fonts = new Set(), sizes = new Set(), colors = new Set(), hits = [], fields = [], ctrls = [], btns = {}, fontUse = {};
       // 시각 요소의 가짓수 — 디자이너는 글자 크기·테두리·모서리·그림자의 가짓수를 정해 두고 쓴다. 정답이 아니라 잰 사실로 리뷰어에게 준다
       const radii = new Set(), lines = new Set(), shadows = new Set(), buttonLooks = new Set();
@@ -281,6 +333,27 @@ AUDIT_JS = r"""(() => {
         const other = items.find((x) => x.fw !== items[0].fw);
         return other ? { a: items[0], b: other } : null;
       };
+      // 글 줄 수 — 한 줄 안에서도 대체 글꼴 조각은 위치가 조금씩 다르다: 줄 높이의 절반 넘게 떨어져야 다른 줄
+      const lineCount = (node, s) => {
+        const rg = document.createRange(); rg.selectNodeContents(node);
+        const lh = parseFloat(s.lineHeight) || parseFloat(s.fontSize) * 1.2;
+        const tops = [...rg.getClientRects()].filter((r) => r.width > 0).map((r) => r.top).sort((a, b) => a - b);
+        let lines = tops.length ? 1 : 0;
+        for (let i = 1; i < tops.length; i++) if (tops[i] - tops[i - 1] > lh * 0.5) lines++;
+        return lines;
+      };
+      const valueLines = (el, s) => {
+        const d = document.createElement("div");
+        const w = el.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight);
+        Object.assign(d.style, { position: "absolute", left: "-99999px", top: "0", visibility: "hidden", width: Math.max(0, w) + "px",
+          fontFamily: s.fontFamily, fontSize: s.fontSize, fontWeight: s.fontWeight, fontStyle: s.fontStyle, letterSpacing: s.letterSpacing,
+          wordSpacing: s.wordSpacing, textTransform: s.textTransform, lineHeight: s.lineHeight, whiteSpace: "pre-wrap",
+          wordBreak: s.wordBreak, overflowWrap: s.overflowWrap, padding: "0", border: "0" });
+        d.textContent = el.value; document.body.appendChild(d);
+        const n = d.firstChild ? lineCount(d.firstChild, s) : 0;
+        d.remove();
+        return n;
+      };
       for (const el of (document.body ? document.body.querySelectorAll("*") : [])) {
         if (!vis(el) || ["SCRIPT", "STYLE", "SVG", "PATH"].includes(el.tagName.toUpperCase()) || behind(el) || scrolledOut(el)) continue;
         const s = getComputedStyle(el);
@@ -317,15 +390,17 @@ AUDIT_JS = r"""(() => {
             if (n.nodeType !== 3) continue;
             const t = n.textContent.replace(/\s+/g, "");
             if (t.length < 3) continue;
-            const rg = document.createRange(); rg.selectNodeContents(n);
-            // 한 줄 안에서도 대체 글꼴 조각은 위치가 조금씩 다르다 — 줄 높이의 절반 넘게 떨어져야 다른 줄
-            const lh = parseFloat(s.lineHeight) || parseFloat(s.fontSize) * 1.2;
-            const tops = [...rg.getClientRects()].filter((r) => r.width > 0).map((r) => r.top).sort((a, b) => a - b);
-            let lines = tops.length ? 1 : 0;
-            for (let i = 1; i < tops.length; i++) if (tops[i] - tops[i - 1] > lh * 0.5) lines++;
+            const lines = lineCount(n, s);
             if (lines >= 2 && t.length / lines < 3) out.broken_wrap.push({ el: name(el), text: txt(el), lines });
             break;
           }
+        }
+        // A textarea's value has no text node to measure, so a title edited in place that a squeezed grid column
+        // stacks one letter per line went unseen (request4: 18px-wide titles between the two measured widths).
+        // Lay the value out in an unseen copy of the field's text box and count its lines the same way.
+        if (el.tagName === "TEXTAREA" && el.value.replace(/\s+/g, "").length >= 3) {
+          const t = el.value.replace(/\s+/g, ""), lines = valueLines(el, s);
+          if (lines >= 2 && t.length / lines < 3) out.broken_wrap.push({ el: name(el), text: txt(el), lines });
         }
         if (el.matches("a[href],button,input:not([type=hidden]),select,textarea,[role=button],[onclick],summary") && !off) {
           let r = el.getBoundingClientRect();
@@ -344,6 +419,17 @@ AUDIT_JS = r"""(() => {
             if (hits.length < 150) hits.push([el, shownRect(el, r) || r]);  // 겹침은 보이는 부분끼리 — 스크롤로 반쯤 가려진 단추
           }
           if (ctrls.length < 200) ctrls.push(el);
+          // A button or link with nothing to read — an icon alone: a screen reader says only "button" (WCAG 4.1.2 / 2.4.4). Its name
+          // comes from its words, a <label>, aria-label(ledby), title, or the alt / <title> of a picture inside. Fields are checked below.
+          if (!el.matches("input,select,textarea")) {
+            const pic = [...el.querySelectorAll("img[alt],svg title,[aria-label]")].some((x) => (x.getAttribute("alt") || x.getAttribute("aria-label") || x.textContent || "").trim());
+            const spoken = (el.innerText || el.value || "").replace(/[\s×✕✖+\-…<>‹›«»|]/g, "");
+            const labelled = el.labels && [...el.labels].some((l) => (l.innerText || "").trim());  // a button inside or for a <label> takes its words
+            if (!spoken && !pic && !labelled && !(el.getAttribute("aria-label") || "").trim() && !el.getAttribute("aria-labelledby") && !(el.title || "").trim()) {
+              out.nameless_total = (out.nameless_total || 0) + 1;
+              if (out.nameless.length < 40) out.nameless.push({ el: name(el), glyph: (el.innerText || "").trim().slice(0, 4) });
+            }
+          }
         }
         if (FIELD(el)) fields.push([el, s, off]);
         if (el.classList.length && el.matches(BTN))
@@ -355,6 +441,24 @@ AUDIT_JS = r"""(() => {
           if (e && e.ratio < 3) out.control_border.push({ el: name(fr || el), text: txt(el) || el.placeholder || "", ...e });
         }
         const h = hint(el); if (h && h.ratio < 4.5) out.placeholder.push({ el: name(el), text: (el.placeholder || "").trim().replace(/\s+/g, " ").slice(0, 30), ratio: h.ratio, off: !!off });
+        // A field with no name of its own: a screen reader announces only its kind ("edit text") or the placeholder, which goes
+        // away once the user types (WCAG 1.3.1 / 4.1.2). A visible <label for> / wrapping label, aria-label(ledby) or title names it.
+        if (!(el.labels && el.labels.length) && !(el.getAttribute("aria-label") || "").trim() && !el.getAttribute("aria-labelledby")
+            && !(el.title || "").trim()) {
+          out.unlabeled_total = (out.unlabeled_total || 0) + 1;
+          if (out.unlabeled.length < 8) out.unlabeled.push({ el: name(el), text: (el.placeholder || "").trim().replace(/\s+/g, " ").slice(0, 30) });
+        }
+      }
+      // The name a screen reader announces does not contain the words on the control: a voice user who says what they see
+      // ("click 수정") cannot reach it (WCAG 2.5.3). request5: buttons showing 수정·삭제 were named '… 고치기'·'… 지우기'.
+      {
+        const norm = (t) => (t || "").toLowerCase().replace(/\s+/g, "");
+        for (const el of ctrls) {
+          const label = (el.getAttribute("aria-label") || "").trim(), shown = (el.innerText || "").trim().replace(/\s+/g, " ");
+          // a glyph standing for an icon (x, ×, +) is not a word anyone says — only words of two letters or more
+          if (!label || (shown.match(/\p{L}/gu) || []).length < 2 || norm(label).includes(norm(shown))) continue;
+          if (out.name_mismatch.length < 40) out.name_mismatch.push({ el: name(el), text: shown.slice(0, 30), label: label.slice(0, 60) });
+        }
       }
       out.focus_hidden = rings(ctrls);
       for (const [cls, items] of Object.entries(btns)) { const m = mismatch(items); if (m) out.button_mismatch.push({ cls, ...m }); }
@@ -461,7 +565,11 @@ AUDIT_JS = r"""(() => {
       for (const [par, g] of groups) {
         if (g.length < 3) continue;
         const same = g.filter(([, st, r]) => Math.abs(r.width - g[0][2].width) <= 4 && st.borderTopLeftRadius === g[0][1].borderTopLeftRadius && st.boxShadow === g[0][1].boxShadow);
-        const iconish = same.filter(([e]) => e.querySelector("h2,h3,h4,strong,b") && [...e.querySelectorAll("svg,img,i,span")].some((x) => {
+        // 기록 목록(같은 꼴의 데이터 하나하나에 사용자가 동작하는 목록)은 같은 모양이 맞다 — 카드마다 자기 조작 요소(단추·입력)가 있으면
+        // '기능 소개 카드 나열'이 아니다. 내용의 낱말로 짐작하지 않고 화면의 구조로만 본다
+        // (실험: 수업 시간표의 수업 카드를 AI 티로 알려, 디자이너가 맞는 목록을 깨뜨리고 점수가 내려갔다)
+        const record = (e) => !!e.querySelector("button,input,select,textarea,[role=button],[role=checkbox],[role=switch],[role=radio]");
+        const iconish = same.filter(([e]) => !record(e) && e.querySelector("h2,h3,h4,strong,b") && [...e.querySelectorAll("svg,img,i,span")].some((x) => {
           const q = x.getBoundingClientRect();
           return q.width > 0 && q.width <= 64 && q.height <= 64 && (x.tagName.toUpperCase() !== "SPAN" || EMOJI.test(x.textContent || "")); }));
         if (same.length >= 3 && iconish.length >= 3) tell("card_grid", par, same.length + "개의 같은 아이콘·제목·글 카드");
@@ -592,6 +700,22 @@ AUDIT_JS = r"""(() => {
             }
           }
         } }
+      // 한글 조판 — 디자인 스킬들은 라틴 글 기준이라 다루지 않는다. 한글이 든 글 요소마다: 여러 줄로 감기는데 word-break 가 keep-all 이
+      // 아니면 낱말 가운데서 줄이 바뀐다, 12px 아래 글, 기울임, 20px 아래 글에서 -0.03em 보다 좁힌 자간. 견줄 실제 제품도 같은 방법으로 잰다 (판정이 아니라 사실)
+      const hangul = { blocks: 0, wrap_break: 0, tiny: 0, italic: 0, tight: 0 };
+      { const HAN = /[가-힣]/, rng = document.createRange();
+        for (const e of (document.body ? document.body.querySelectorAll("*") : [])) {
+          if (e instanceof SVGElement || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(e.tagName)) continue;
+          const texts = [...e.childNodes].filter((n) => n.nodeType === 3 && HAN.test(n.textContent));
+          if (!texts.length || !vis(e)) continue;
+          const st = getComputedStyle(e), fs = parseFloat(st.fontSize) || 16;
+          hangul.blocks++;
+          const wraps = texts.some((n) => { rng.selectNodeContents(n); return n.textContent.trim().length >= 8 && rng.getClientRects().length > 1; });
+          if (wraps && st.wordBreak !== "keep-all") hangul.wrap_break++;
+          if (fs < 12) hangul.tiny++;
+          if (st.fontStyle === "italic") hangul.italic++;
+          if (fs < 20 && parseFloat(st.letterSpacing) / fs < -0.03) hangul.tight++;  // 한글 본문의 -0.01~-0.02em 은 흔한 조판이다
+        } }
       for (const k of Object.keys(out)) if (Array.isArray(out[k])) out[k] = cap(out[k]);
       // 첫 화면에서 그림(사진·이미지·그림 판·큰 SVG)이 차지한 면적 — 실제 제품은 내용에 딸린 그림이 화면의 큰 몫을 채운다 (잰 사실로 견준다)
       let picShare = 0;
@@ -622,9 +746,70 @@ AUDIT_JS = r"""(() => {
       return JSON.stringify({ issues: out, variety: { fonts: [...fonts], sizes: [...sizes].sort((a, b) => a - b), text_colors: colors.size,
                                                        radii: [...radii].slice(0, 20), lines: [...lines].slice(0, 20), shadows: shadows.size, buttons: buttonLooks.size,
                                                        mixed_slots: mixedSlots, boxed, image_area: Math.round(picShare * 100),
-                                                       bg_light: bgLight, bg_warm: bgWarm, bg_chroma: bgChroma },
+                                                       bg_light: bgLight, bg_warm: bgWarm, bg_chroma: bgChroma, hangul },
+                              // the page has its own dialog component — a native confirm()/alert() beside it is the one window
+                              // drawn by the browser, not by the product (request5: delete asked through confirm() next to <dialog>s)
+                              own_dialog: !!document.querySelector("dialog, [role=dialog], [role=alertdialog]"),
+                              // parts the browser draws inside a form control, left in its own look on a page that draws its own controls —
+                              // request5: typing in the student search showed the browser's blue × beside the app's own buttons. Measured in
+                              // this engine: the search × and the number arrows show only while the field is focused or hovered (no screenshot
+                              // shows them); the date icon, the select arrow, the file button and the checkbox/radio/range/progress colour are
+                              // always drawn. appearance on the field does not remove the × or the arrows, only a rule on the part does, and a
+                              // part's own computed style reads as the field's — so the rules are read, and a rule in any state counts (the
+                              // state is when the part shows). request6: a rule for one field must not quiet the others: each field is matched
+                              native_widgets: (() => {
+                                const PARTS = [
+                                  ["search_cancel", "input[type=search]", ["-webkit-search-cancel-button"]],
+                                  ["spin", "input[type=number]", ["-webkit-inner-spin-button", "-webkit-outer-spin-button"]],
+                                  ["calendar", "input[type=date],input[type=time],input[type=datetime-local],input[type=month],input[type=week]",
+                                   ["-webkit-calendar-picker-indicator"]],
+                                  ["file", "input[type=file]", ["file-selector-button", "-webkit-file-upload-button"]],
+                                  ["select", "select:not([multiple])", ["picker-icon"], "appearance"],
+                                  ["accent", "input[type=checkbox],input[type=radio],input[type=range],progress,meter",
+                                   ["-webkit-slider-thumb", "-webkit-slider-runnable-track", "-webkit-progress-value", "-webkit-meter-optimum-value"], "accent"]];
+                                const NAMES = new Set(PARTS.flatMap((x) => x[2])), STATE = /:(hover|focus-visible|focus-within|focus|active)\b/g;
+                                const LOOK = /^(border|background|box-shadow|appearance|-webkit-appearance)/;
+                                const bases = {}, look = []; let unread = false;
+                                const walk = (r) => {
+                                  if (r.selectorText) for (const one of r.selectorText.split(",")) {
+                                    const m = one.match(/::([-\w]+)/);
+                                    if (m && NAMES.has(m[1])) (bases[m[1]] = bases[m[1]] || []).push(one.slice(0, m.index).replace(STATE, "").trim() || "*");
+                                    else if (!one.includes("::") && r.style && [...r.style].some((x) => LOOK.test(x))) look.push(one.replace(STATE, "").trim() || "*");
+                                  }
+                                  if (r.cssRules) [...r.cssRules].forEach(walk); };
+                                for (const sh of document.styleSheets) { try { [...sh.cssRules].forEach(walk); } catch (e) { unread = true; } }
+                                if (unread) return [];  // a sheet we may not read could style it: no advice on a guess
+                                const seen = (e) => e.getClientRects().length && getComputedStyle(e).visibility !== "hidden";
+                                const hits = (e, sels, onError) => sels.some((b) => { try { return e.matches(b); } catch (x) { return onError; } });
+                                // the page draws its own controls: a rule giving a border, background or shadow reaches one of its fields or
+                                // buttons. A page left all in the browser's look is one look, not a mix
+                                if (![...document.querySelectorAll("button,input,select,textarea")].filter(seen).slice(0, 80).some((e) => hits(e, look, false))) return [];
+                                const out = [];
+                                for (const [kind, sel, parts, own] of PARTS) {
+                                  const ruled = parts.flatMap((x) => bases[x] || []);
+                                  const left = [...document.querySelectorAll(sel)].filter(seen).filter((e) => {
+                                    const cs = getComputedStyle(e);
+                                    if (own && cs.appearance === "none") return false;            // the page draws the whole control
+                                    if (own === "accent" && cs.accentColor !== "auto") return false;  // the browser draws it in the page's colour
+                                    return !hits(e, ruled, true); });
+                                  if (left.length) out.push({ kind, el: left.slice(0, 3).map((e) => e.id ? "#" + e.id : e.tagName.toLowerCase()
+                                    + (e.type && e.tagName === "INPUT" ? `[type=${e.type}]` : "")).join(", ") + (left.length > 3 ? ` 외 ${left.length - 3}곳` : "") });
+                                }
+                                return out; })(),
                               ms: Math.round(performance.now() - t0) });
     })()"""
+
+
+# 페이지의 시계를 정한 시각에서 흐르게 — new Date()·Date.now() 가 그 시각부터 실제 시간만큼 지난 값을 낸다 (타이머·간격은 그대로 돈다).
+# 인자를 준 new Date(...)·Date.parse·instanceof 는 원래대로 동작한다
+NOW_JS = """(() => {
+  const T = Date.parse(__NOW__); if (isNaN(T)) return;
+  const R = Date, t0 = R.now(), now = () => T + (R.now() - t0);
+  function D(...a) { if (!new.target) return new R(now()).toString(); return a.length ? new R(...a) : new R(now()); }
+  D.prototype = R.prototype; D.now = now; D.parse = R.parse; D.UTC = R.UTC;
+  Object.defineProperty(D, "name", { value: "Date" });
+  window.Date = D;
+})();"""
 
 
 def main() -> int:
@@ -639,7 +824,7 @@ def main() -> int:
 
     app = QApplication([])
     results: list[dict] = []
-    state = {"i": -1, "cur": None, "timer": None}
+    state = {"i": -1, "cur": None, "timer": None, "between_seen": set()}
     # 검증 중이면 페이지 JS 의 실행 범위도 잰다 — 개발자 도구 연결(CDP)로 V8 커버리지를 받아 케이스마다 파일로 남긴다
     cov_dir = os.environ.get("BEOM_SHOT_COVERAGE")
     dbg = (os.environ.get("QTWEBENGINE_REMOTE_DEBUGGING") or "").rsplit(":", 1)[-1]
@@ -813,6 +998,15 @@ def main() -> int:
         target = QUrl(url) if "://" in url else QUrl.fromLocalFile(url)
         if state["i"] > 0:
             fresh_page()  # 케이스마다 빈 저장소에서 — 첫 페이지는 방금 만든 페이지 그대로
+        if p.get("now"):  # 케이스가 정한 '지금' — 문서가 만들어질 때 Date 를 바꾼다 (새로고침해도 페이지의 스크립트로 남는다)
+            from PySide6.QtWebEngineCore import QWebEngineScript
+            sc = QWebEngineScript()
+            sc.setName("wb-now")
+            sc.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
+            sc.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+            sc.setRunsOnSubFrames(True)
+            sc.setSourceCode(NOW_JS.replace("__NOW__", json.dumps(str(p["now"]))))
+            view.page().scripts().insert(sc)
         if p.get("cookies") and target.scheme() in ("http", "https"):
             # 사용자가 앱 브라우저에서 로그인하고 허락한 사이트 — 그 로그인 상태로 연다 (쿠키는 툴킷 홈에서, 에이전트는 받지 않는다)
             from PySide6.QtNetwork import QNetworkCookie
@@ -861,11 +1055,25 @@ def main() -> int:
         if cur.get("_seen"):
             cur["controls"] = {"seen": dict(list(cur["_seen"].items())[:200]), "used": sorted(cur.get("_used") or [])[:200]}
         w, h = int(p.get("width") or 1280), int(p.get("height") or 800)
-        full = min(max(h, int(res.get("height") or h)), 6000) if p.get("full_page", True) else h
+        real = max(h, int(res.get("height") or h)) if p.get("full_page", True) else h
+        full = min(real, SLAB)  # 창 하나는 이 높이까지 (그래픽 버퍼 한계) — 더 긴 페이지는 조각 그림으로 이어 찍는다
         view.resize(w, full)
+
+        def snap():
+            return view.grab().copy(0, 0, w, full)  # 스크롤바 자리(넓힌 만큼)는 잘라 낸다
 
         def shoot():
             if idx != state["i"]:
+                return
+            if full < real and "_sb" not in cur:
+                # 창 높이 상한보다 긴 페이지만 스크롤바가 생겨 그 폭만큼 내용이 좁아졌다 (휴대폰 너비면 배치가 바뀐다) — 그 폭을 재어 창을
+                # 그만큼 넓히고 찍은 뒤 잘라 낸다. 내용 폭은 정한 너비 그대로다 (엔진의 스크롤바 끄기 설정은 이 엔진에서 듣지 않았다)
+                def widened(sb):
+                    cur["_sb"] = int(sb or 0)
+                    if cur["_sb"] > 0:
+                        view.resize(w + cur["_sb"], full)
+                    QTimer.singleShot(150, shoot)
+                view.page().runJavaScript("window.innerWidth - document.documentElement.clientWidth", 0, widened)
                 return
             # 웹 글꼴이 다 올 때까지 (최대 4초) — 한글 웹 글꼴은 글자 범위마다 나눠 받아서, 일찍 찍으면 몇 글자만 대체 글꼴로 보이고
             # 디자인 점검도 대체 글꼴 크기로 잰다. 화면 크기를 바꾸면 새로 보이는 글자의 글꼴 조각을 더 받는다.
@@ -892,22 +1100,126 @@ def main() -> int:
                     shoot()
                 view.page().runJavaScript(AUDIT_JS, 0, audited)
                 return
+            if p.get("audit") and p.get("audit_from") and "between" not in cur:
+                return between(shoot)
             if p.get("out"):
-                img = view.grab()
+                img = snap()
                 img.save(p["out"])
-                if p.get("parts") and full > h * 1.5:
+                if full < real:
+                    cur["cut_at"] = full  # 한 장은 창 높이 상한까지 — 나머지는 조각 그림(parts)에 이어 찍는다
+                if p.get("parts") and real > h * 1.5:
                     # 긴 페이지는 한 장으로 열면 줄여 보여 글자·간격을 읽을 수 없다 — 화면 높이씩 잘라 함께 남긴다 (실험: 디자이너가
-                    # 셸로 페이지를 잘라 찍는 임시 파일을 만들었다)
+                    # 셸로 페이지를 잘라 찍는 임시 파일을 만들었다). 창 높이 상한보다 긴 페이지는 스크롤하며 다음 구간을 이어 찍어
+                    # 끝까지 남긴다 — 예전에는 상한에서 말없이 끊겨, 휴대폰 너비의 긴 보드 아래쪽을 보려고 디자이너가 iframe 을
+                    # 위로 밀어 올린 임시 파일을 만들었다
                     stem = p["out"][:-4] if p["out"].lower().endswith(".png") else p["out"]
                     cur["parts"] = []
-                    for k, y in enumerate(range(0, full, h)):
-                        part = f"{stem}-part{k + 1}.png"
-                        img.copy(0, y, w, min(h, full - y)).save(part)
-                        cur["parts"].append(part)
-            cur["height"] = full
+
+                    def slice_slab(slab, top):
+                        for y in range(0, min(full, real - top), h):
+                            part = f"{stem}-part{len(cur['parts']) + 1}.png"
+                            slab.copy(0, y, w, min(h, real - top - y, full - y)).save(part)
+                            cur["parts"].append(part)
+
+                    def next_slab(top):
+                        if idx != state["i"]:
+                            return
+                        if top >= real:
+                            return finish()
+                        view.page().runJavaScript(f"window.scrollTo(0, {top}); window.scrollY", 0,
+                                                  lambda at: QTimer.singleShot(200, lambda: grab_slab(top, int(at or 0))))
+
+                    def grab_slab(top, at):
+                        if idx != state["i"]:
+                            return
+                        slab = snap()
+                        # 문서 끝에서는 스크롤이 덜 간다 (at < top) — 이미 찍은 줄을 건너 새 줄부터 자른다
+                        skip = max(0, top - at)
+                        slice_slab(slab.copy(0, skip, w, full - skip), top)
+                        next_slab(top + full)
+                    slice_slab(img, 0)
+                    if real > full:
+                        return next_slab(full)
+            finish()
+
+        def finish():
+            cur["height"] = real if cur.get("parts") else full
+            if cur.get("cut_at") and not cur.get("parts"):
+                cur["height_total"] = real  # 한 장이 끝까지 담지 못했다 — 부른 쪽이 알린다
             if state["timer"]:
                 state["timer"].stop()
             cov_take(idx, next_page)
+
+        def between(done):
+            # The layout checks again at each width where the page's layout changes between the narrow width also measured
+            # (audit_from) and this one — same page, same state, only the window narrower; then back to this width to shoot.
+            # A width with something broken leaves its own picture, so the agent sees what the numbers say.
+            cur["between"] = []
+            stem = p["out"][:-4] if str(p.get("out") or "").lower().endswith(".png") else p.get("out")
+
+            def widths(raw):
+                if idx != state["i"]:
+                    return
+                try:
+                    ws = [int(x) for x in json.loads(raw)] if isinstance(raw, str) else []
+                except (ValueError, TypeError):
+                    ws = []
+                step(ws)
+
+            def step(ws):
+                if idx != state["i"]:
+                    return
+                if not ws:
+                    view.resize(w + cur.get("_sb", 0), full)
+                    QTimer.singleShot(200, done)
+                    return
+                n = ws[0]
+                if state["timer"]:  # each width is a fresh layout pass — the page's own guard still catches a hang
+                    state["timer"].start(int(p.get("timeout_ms") or 30000))
+                view.resize(n, full)
+
+                def sized(sb):
+                    if idx != state["i"]:
+                        return
+                    sb = int(sb or 0)
+                    if sb > 0:  # the page grew past the window at this width: keep the content n wide, as at the main width
+                        view.resize(n + sb, full)
+                    QTimer.singleShot(250, lambda: view.page().runJavaScript(AUDIT_JS, 0, lambda r: measured(n, sb, r, ws[1:])))
+                QTimer.singleShot(150, lambda: view.page().runJavaScript(
+                    "window.innerWidth - document.documentElement.clientWidth", 0, sized))
+
+            def measured(n, sb, raw, rest):
+                if idx != state["i"]:
+                    return
+                try:
+                    a = json.loads(raw) if isinstance(raw, str) else None
+                except ValueError:
+                    a = None
+                iss = (a or {}).get("issues") or {}
+                row = {"width": n, "issues": {k: iss[k] for k in BETWEEN_KEYS if iss.get(k)}}
+                if a is None:
+                    row["unread"] = True
+                if row["issues"] and stem:
+                    row["out"] = f"{stem}-w{n}.png"
+                    view.grab().copy(0, 0, n, min(full, SLAB)).save(row["out"])
+                cur["between"].append(row)
+                step(rest)
+
+            def screen(key):
+                # Once per screen as it is drawn after the actions, not once per starting address: request5 opened /#/classes by
+                # clicking the menu from /, and the classes table that broke at 961px was never measured there — the address it
+                # started from had been measured already, and its other start (/#/classes) was first measured with a dialog over it
+                if idx != state["i"]:
+                    return
+                cur["screen"] = str(key or "")  # which screen this state drew — the screen review picks one picture per screen by it
+                k = f"{p.get('between_group') or ''}|{key}"
+                if k in state["between_seen"]:
+                    cur["between_same"] = True
+                    done()
+                    return
+                state["between_seen"].add(k)
+                view.page().runJavaScript(WIDTHS_JS % (int(p["audit_from"]), w), 0, widths)
+            view.page().runJavaScript(SCREEN_JS, 0, screen)
 
         QTimer.singleShot(300, shoot)
 
@@ -1081,6 +1393,16 @@ def main() -> int:
 
         if set(a) <= {"wait_ms"}:
             after("")
+        elif a.get("reload"):  # 새로고침 — 같은 브라우저 저장소(localStorage·쿠키)를 둔 채 다시 연다. 저장이 남는지를 실제로 본다
+            def reloaded(ok):
+                try:
+                    view.loadFinished.disconnect(reloaded)
+                except (RuntimeError, TypeError):
+                    pass
+                if idx == state["i"]:
+                    after("" if ok else "다시 불러오기 실패")
+            view.loadFinished.connect(reloaded)
+            view.reload()
         elif a.get("dialog") is not None:  # 다음 대화 상자의 답 — "accept"(기본)·"dismiss"·그 밖의 글은 prompt 에 넣을 값
             d = str(a["dialog"])
             state["confirm"] = d.lower() != "dismiss"

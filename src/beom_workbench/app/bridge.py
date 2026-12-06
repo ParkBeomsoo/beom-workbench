@@ -703,14 +703,7 @@ class Api(QObject):
         if tam:
             raise ToolError("denied", "앱 밖에서 바뀐 결정이 있어 멈춘 작업입니다 — 카드의 '확인했음'을 누른 뒤 이어 가세요")
 
-        def more_rounds(x):  # 사용자가 이어서 진행을 눌렀다 — 라운드를 다 썼으면 몇 개 더 준다 (0 = 제한 없음)
-            if int(x.get("round") or 0) >= rounds.get(self.settings)["hard_rounds"]:
-                x["round"] = 0  # 안전 상한에 걸렸던 실행 — 사람이 이어 가기로 했다
-            if x.get("max_rounds") and int(x.get("round") or 0) >= int(x["max_rounds"]):
-                x["max_rounds"] = int(x.get("round") or 0) + 4
-            x["cost_base"] = x.get("cost_usd") or 0  # 비용 상한은 이어서 누른 때부터 다시 센다
-
-        inbox.update_run(self.settings, run_id, more_rounds)
+        runner.human_continue(self.settings, run_id)  # 사용자가 이어서 진행을 눌렀다 — 라운드·비용 상한을 다시 센다
         r = runner.Runner(self.settings, run_id)
         # 준비 확인은 에이전트 프로그램을 띄우는 일이라(화면 스레드) 몇 분 안에 확인한 '준비됨'이 있으면 그대로 쓴다
         cached = next((a for a in (getattr(self, "_agents", None) or []) if a.get("id") == r.agent.id), None)
@@ -808,13 +801,23 @@ class Api(QObject):
         """사용자가 고친 계획을 저장한다. 승인은 따로 — 저장하면 승인 전 상태가 된다."""
         self._editable(run_id)
         v = json.loads(payload)
+        from beom_workbench.modules.run import PLAN_TEXT_LIMITS
         # 파일·명령은 자르지 않는다 — 앱에서 제목 한 글자만 고쳐 저장해도 21번째 파일부터 계획에서 사라지던 곳 (wb_plan_set 과 같은 문제)
-        steps = [{"title": str(s.get("title", "")).strip()[:200], "files": [str(f).strip() for f in s.get("files") or [] if str(f).strip()],
+        steps = [{"title": str(s.get("title", "")).strip(), "files": [str(f).strip() for f in s.get("files") or [] if str(f).strip()],
                   "commands": [str(c).strip() for c in s.get("commands") or [] if str(c).strip()],
                   "requirements": s.get("requirements") or [], "status": s.get("status") or "todo"}
                  for s in v.get("steps") or [] if str(s.get("title", "")).strip()]
         if not steps:
             raise ToolError("invalid_request", "단계가 비어 있습니다")
+        # 글 길이 — 에이전트가 낸 계획(wb_plan_set)과 같은 한도. 넘으면 뒤를 말없이 자르지 않고 줄여 달라고 돌려준다 (자르면 사용자가 쓴 글의
+        # 끝이 저장되지 않는다)
+        over = [f"{i + 1}단계 제목은 {PLAN_TEXT_LIMITS['title']}자까지 (지금 {len(s['title'])}자)"
+                for i, s in enumerate(steps) if len(s["title"]) > PLAN_TEXT_LIMITS["title"]]
+        for key in ("summary", "design"):
+            if v.get(key) is not None and len(str(v[key]).strip()) > PLAN_TEXT_LIMITS[key]:
+                over.append(f"{key} 는 {PLAN_TEXT_LIMITS[key]}자까지 (지금 {len(str(v[key]).strip())}자)")
+        if over:
+            raise ToolError("invalid_request", "줄여서 다시 저장해 주세요 — " + " · ".join(over))
 
         def put(r):
             old = r.get("plan") or {}
@@ -823,12 +826,17 @@ class Api(QObject):
                                                    **({"decisions": old["decisions"]} if old.get("decisions") else {}),
                                                    "approved": bool(old.get("approved"))}]
                                                  if old.get("steps") else [])
-            r["plan"] = {"steps": steps, "summary": str(v.get("summary") or old.get("summary") or "").strip()[:1000],
-                         "approved": False, "history": hist[-5:], "at": view.now(), "edited_by": getpass.getuser(),
-                         **({"design": str(v["design"] if v.get("design") is not None else old.get("design") or "")[:6000]}
-                            if (v.get("design") is not None or old.get("design")) else {}),
-                         **({"decisions": old["decisions"]} if old.get("decisions") else {}),
-                         **({"reqs": old["reqs"]} if old.get("reqs") else {})}
+            # 사용자가 고친 것(단계·요약·디자인 설명)만 바꾸고 나머지는 그대로 둔다 — 계획을 몇 칸으로 다시 지으면 조사·공통 부품 변경·화면 목록·
+            # 기능 조사·디자인 근거처럼 화면에서 고치지 않은 칸이 저장할 때마다 사라졌다
+            # 승인 기록(누가·언제·어디서)은 옮기지 않는다 — 승인 시각이 '승인한 그 계획'의 열쇠(inbox.plan_key)라, 남기면 고친 계획이 다시
+            # 승인받기 전에 앞 계획의 허락(기존 파일 고치기 등)을 그대로 썼다
+            plan = {k: val for k, val in old.items()
+                    if k not in ("history", "approved", "at", "edited_by", "approved_by", "approved_at", "approved_via")}
+            plan.update(steps=steps, summary=str(v["summary"] if v.get("summary") is not None else old.get("summary") or "").strip(),
+                        approved=False, history=hist[-5:], at=view.now(), edited_by=getpass.getuser())
+            if v.get("design") is not None:
+                plan["design"] = str(v["design"]).strip()
+            r["plan"] = plan
 
         inbox.update_run(self.settings, run_id, put)
         inbox.log(self.settings, run_id, "user_edit", what=f"계획 {len(steps)}단계")

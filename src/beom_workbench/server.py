@@ -1,6 +1,10 @@
 """MCP 서버 인스턴스와 공용 상태(설정·LSP 풀). modules/ 의 도구들이 이 인스턴스에 등록된다."""
 from __future__ import annotations
 
+import json
+
+import anyio
+import anyio.to_thread
 from mcp.server.mcpserver import MCPServer
 
 from beom_workbench import __version__
@@ -103,6 +107,52 @@ def _unexpected(name: str, e: Exception):
                               "일시적인 오류면 한 번 다시 불러도 된다). 고칠 수 없는 툴킷 오류면 이 확인을 하지 못한 까닭을 인계 risks 에 적는다")
 
 
+_INFLIGHT: dict = {"n": 0, "tool": "", "beat": None, "wake": __import__("threading").Event()}
+_INFLIGHT_LOCK = __import__("threading").Lock()
+BUSY_BEAT_SEC = 60  # the runner treats a mark older than 10 minutes as left behind by a dead tool server
+
+
+def _in_flight(name: str, delta: int) -> None:
+    """While any toolkit tool call of this run is in flight, keep toolkit_busy.json fresh — the round watch then neither counts that time
+    as the agent's work nor ends the round as silent. Only the design studio did this: a 30-minute test run (wb_task allows 1800 s) printed
+    nothing and wrote no event until it finished, which is exactly the round's 30-minute silence limit."""
+    import os
+    import threading
+    import time
+    rid = os.environ.get("BEOM_WORKBENCH_RUN")
+    if not rid:
+        return
+    from beom_workbench.core import inbox
+    mark = inbox.run_dir(settings, rid) / "toolkit_busy.json"
+
+    def beat():
+        while True:
+            with _INFLIGHT_LOCK:
+                if _INFLIGHT["n"] <= 0:
+                    _INFLIGHT["beat"] = None
+                    try:
+                        mark.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    return
+                tool = _INFLIGHT["tool"]
+            try:
+                mark.write_text(json.dumps({"tool": tool, "at": time.strftime("%Y-%m-%dT%H:%M:%S")}), encoding="utf-8")
+            except OSError:
+                pass
+            _INFLIGHT["wake"].wait(BUSY_BEAT_SEC)  # woken at once when the last call ends — the mark goes now, not up to a beat later
+            _INFLIGHT["wake"].clear()
+    with _INFLIGHT_LOCK:
+        _INFLIGHT["n"] += delta
+        if delta > 0:
+            _INFLIGHT["tool"] = name
+        if _INFLIGHT["n"] <= 0:
+            _INFLIGHT["wake"].set()
+        if _INFLIGHT["n"] > 0 and _INFLIGHT["beat"] is None:
+            _INFLIGHT["beat"] = threading.Thread(target=beat, daemon=True)
+            _INFLIGHT["beat"].start()
+
+
 def _relaying_tool(*a, **k):
     import functools
     import inspect
@@ -121,28 +171,103 @@ def _relaying_tool(*a, **k):
     def register(fn):
         if fn.__name__ in _hidden_here():  # 이 실행의 흐름에 없는 도구 — 등록하지 않는다 (함수는 그대로 둔다)
             return fn
-        if inspect.iscoroutinefunction(fn):
+        is_async = inspect.iscoroutinefunction(fn)
+        if is_async:
             @functools.wraps(fn)
             async def inner(*x, **y):
+                _in_flight(fn.__name__, 1)
                 try:
                     out = await fn(*x, **y)
                 except passthrough:
                     raise
                 except Exception as e:  # noqa: BLE001 — 도구 경계: 까닭이 지워지지 않게 툴킷 오류로 바꾼다
                     raise _unexpected(fn.__name__, e) from e
+                finally:
+                    _in_flight(fn.__name__, -1)
                 return relay_user_words(fn.__name__, out)
         else:
             @functools.wraps(fn)
             def inner(*x, **y):
+                _in_flight(fn.__name__, 1)
                 try:
                     out = fn(*x, **y)
                 except passthrough:
                     raise
                 except Exception as e:  # noqa: BLE001 — 도구 경계: 까닭이 지워지지 않게 툴킷 오류로 바꾼다
                     raise _unexpected(fn.__name__, e) from e
+                finally:
+                    _in_flight(fn.__name__, -1)
                 return relay_user_words(fn.__name__, out)
-        return deco(inner)
+        # What the MCP client calls: the same tool, reporting progress while it runs. The module keeps the plain callable (inner) —
+        # toolkit code and tests call tools directly and must not get a coroutine back from a sync tool.
+        ctx_name = _context_param(fn)
+        own_ctx = ctx_name is None  # the tool takes no Context itself — a hidden one is added to report progress
+
+        @functools.wraps(fn)
+        async def served(*x, **y):
+            ctx = y.pop(KEEPALIVE_CTX, None) if own_ctx else y.get(ctx_name)
+            if is_async:
+                return await _with_keepalive(ctx, fn.__name__, lambda: inner(*x, **y))
+            return await _with_keepalive(ctx, fn.__name__, lambda: anyio.to_thread.run_sync(functools.partial(inner, *x, **y)))
+        if own_ctx:
+            from mcp.server.mcpserver.context import Context
+            sig = inspect.signature(fn)
+            params = list(sig.parameters.values())
+            at = next((i for i, p in enumerate(params) if p.kind == p.VAR_KEYWORD), len(params))
+            params.insert(at, inspect.Parameter(KEEPALIVE_CTX, inspect.Parameter.KEYWORD_ONLY, default=None, annotation=Context))
+            served.__signature__ = sig.replace(parameters=params)
+            served.__annotations__ = {**getattr(fn, "__annotations__", {}), KEEPALIVE_CTX: Context}
+        deco(served)
+        return inner
     return register
+
+
+# The agent's MCP client ends a tool call that sends neither a result nor progress for a while (Claude Code: 1800 s by default) — the
+# design studio ran 41 minutes, was cut at 30, and the agent then reviewed and edited the very looks the studio was still refining
+# (request5). Every tool call reports progress while it runs, so only a dead server goes silent; the tools themselves end real stalls
+# by watching their own output (core/procjob idle, review/designer stall retries).
+KEEPALIVE_CTX = "wb_progress_ctx"
+PROGRESS_SEC = 60
+
+
+def _context_param(fn) -> str | None:
+    """The name of the tool's own Context parameter, if it has one (it then receives the request context itself)."""
+    import typing
+    try:
+        from mcp.server.mcpserver.context import Context
+        hints = typing.get_type_hints(fn)
+    except Exception:  # noqa: BLE001 — unresolved hints: treat as having none
+        return None
+    return next((k for k, v in hints.items() if isinstance(v, type) and issubclass(v, Context)), None)
+
+
+async def _with_keepalive(ctx, name: str, start):
+    """Run the tool call (start() returns its awaitable) and send a progress notification every PROGRESS_SEC until it finishes."""
+    out: dict = {}
+
+    async def work():
+        try:
+            out["v"] = await start()
+        except Exception as e:  # noqa: BLE001 — handed back to the caller below, after the beat stops (cancellation still propagates)
+            out["e"] = e
+        tg.cancel_scope.cancel()
+
+    async def beat():
+        n = 0
+        while True:
+            await anyio.sleep(PROGRESS_SEC)
+            n += 1
+            try:
+                await ctx.report_progress(n, None, f"{name}: {n}분째 진행 중")
+            except Exception:  # noqa: BLE001 — a client that takes no progress: the call goes on without it
+                return
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(work)
+        if ctx is not None:
+            tg.start_soon(beat)
+    if "e" in out:
+        raise out["e"]
+    return out["v"]
 
 
 _plain_tool = mcp.tool

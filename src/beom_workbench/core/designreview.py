@@ -16,7 +16,6 @@ from pathlib import Path
 PASS = 7   # 숙련 디자이너의 작업 — 구조가 과업을 위해 짜여 있고 상태·마감까지 끝남
 FLOOR = 6  # 구조 기준(과업·초점·절제·상태)은 하나라도 이 아래면 통과가 아니다 — 평균이 넘어도 (실험: 개념은 좋지만 관리 화면 틀에
            # 색만 입힌 시안이 평균 7점을 받았고, 맥락 없는 비평가는 같은 시안을 4.5~6점으로 봤다 — 취향 점수가 구조의 결함을 가렸다)
-REVIEW_TIMEOUT = 240  # 리뷰어 한 번을 기다리는 시간(초) — 넘으면 한 번 더
 MAX_ROUNDS = 3  # 이만큼 리뷰를 받아도 기준을 넘지 못하면 막지 않는다 — 점수를 계획 카드에 그대로 보여 사용자가 판단한다
 
 # 리뷰는 세 가지 — 브랜드 보드(방향), 구조 초안(흑백 와이어프레임), 화면. 평가 기준만 적는다 — 예시·고침 예를 적으면 모든 결과가 그쪽으로
@@ -86,16 +85,21 @@ PROMPT = """너는 제품 디자인 팀의 시니어 디자인 디렉터다. 다
 <references>
 {refs}
 </references>
-{bench}
+{bench}{guide}
 평가 — 시안마다 항목별 1~10점. 기준점: {anchors}. {compare}후하게 주지 않는다 — '깨진 데가 없다'·
 '개념이 보인다'는 7 의 근거가 아니다. 보는 방법: 흐리게 보기(무엇이 먼저 보이나), 5초 보기(무엇을 하는 화면인지 말할 수 있나), 요소마다
-'지우면 무엇을 잃나', 브랜드를 바꿔 끼운다고 생각해 보기. 툴킷이 잰 것은 사실이다 — 판단에 쓴다.
+'지우면 무엇을 잃나', 브랜드를 바꿔 끼운다고 생각해 보기. 툴킷이 잰 것은 사실이다 — 판단에 쓴다.{guide_note}
 {axes}
 {core_note}
 
 고칠 점 — 시안마다 점수를 가장 많이 올릴 고침 3~6개, 심각한 것부터. 각 고침은 "[필수]"(통과를 막는 결함) 또는 "[권장]"(다듬기)으로 시작하고 하나의
 고침에는 하나의 일만 담는다. {fix_note}이 시안 안의 요소(화면의 어디인지)를 가리키고, 어느 기준 때문인지와 무엇을 이루어야 하는지를 쓴다
 (정해진 모양을 처방하지 않는다 — 방법은 그 시안의 디자인 시스템 안에서 디자이너가 정한다). 추상적인 말('더 세련되게')은 쓰지 않는다.
+요청이 보이라고 한 내용(정보·문구·상태·요소)은 지우라는 고침을 내지 않는다 — 디자이너는 요청을 어길 수 없어 그 고침을 풀지 못하고, 같은 지적이 판마다
+되풀이된다. 요청한 내용끼리 겹쳐 보이면 한 단위로 묶거나 무게를 나누는 쪽으로 쓴다. 요청에 없는 것을 더해 겹치면 그 더한 것을 가리킨다.
+시안은 요청한 화면·기능이 어떻게 보일지를 정한다 — 요청에 없는 기능(새 열·단추·상태 기록)을 그렸으면 점수를 주지 않고 지우라는 고침을 낸다
+(사용자는 시안을 보고 그것까지 만든다고 읽는다). 그 기능이 제품에 필요하다고 보면 고침이 아니라 request_notes 에 적는다.
+요청 자체가 화면을 해친다고 보면 고침이 아니라 request_notes 에 적는다 (사용자에게 그대로 전한다).
 
 결과는 마지막에 JSON 하나로만:
 {out_json}
@@ -103,13 +107,147 @@ PROMPT = """너는 제품 디자인 팀의 시니어 디자인 디렉터다. 다
 
 
 def passed(look: dict, kind: str = "screen") -> bool:
-    """기준을 넘었나 — 총점이 PASS 이상이면서 같은 리뷰에서 같은 잣대로 매긴 실제 제품 화면(견줄 화면)의 가운데 점수(bar) 이상이고,
+    """기준을 넘었나 — 실제 제품과 섞은 블라인드 순위(standing)가 있으면 그것으로: 견줄 실제 제품의 절반 이상보다 낫다고 매겨졌나.
+    없으면(견줄 화면이 없을 때) 총점이 PASS 이상이면서 같은 리뷰에서 같은 잣대로 매긴 견줄 화면의 가운데 점수(bar) 이상이고,
     구조 기준이 모두 FLOOR 이상. 점수 없이 기록된 옛 리뷰는 총점만 본다."""
+    if look.get("standing") is not None:
+        return float(look["standing"]) >= STAND_PASS
     if (look.get("overall") or 0) < max(PASS, look.get("bar") or 0):
         return False
     sc = look.get("scores") or {}
     core = [sc[k] for k in RUBRICS.get(kind, RUBRICS["screen"])["core"] if k in sc]
     return all(v >= FLOOR for v in core)
+
+
+def standing_key(look: dict) -> tuple:
+    """견주는 차례 — 블라인드 순위가 있는 것은 그것(실제 제품을 이긴 몫), 없으면 총점."""
+    s = look.get("standing")
+    return (1, float(s), look.get("overall") or 0) if s is not None else (0, look.get("overall") or 0, 0)
+
+
+def better(a: dict, b: dict) -> bool:
+    """a 가 b 보다 분명히 나은가 — 둘 다 블라인드 순위가 있으면 이긴 몫이 0.15 이상, 그리고 판정자가 같은 화면을 순서만 바꿔 매긴 값이
+    흔들린 폭(spread)보다 더 높을 때. 아니면 기준 통과 여부·총점 0.5 이상 차이.
+    실험: 0.15 만 보니 흔들림이 '나아짐'으로 읽혀 열한 번의 스튜디오가 거의 모두 다듬기를 끝까지 돌았다 (같은 그림이 0.67↔0.25)."""
+    if a.get("standing") is not None and b.get("standing") is not None:
+        noise = ((a.get("spread") or 0) + (b.get("spread") or 0)) / 2
+        return float(a["standing"]) - float(b["standing"]) >= max(0.15, noise)
+    if passed(a) != passed(b):
+        return passed(a)
+    return (a.get("overall") or 0) - (b.get("overall") or 0) >= 0.5
+
+
+def describe(look: dict) -> str:
+    """사람이 읽는 평가 — '실제 제품 4개와 섞은 블라인드 순위에서 평균 3개보다 위' 또는 '리뷰 7.1점'."""
+    if look.get("standing") is not None and look.get("bench_n"):
+        n = int(look["bench_n"])
+        return f"실제 제품 {n}개와 섞은 블라인드 순위에서 평균 {float(look['standing']) * n:.1f}개보다 위"
+    return f"리뷰 {look.get('overall') or 0:g}점"
+
+
+def judge_model() -> str:
+    """블라인드 순위 판정자의 모델 — BEOM_WORKBENCH_JUDGE_MODEL 로 바꿀 수 있다 (Claude CLI 의 모델 이름·별칭)."""
+    import os
+    return os.environ.get("BEOM_WORKBENCH_JUDGE_MODEL", "").strip() or "opus"
+
+
+STAND_PASS = 0.5   # 블라인드 순위에서 견줄 실제 제품의 절반 이상보다 위여야 통과
+RANK_SHUFFLES = 3  # 순서를 바꿔 순위를 매기는 횟수 — 리뷰어는 놓인 자리(뒤쪽)를 좋게 보는 치우침이 크다 (연구: 짝 비교에서 둘째 자리 79% 대 첫째 34%).
+                   # 여러 화면을 섞어 순위를 매기고 순서를 세 번 바꾼 평균이 사람의 판단과 가장 잘 맞았다
+
+RANK_PROMPT = """너는 제품 디자인 팀의 시니어 디자인 디렉터다. 아래 화면 그림들을 Read 로 모두 열어 본다. 이 대화의 다른 맥락은 없다.
+어떤 것은 디자인 팀이 만들어 출시한 실제 제품의 화면이고, 어떤 것은 아닐 수 있다 — 누가 만들었는지는 알려 주지 않는다. 화면마다 분야와
+하는 일이 다르다. 어느 분야가 더 중요한지는 보지 않는다.
+
+모든 화면을 디자인 완성도 순으로 줄 세운다 — 1등이 가장 뛰어나다. 같은 순위는 없다. 화면마다 '그 화면이 하려는 일'(보이는 내용에서 읽는다)을
+기준으로, 그 일을 위해 얼마나 숙련되게 디자인되었는지를 본다: 그 화면의 주된 일이 화면에서 이기는가, 초점과 위계, 정보를 한 번만 보이는 절제,
+상태 표현, 글자(한글 조판 포함)·여백·정렬·색의 체계, 아이콘·선·모서리의 일관성과 마감, 그 제품만의 성격. 화면이 잘렸거나 팝업이 덮은 것 자체로
+낮게 보지 않는다 — 보이는 부분의 완성도로 본다. 장식이 많다고, 어둡다고, 화려하다고 높게 보지 않는다. 덜 끝난 화면(색·글꼴이 없는 초안)은 낮게 본다.
+
+<screens>
+{screens}
+</screens>
+
+결과는 마지막에 JSON 하나로만: {{"ranking": ["S?", "S?", ...], "why": "1등과 꼴찌를 가른 점 한 줄"}}
+"""
+
+
+def rank_blind(settings, run_: dict, task: str, items: list[dict], bench: list[dict], shuffles: int = RANK_SHUFFLES,
+               anchor: str | None = None) -> dict:
+    """블라인드 순위 — 우리 화면들(items: [{label, pc}])을 견줄 실제 제품 화면(bench: [{shot}])과 섞고, 이름을 가린 채 순서를 바꿔 여러 번
+    줄 세운다. 우리 화면마다 '자기보다 아래에 놓인 실제 제품의 몫'을 평균 낸다 (0~1, 0.5 = 실제 제품의 가운데).
+    가리기: 그림을 순위마다 새 폴더에 S1.png… 로 복사해 넘긴다 — 원래 경로(refs/www_airbnb_com… 대 design/shots/look-a…)를 그대로 주면
+    어느 것이 우리 시안인지 드러났다 (실험: 우리 시안이 세 번 모두 모든 실제 제품보다 위로 매겨졌다).
+    anchor: 덜 끝난 것이 분명한 화면(시안에서 스타일을 걷어 낸 판) — 섞어 넣고, 그것을 실제 제품 모두보다 아래에 두지 않은 순위는 믿지 않고
+    버린다 (판정자의 신뢰도 점검. 연구: 숨긴 기준 화면을 섞어 맞히는지 보는 것이 사람의 판단과의 일치를 지켰다).
+    판정자: 작업 모델과 따로, 강한 모델(JUDGE_MODEL)로 — 같은 그림을 Sonnet 은 우리 시안 둘을 모든 실제 제품(Airbnb·Stripe 문서 포함) 위에
+    두었고, Opus 는 Stripe 문서 > 우리 시안 > Airbnb > … 로 두었다 (실험). 판정은 라운드마다 세 번뿐이라 비용이 크지 않다.
+    결과: {ok, standing: {label: 몫}, bench_n, runs, dropped, cost_usd}. 리뷰어 실행은 run() 과 같다 (읽기 전용, 같은 로그인)."""
+    import random
+    import shutil
+    import uuid
+    from concurrent.futures import ThreadPoolExecutor
+
+    from beom_workbench.core import review
+    root = Path(run_["target_root"])
+    ours = [x for x in items if (root / x["pc"]).is_file()]
+    real = [b for b in bench if (root / b["shot"]).is_file()]
+    if not ours or len(real) < 2:
+        return {"ok": False, "error": "견줄 실제 제품 화면이 둘 이상 있어야 순위를 매긴다", "cost_usd": 0}
+    pool = [("ours", x["label"], x["pc"]) for x in ours] + [("real", f"bench-{i + 1}", b["shot"]) for i, b in enumerate(real)]
+    if anchor and (root / anchor).is_file():
+        pool.append(("anchor", "anchor", anchor))
+    rng = random.Random()
+    blind_root = root / ".beom" / "design" / "rank"
+    # Claude 실행이면 판정만 강한 모델로 (다른 에이전트는 그 에이전트의 모델 이름 체계를 모르므로 실행 모델 그대로)
+    judge_run = {**run_, "model": judge_model()} if (run_.get("agent") or "claude") == "claude" else run_
+
+    def one(_):
+        order = pool[:]
+        rng.shuffle(order)
+        names = {f"S{i + 1}": it for i, it in enumerate(order)}
+        folder = blind_root / uuid.uuid4().hex[:10]
+        folder.mkdir(parents=True, exist_ok=True)
+        for n, it in names.items():
+            shutil.copyfile(root / it[2], folder / f"{n}.png")
+        lines = "\n".join(f"- {n}: {(folder / f'{n}.png').as_posix()}" for n in names)
+        out = review._run(settings, judge_run, RANK_PROMPT.format(screens=lines))  # a stalled judge is retried inside
+        rank = None
+        for j in _objects(out.get("text") or ""):
+            if isinstance(j, dict) and isinstance(j.get("ranking"), list):
+                rank = [str(x).strip() for x in j["ranking"]]
+                break
+        shutil.rmtree(folder, ignore_errors=True)
+        seen = list(dict.fromkeys(n for n in (rank or []) if n in names))
+        if len(seen) < len(names):  # 화면을 다 줄 세우지 않은 답은 쓰지 않는다 (빠진 화면의 자리를 짐작하지 않는다)
+            return None, out.get("cost_usd", 0)
+        pos = {names[n][1]: i for i, n in enumerate(seen)}
+        reals = [it[1] for it in pool if it[0] == "real"]
+        if "anchor" in pos and any(pos["anchor"] < pos[r] for r in reals):
+            return "unreliable", out.get("cost_usd", 0)  # 덜 끝난 와이어프레임을 실제 제품보다 위에 둔 판정 — 믿지 않는다
+        got = {}
+        for kind, label, _p in pool:
+            if kind != "ours" or label not in pos:
+                continue
+            below = [r for r in reals if r in pos and pos[r] > pos[label]]
+            got[label] = len(below) / max(1, len([r for r in reals if r in pos]))
+        return got, out.get("cost_usd", 0)
+    with ThreadPoolExecutor(max_workers=shuffles) as ex:
+        results = list(ex.map(one, range(shuffles)))
+    cost = sum(c for _, c in results)
+    runs = [g for g, _ in results if isinstance(g, dict)]
+    dropped = sum(1 for g, _ in results if g == "unreliable")
+    # 버린 판정이 절반을 넘으면 남은 것도 믿지 않는다 — 판정자가 기준 화면을 못 가려내는 상태다
+    if not runs or dropped * 2 > len(results):
+        return {"ok": False, "error": ("판정자가 덜 끝난 기준 화면을 실제 제품보다 위에 두어 순위를 믿을 수 없음" if dropped else "순위 결과를 읽지 못함"),
+                "dropped": dropped, "cost_usd": cost}
+    standing, spread = {}, {}
+    for label in {x["label"] for x in ours}:
+        vals = [g[label] for g in runs if label in g]
+        if vals:
+            standing[label] = round(sum(vals) / len(vals), 2)
+            spread[label] = round(max(vals) - min(vals), 2)  # how far the same screen moved between orderings — the judge's own noise
+    return {"ok": True, "standing": standing, "spread": spread, "bench_n": len(real), "runs": len(runs), "dropped": dropped, "cost_usd": cost}
 
 
 def weak(look: dict, kind: str = "screen") -> list[str]:
@@ -129,18 +267,16 @@ def fingerprint(files: list[Path]) -> str:
 
 
 def build_prompt(request: str, looks: list[dict], refs: list[dict], kind: str = "screen", bench: list[dict] | None = None,
-                 fixed: list[dict] | None = None) -> str:
+                 fixed: list[dict] | None = None, root=None, noted: list[str] | None = None, guide: str = "") -> str:
     rb = RUBRICS[kind]
 
     def facts(x: dict) -> str:
         out = [x["note"]] if x.get("note") else []
         if x.get("lint"):
-            out.append("모델이 기본으로 고르는 모습·깨진 배치: " + " / ".join(x["lint"])[:600])
+            out.append("모델이 기본으로 고르는 모습·깨진 배치: " + " / ".join(x["lint"]))
         v = x.get("variety") or {}
         for m in (v.get("mixed_slots") or [])[:4]:
             out.append(f"같은 자리에 다른 종류의 값 — 되풀이되는 줄 {m.get('row')} 의 {m.get('slot')}: {', '.join(map(str, m.get('values') or []))}")
-        if x.get("hand_colors"):
-            out.append(f"툴킷이 계산해 준 색이 아닌 손으로 만든 색 {len(x['hand_colors'])}개: " + ", ".join(x["hand_colors"][:8]))
         if x.get("off_system"):
             out.append(f"디자인 시스템 밖에 쓴 값 {len(x['off_system'])}곳: " + " / ".join(x["off_system"][:4]))
         if v:
@@ -153,7 +289,8 @@ def build_prompt(request: str, looks: list[dict], refs: list[dict], kind: str = 
                  f"툴킷이 계산한다. 항목마다 소수 한 자리까지 매긴다 (6.5 같은 값도 쓴다)." if kind != "brand" else
                  "총점은 따로 매기지 않는다 — 항목 점수의 평균을 툴킷이 계산한다. 항목마다 소수 한 자리까지 매긴다.")
     keys = ", ".join(f'"{k}": 0' for k in rb["axes"])
-    out_json = '{"looks": [{"label": "시안 이름", "scores": {' + keys + '}, "verdict": "한 줄 총평", "fixes": ["[필수] ...", "[권장] ..."]}]'
+    out_json = ('{"looks": [{"label": "시안 이름", "scores": {' + keys + '}, "verdict": "한 줄 총평", "fixes": ["[필수] ...", "[권장] ..."]}], '
+                '"request_notes": []')
     bench_block, compare, fix_note = "", "참고 화면이 있으면 그 완성도와 견준다. ", ""
     held = {x["label"]: x for x in fixed or []}
     if bench:
@@ -180,8 +317,16 @@ def build_prompt(request: str, looks: list[dict], refs: list[dict], kind: str = 
                     "아니라 도달할 수준을 가리킨다). ")
         if not held:
             out_json += ', "bench": [{"label": "bench-1", "usable": true, "reason": "", "scores": {' + keys + '}}]'
-    return PROMPT.format(what=rb["what"], request=request.strip()[:2000], looks=look_lines, refs=ref_lines, anchors=rb["anchors"],
-                         axes=axes, core_note=core_note, bench=bench_block, compare=compare, fix_note=fix_note, out_json=out_json + "}")
+    from beom_workbench.core.review import intent_block
+    # 요청은 자르지 않는다 — 붙여 넣은 긴 명세의 뒤쪽(배치·화면 요구)이 리뷰에서 빠졌다. 길면 파일에 두고 읽게 한다
+    # 앞 리뷰에서 낸 요청 의견 — 판마다 같은 점을 말만 바꿔 다시 내어 사용자에게 같은 말이 여러 번 갔다 (실험: 세 판에 같은 의견 셋)
+    if noted:
+        fix_note += ("request_notes 는 아래 앞 리뷰의 의견에 없는 새 점만 쓴다 (같은 점을 말만 바꿔 다시 쓰지 않는다): "
+                     + " / ".join(noted) + ". ")
+    return PROMPT.format(what=rb["what"], request=intent_block(root, request.strip(), "design-request"), looks=look_lines, refs=ref_lines, anchors=rb["anchors"],
+                         axes=axes, core_note=core_note, bench=bench_block, compare=compare, fix_note=fix_note, out_json=out_json + "}",
+                         guide=guide, guide_note=(" <guide> 는 결함을 찾는 점검 목록이다 — 걸린 것은 고칠 점의 근거로 쓰고, 점수의 항목과 형식은 아래를 따른다."
+                                                  if guide else ""))
 
 
 def _held_line(x: dict) -> str:
@@ -212,10 +357,19 @@ def parse(text: str, kind: str = "screen") -> list[dict] | None:
                 sc = {k: _num((x.get("scores") or {}).get(k)) for k in axes}
                 overall = _overall(sc, x.get("overall"))
                 out.append({"label": str(x.get("label") or "")[:120], "scores": sc, "overall": overall,
-                            "verdict": " ".join(str(x.get("verdict") or "").split())[:200],
-                            "fixes": [" ".join(str(f).split())[:240] for f in (x.get("fixes") or [])][:6]})
+                            "verdict": " ".join(str(x.get("verdict") or "").split()),
+                            # 고칠 점은 개수로 자르지 않는다 — 일곱 번째 [필수]가 다듬는 디자이너에게 가지 않았다
+                            "fixes": [" ".join(str(f).split()) for f in (x.get("fixes") or []) if str(f).strip()]})
             return out
     return None
+
+
+def parse_notes(text: str) -> list[str]:
+    """리뷰어가 요청 자체에 단 의견 (request_notes) — 요청을 어기지 않고는 풀 수 없는 문제라 고침이 아니라 사용자에게 전할 말이다."""
+    for j in _objects(text):
+        if isinstance(j, dict) and isinstance(j.get("looks"), list):
+            return [" ".join(str(n).split()) for n in (j.get("request_notes") or []) if str(n).strip()]
+    return []
 
 
 def measured(v: dict) -> str:
@@ -230,6 +384,10 @@ def measured(v: dict) -> str:
         parts.append(f"테두리 두른 상자 {v['boxed']}개")
     parts.append(f"글자 크기 {len(v.get('sizes') or [])}가지 {v.get('sizes')}, 글자 색 {v.get('text_colors')}가지, 단추 모양 {v.get('buttons', '?')}가지, "
                  f"모서리 {len(v.get('radii') or [])}가지 {v.get('radii')}, 선 {len(v.get('lines') or [])}가지 {v.get('lines')}, 그림자 {v.get('shadows')}가지")
+    h = v.get("hangul") or {}
+    if h.get("blocks"):
+        parts.append(f"한글 글 요소 {h['blocks']}곳 — 여러 줄로 감기는데 낱말 단위 줄바꿈(keep-all)이 아닌 곳 {h.get('wrap_break', 0)}, "
+                     f"12px 아래 {h.get('tiny', 0)}, 기울임 {h.get('italic', 0)}, 자간을 -0.03em 보다 좁힌 작은 글 {h.get('tight', 0)}")
     return ", ".join(parts)
 
 
@@ -275,7 +433,7 @@ def _num(v) -> float:
 
 
 def run(settings, run_: dict, request: str, looks: list[dict], refs: list[dict], kind: str = "screen",
-        bench: list[dict] | None = None, fixed: list[dict] | None = None) -> dict:
+        bench: list[dict] | None = None, fixed: list[dict] | None = None, noted: list[str] | None = None) -> dict:
     """리뷰어를 띄워 점수를 받는다 — {ok, looks: [...], bench: [...], bar, cost_usd} (리뷰어 실행은 core/review 와 같은 방식).
     bench(견줄 실제 제품 화면)가 있으면 리뷰어가 그것부터 같은 잣대로 매기고, 시안마다 그 가운데 점수(bar)를 넘어야 통과다."""
     from beom_workbench.core import review
@@ -285,14 +443,14 @@ def run(settings, run_: dict, request: str, looks: list[dict], refs: list[dict],
         return {"ok": False, "error": "리뷰할 시안 그림이 없다: " + ", ".join(missing[:4]), "cost_usd": 0}
     bench = [b for b in bench or [] if (root / b["shot"]).is_file()]
     fixed = fixed if bench else None  # 앞 리뷰에서 견줄 화면에 매긴 점수 — 있으면 다시 매기지 않고 그대로 잣대로 쓴다
-    prompt = build_prompt(request, looks, refs, kind, bench, fixed)
-    # 리뷰 한 번은 보통 1~2분이다. 멈춘 호출을 7분 기다리고 실패하면 앞의 디자이너 작업(수십 분)이 함께 버려진다 (실험: 브랜드 리뷰가 한 번
-    # 멈춰 17분의 작업을 잃었고 같은 리뷰를 다시 돌리니 44초에 끝났다) — 짧게 기다리고 한 번 더 시도한다
-    out = {}
-    for _ in range(2):
-        out = review._run(settings, run_, prompt, timeout=REVIEW_TIMEOUT)
-        if not out.get("timeout"):
-            break
+    # 디자이너가 받은 것과 같은 출처의 점검 글(잠금 파일의 recipe — review:<kind>)로 본다. 블라인드 순위 판정자에게는 넣지 않는다: 실제 제품과
+    # 견주는 잣대가 디자이너의 지침과 같은 글에 물들면 그 지침을 따른 시안이 실제보다 높아 보인다
+    from beom_workbench.core import designskills
+    guide = designskills.guide(settings, f"review:{kind}", run_)["text"]
+    prompt = build_prompt(request, looks, refs, kind, bench, fixed, root=run_.get("target_root"), noted=noted, guide=guide)
+    # 멈춘 호출을 오래 기다리고 실패하면 앞의 디자이너 작업(수십 분)이 함께 버려진다 (실험: 브랜드 리뷰가 한 번 멈춰 17분의 작업을 잃었고
+    # 같은 리뷰를 다시 돌리니 44초에 끝났다) — review._run 이 출력이 멈추면 끊고 한 번 더 시도한다. 일하는 중인 느린 리뷰어는 끊지 않는다
+    out = review._run(settings, run_, prompt)
     # review._run 은 코드 리뷰 결과(findings)를 읽는다 — 디자인 리뷰는 원문을 다시 읽어야 해서 원문을 함께 받게 했다
     text = out.get("text") or ""
     found = parse(text, kind)
@@ -302,4 +460,4 @@ def run(settings, run_: dict, request: str, looks: list[dict], refs: list[dict],
     bar = bar_of(scored)
     for x in found:
         x["bar"] = bar
-    return {"ok": True, "looks": found, "bench": scored, "bar": bar, "cost_usd": out.get("cost_usd", 0)}
+    return {"ok": True, "looks": found, "bench": scored, "bar": bar, "request_notes": parse_notes(text), "cost_usd": out.get("cost_usd", 0)}

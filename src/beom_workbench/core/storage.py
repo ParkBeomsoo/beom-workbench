@@ -69,7 +69,9 @@ def settings_file(settings: Settings) -> Path:
 
 def load_prefs(settings: Settings) -> dict:
     try:
-        data = json.loads(settings_file(settings).read_text(encoding="utf-8"))
+        # utf-8-sig — 메모장·PowerShell 5.1 로 저장하면 앞에 BOM 이 붙는다. 그대로 읽으면 실패해 기본값을 돌려주고, 다음 저장이 그 기본값으로
+        # 사용자 설정을 덮어썼다
+        data = json.loads(settings_file(settings).read_text(encoding="utf-8-sig"))
         if isinstance(data, dict):
             return {**DEFAULTS, **data}
     except (OSError, ValueError):

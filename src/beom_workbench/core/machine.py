@@ -132,11 +132,13 @@ def _apple_stub(tool: str, path: str) -> bool:
     """macOS 의 /usr/bin/java·git·python3 는 실제 도구가 없어도 있는 껍데기 — 실행하면 설치 창을 띄운다. 먼저 사실로 본다."""
     if sys.platform != "darwin" or not path.startswith("/usr/bin/"):
         return False
-    if tool == "java":
-        return subprocess.run(["/usr/libexec/java_home"], capture_output=True).returncode != 0
-    if tool in ("git", "python3"):
-        return subprocess.run(["xcode-select", "-p"], capture_output=True).returncode != 0
-    return False
+    probe = ["/usr/libexec/java_home"] if tool == "java" else ["xcode-select", "-p"] if tool in ("git", "python3") else None
+    if not probe:
+        return False
+    try:
+        return subprocess.run(probe, capture_output=True, timeout=30).returncode != 0
+    except (OSError, subprocess.TimeoutExpired):  # 답하지 않는 조사 — 실제 도구라고 믿지 않는다 (껍데기는 실행하면 설치 창을 띄운다)
+        return True
 
 
 def _python_cmd(name: str) -> bool:

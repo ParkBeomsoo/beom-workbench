@@ -120,7 +120,7 @@ beom-workbench doctor
 
 # 3. Install engines — look at the plan first, then install only what you pick
 beom-workbench setup --languages python typescript
-beom-workbench setup --apply codebase-memory-mcp ast-grep joern design-detector lsp:python lsp:typescript coverage
+beom-workbench setup --apply codebase-memory-mcp ast-grep joern design-detector design-skills lsp:python lsp:typescript coverage
 ```
 
 - Without options, `setup` only **shows a plan** and changes nothing. Only the items you list after `--apply` are installed.

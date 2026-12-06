@@ -78,8 +78,8 @@ def has_lang_files(target: Path, kind: str, limit: int = 3000) -> bool:
     """이 폴더(아래)에 그 언어의 파일이 있나 — 큰 폴더(node_modules 등)는 건너뛰고, 처음 찾으면 멈춘다."""
     exts = LANG_EXT.get(kind, ())
     seen = 0
-    for dirpath, dirs, files in os.walk(target):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
+    from beom_workbench.common import fswalk
+    for dirpath, dirs, files in fswalk.walk(target, frozenset(SKIP_DIRS), hidden=False, limit=limit):
         if any(f.endswith(exts) for f in files):
             return True
         seen += len(files)
@@ -149,8 +149,12 @@ def _walk(root: Path, starts: list[Path], skip_dir, limit: int = 6000):
         if s.is_file():
             yield s
             continue
-        for dirpath, dirs, files in os.walk(s):
-            dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not skip_dir(Path(dirpath) / d, d)]
+        from beom_workbench.common import fswalk
+        pruned: list[str] = []  # 이 호출이 들어가지 않는 폴더 — 목록은 함께 쓰고(fswalk) 거르기만 호출마다
+        for dirpath, dirs, files in fswalk.walk(s, frozenset(SKIP_DIRS)):
+            if any(dirpath == p or dirpath.startswith(p + os.sep) for p in pruned):
+                continue
+            pruned += [os.path.join(dirpath, d) for d in dirs if d not in SKIP_DIRS and skip_dir(Path(dirpath) / d, d)]
             for f in files:
                 yield Path(dirpath) / f
             seen += len(files)
@@ -461,8 +465,8 @@ def browser_files(target: Path, limit: int = 3000) -> set[str]:
     t = Path(target).resolve()
     every = []
     seen = 0
-    for dirpath, dirs, files in os.walk(t):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
+    from beom_workbench.common import fswalk
+    for dirpath, dirs, files in fswalk.walk(t, frozenset(SKIP_DIRS), hidden=False, limit=limit):  # 한 라운드에 여러 번 불린다 — 목록은 바뀔 때만 다시
         every.extend(Path(dirpath) / f for f in files)
         seen += len(files)
         if seen > limit:

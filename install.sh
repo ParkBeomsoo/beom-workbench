@@ -75,7 +75,7 @@ BIN="$($PIPX environment --value PIPX_BIN_DIR)"
 WB="$BIN/beom-workbench"
 
 t engines
-"$WB" setup --apply codebase-memory-mcp ast-grep joern design-detector >/dev/null || true
+"$WB" setup --apply codebase-memory-mcp ast-grep joern design-detector design-skills >/dev/null || true
 # doctor 는 필수 엔진이 빠져도 정상 종료한다 — 준비 여부(ready)를 직접 본다 (빠진 것을 조용히 넘기지 않게)
 "$WB" doctor 2>/dev/null | grep -q '"ready": true' || t engFail
 

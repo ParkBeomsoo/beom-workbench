@@ -43,7 +43,7 @@ $bin = (Invoke-Pipx environment --value PIPX_BIN_DIR).Trim()
 $wb = Join-Path $bin "beom-workbench.exe"
 
 Write-Host (T "engines")
-& $wb setup --apply codebase-memory-mcp ast-grep joern design-detector | Out-Null
+& $wb setup --apply codebase-memory-mcp ast-grep joern design-detector design-skills | Out-Null
 # doctor 는 필수 엔진이 빠져도 정상 종료한다 — 준비 여부(ready)를 직접 본다 (빠진 것을 조용히 넘기지 않게)
 $ready = $false
 try { $ready = [bool]((& $wb doctor | Out-String | ConvertFrom-Json).data.ready) } catch { }

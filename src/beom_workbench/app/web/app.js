@@ -189,8 +189,10 @@ function pill(icon, label, value, onclick, cls) {
 function segmented(options, value, onchange) {
   return h("div", { class: "seg" }, ...options.map(([v, t]) => h("button", { class: String(v) === String(value) ? "on" : "", onclick: (e) => { e.stopPropagation(); onchange(v); } }, t)));
 }
-function toggle(on, onchange) {
-  return h("button", { class: "tg" + (on ? " on" : ""), role: "switch", "aria-checked": on ? "true" : "false", onclick: (e) => { e.stopPropagation(); onchange(!on); } }, h("i"));
+function toggle(on, onchange, label) {
+  // a switch draws only a knob — its name comes from the row title it sits beside (a screen reader otherwise says only "switch")
+  return h("button", { class: "tg" + (on ? " on" : ""), role: "switch", "aria-checked": on ? "true" : "false", ...(label ? { "aria-label": label } : {}),
+    onclick: (e) => { e.stopPropagation(); onchange(!on); } }, h("i"));
 }
 function modeOf(policy) {
   const m = S.permModes.find((x) => Object.entries(x.policy).every(([k, v]) => (policy || {})[k] === v));
@@ -199,9 +201,15 @@ function modeOf(policy) {
 const modeLabel = (policy) => { const id = modeOf(policy); return id === "custom" ? "직접 설정" : S.permModes.find((m) => m.id === id).label; };
 // 고르지 않았을 때 실제로 쓰이는 값 — 에이전트 설정 파일, 없으면 최근에 실제로 쓴 모델 (agents.current)
 function currentOf(agentId) { const a = S.agents.find((x) => x.id === agentId); return (a && a.current) || {}; }
+// A model as the catalog lists it — an alias (opus, sonnet: what the CLI and older runs store) is the newest model of that family, the one
+// Claude Code resolves it to. Without this the menu listed "opus" beside "Opus 5.5" as two models.
+function modelEntry(agentId, id) {
+  const a = S.agents.find((x) => x.id === agentId), all = (a && a.models || []).filter((x) => x.id);
+  return all.find((x) => x.id === id) || (id && all.find((x) => !x.older && x.family && x.family === String(id).toLowerCase())) || null;
+}
 function modelName(agentId, id) {
-  const a = S.agents.find((x) => x.id === agentId), m = a && (a.models || []).find((x) => x.id === id);
-  if (m && m.id) return m.label;
+  const m = modelEntry(agentId, id);
+  if (m) return m.label;
   return id ? id.replace(/^claude-/, "").replace(/-(\d+)-(\d+)$/, " $1.$2") : "";
 }
 function modelLabel(agentId, model) {
@@ -217,15 +225,16 @@ function agentMenu(anchor, cur, set) {
 }
 function modelMenu(anchor, agentId, cur, set) {
   const a = S.agents.find((x) => x.id === agentId) || { models: [] };
-  const custom = h("input", { class: "pin", placeholder: "다른 모델 이름 직접 입력 후 Enter", value: (a.models || []).some((m) => m.id === (cur || "")) ? "" : (cur || ""),
+  const custom = h("input", { class: "pin", placeholder: "다른 모델 이름 직접 입력 후 Enter", value: !cur || modelEntry(agentId, cur) ? "" : cur,
     onkeydown: (e) => { if (e.key === "Enter") { closePop(); set(e.target.value.trim()); } } });
   popover(anchor, { title: `모델 — ${a.name ? a.name.replace(" (실험적)", "") : ""}`, width: 290,
-    items: (a.models || [{ id: "", label: "기본값" }]).map((m) => ({ id: m.id, label: m.id ? m.label : "기본 모델", note: m.note || (m.id ? "" : "에이전트 설정"), on: (cur || "") === m.id })),
+    items: (a.models || [{ id: "", label: "기본값" }]).map((m) => ({ id: m.id, label: m.id ? m.label : "기본 모델", note: m.note || (m.id ? "" : "에이전트 설정"), on: m.id ? (modelEntry(agentId, cur) || {}).id === m.id : !cur })),
     onPick: (it) => set(it.id), content: h("div", { class: "pf" }, custom) });
 }
 function effortLevels(agentId, model) {
   const a = S.agents.find((x) => x.id === agentId); if (!a || !a.efforts) return [];
-  return a.efforts[model || ""] || a.efforts[""] || [];
+  const m = model && modelEntry(agentId, model);
+  return a.efforts[model || ""] || (m && a.efforts[m.id]) || a.efforts[""] || [];
 }
 function effortLabel(agentId, model, effort) {
   if (!effort) { const cur = currentOf(agentId), lv = cur.effort && effortLevels(agentId, model || cur.model).find((x) => x.id === cur.effort);
@@ -253,7 +262,7 @@ function brainPop(anchor, cur, set, allowAgent) {
     const a = S.agents.find((x) => x.id === c.agent) || { models: [] };
     const levels = effortLevels(c.agent, c.model);
     const custom = h("input", { class: "pin", placeholder: "다른 모델 이름 직접 입력 후 Enter",
-      value: (a.models || []).some((m) => m.id === (c.model || "")) ? "" : (c.model || ""),
+      value: !c.model || modelEntry(c.agent, c.model) ? "" : c.model,
       onkeydown: (e) => { if (e.key === "Enter") { set({ model: e.target.value.trim() }); draw(); } } });
     const body = h("div", { class: "brain" },
       allowAgent ? h("div", { class: "pt", text: "에이전트" }) : null,
@@ -267,7 +276,7 @@ function brainPop(anchor, cur, set, allowAgent) {
           h("b", { text: x.name.replace(" (실험적)", "").replace(/\s*\(.*\)$/, "") }), h("i", { text: x.ready ? "연결됨" : x.ready === null && x.exe ? "확인 중" : x.exe ? "로그인 필요" : "설치 필요" })))) : null,
       h("div", { class: "pt", text: "모델" }),
       ...(() => {
-        const cur = currentOf(c.agent), inUse = c.model || cur.model || "";
+        const cur = currentOf(c.agent), given = c.model || cur.model || "", hit = modelEntry(c.agent, given), inUse = hit ? hit.id : given;
         const all = (a.models || []).filter((m) => m.id), older = all.filter((m) => m.older && m.id !== inUse);
         const list = all.filter((m) => !m.older || m.id === inUse || S.showOlder);
         if (inUse && !all.some((m) => m.id === inUse)) list.unshift({ id: inUse, label: modelName(c.agent, inUse) });
@@ -276,7 +285,7 @@ function brainPop(anchor, cur, set, allowAgent) {
         return [...list.map((m) => h("button", { class: "pi" + (inUse === m.id ? " on" : ""),
           onclick: (e) => { e.stopPropagation(); const keep = effortLevels(c.agent, m.id).some((l) => l.id === c.effort); set({ model: m.id, ...(keep ? {} : { effort: "" }) }); draw(); } },
           h("span", { class: "pl" }, h("b", { text: m.label }),
-            h("i", { text: !c.model && m.id === cur.model ? `현재 · ${cur.source || "설정"}` : (m.note || "") })),
+            h("i", { text: !c.model && m.id === (modelEntry(c.agent, cur.model) || {}).id ? `현재 · ${cur.source || "설정"}` : (m.note || "") })),
           inUse === m.id ? ico("check", "ck") : null)), more];
       })(),
       h("div", { class: "pf" }, custom),
@@ -382,12 +391,12 @@ function runMenu(anchor, r) {
       h("span", { class: "pl" }, h("b", { text: "같은 요청으로 새 작업" })), h("span", { class: "pd", text: "에이전트·모델을 바꿔 다시 해 보고 결과를 비교합니다 — 저장소면 새 작업 브랜치에서" })),
     h("button", { class: "pi", onclick: async () => { closePop(); const x = await call("archiveRun", r.id, !r.archived); if (x.ok) { if (!r.archived && S.current === r.id) goHome(); refresh(); } } },
       h("span", { class: "pl" }, h("b", { text: r.archived ? "다시 보이기" : "목록에서 숨기기" })), h("span", { class: "pd", text: r.archived ? "" : "기록은 그대로 남고 '숨긴 항목'에서 다시 볼 수 있습니다" })),
-    h("button", { class: "pi danger", onclick: async () => { closePop();
+    h("button", { class: "pi danger", disabled: !!r.alive, onclick: async () => { closePop();
         if (!confirm(`'${r.name || "프로젝트"}' 실행을 휴지통으로 옮길까요?
 
 대화 흐름과 체크포인트가 함께 옮겨지고, 승인·검증 원장은 프로젝트에 남습니다. 저장 공간에서 되살릴 수 있습니다.`)) return;
         const x = await call("trashRun", r.id); if (x.ok) { toast("휴지통으로 옮겼습니다"); if (S.current === r.id) goHome(); refresh(); } } },
-      h("span", { class: "pl" }, h("b", { text: "휴지통으로" })), h("span", { class: "pd", text: "저장 공간에서 되살리거나 비울 수 있습니다" }))) });
+      h("span", { class: "pl" }, h("b", { text: "휴지통으로" })), h("span", { class: "pd", text: r.alive ? "진행 중에는 옮기지 않습니다 — 먼저 멈춰 주세요" : "저장 공간에서 되살리거나 비울 수 있습니다" }))) });
   setTimeout(() => name.focus(), 0);
 }
 
@@ -593,7 +602,7 @@ function renderHome() {
     plan: "기획할 기능·서비스를 적어 주세요 — 누가 쓰는지, 왜 필요한지, 꼭 지킬 규칙. 기존 기획서·정책 문서·참고 링크를 붙이면 그 위에서 이어 갑니다.",
     free: "에이전트에게 바로 시킬 일을 적어 주세요 — 우리 절차 없이 그대로 전달합니다." };
   // Enter 로 시작, Shift+Enter 로 줄바꿈 — 대화 입력창과 같게 (한글 조합 중 Enter 는 위 캡처 단계에서 걸러진다)
-  const ta = h("textarea", { id: "homeText", placeholder: PH[S.mode] || PH.request, oninput: (e) => { d.request = e.target.value; },
+  const ta = h("textarea", { id: "homeText", "aria-label": "요청 내용", placeholder: PH[S.mode] || PH.request, oninput: (e) => { d.request = e.target.value; },
     onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey && !modKey(e) && !e.altKey) { e.preventDefault(); if (canStart()) create(); } } });
   ta.value = d.request;
   ta.addEventListener("input", syncStart);
@@ -814,7 +823,7 @@ function optionsPop(anchor, focusPerm, run) {
     h("div", { class: "orow" }, h("div", {}, h("b", { text: "반복 횟수" }), h("span", { text: +d.max_rounds
         ? "에이전트를 이 횟수까지 다시 부릅니다" : "완료 조건을 채울 때까지 반복 — 진전이 없으면 스스로 멈춥니다" })),
       h("div", { style: "display:flex;gap:6px;align-items:center" },
-        toggle(+d.max_rounds > 0, (on) => save({ max_rounds: on ? 20 : 0 })),
+        toggle(+d.max_rounds > 0, (on) => save({ max_rounds: on ? 20 : 0 }), "반복 횟수 정하기"),
         +d.max_rounds > 0 ? h("div", { class: "step" }, h("button", { onclick: (e) => { e.stopPropagation(); save({ max_rounds: Math.max(1, +d.max_rounds - 5) }); } }, "−"),
           h("span", { text: String(d.max_rounds) }), h("button", { onclick: (e) => { e.stopPropagation(); save({ max_rounds: Math.min(500, +d.max_rounds + 5) }); } }, "+")) : null)),
     DEPTH_MODES.includes(run ? run.mode : S.mode) ? h("div", { class: "orow" }, h("div", {}, h("b", { text: "작업 깊이" }), h("span", { text: depthHint(run ? run.mode : S.mode, d.depth) })),
@@ -823,7 +832,7 @@ function optionsPop(anchor, focusPerm, run) {
         ? "기준과 계획을 먼저 확인받고, 승인하면 끝날 때까지 만들고 검증합니다" : "자잘한 결정은 추천안으로 정해 만들고 검증한 뒤, 다 만든 결과를 한 번 확인합니다 — 요청과 규칙이 어긋나는 것처럼 꼭 정할 것만 묻습니다" })),
       segmented([["start", "계획 확인 후 개발"], ["end", "추천대로 진행"]], d.confirm_at || "start", (v) => save({ confirm_at: v }))),
     (d.confirm_at || "start") === "start" ? h("div", { class: "orow" }, h("div", {}, h("b", { text: "계획도 함께 확인" }), h("span", { text: "기준과 함께 구현 계획도 처음에 확인" })),
-      toggle(d.plan_approval === true || d.plan_approval === "true", (v) => save({ plan_approval: v }))) : null,
+      toggle(d.plan_approval === true || d.plan_approval === "true", (v) => save({ plan_approval: v }), "계획도 함께 확인")) : null,
     // 프로그램 설명서 — 만드는 모드에서만 고른다 (기획은 기획 패키지, 자유 대화는 만들지 않음). 켜면 인계할 때 툴킷이 작업 폴더에 만든다
     MANUAL_MODES.includes(run ? run.mode : S.mode) ? h("div", { class: "orow" }, h("div", {}, h("b", { text: "프로그램 설명서" }),
       h("span", { text: d.manual ? "다 만들어 인계할 때 기능 명세·검증 결과·바뀐 파일을 담은 설명서(HTML)를 작업 폴더에 만듭니다 — PDF 는 인계 카드에서"
@@ -832,7 +841,7 @@ function optionsPop(anchor, focusPerm, run) {
     h("div", { class: "orow" }, h("div", {}, h("b", { text: "격리 실행" }),
       h("span", { text: codex ? "끄면 이 작업에서 Codex 자체의 파일·인터넷 접근 제한을 해제합니다" : sandboxReady ? "에이전트가 실행하는 명령을 운영체제 샌드박스 안에서 — 대상 폴더·임시 폴더·도구 캐시 밖에는 쓰지 못합니다"
         : "이 PC 에 아직 구성되지 않았습니다 — '구성'을 누르면 설치합니다" })),
-      sandboxReady ? toggle(sandboxEnabled, (v) => save(codex && !run ? { codex_sandbox: v } : { sandbox: v }))
+      sandboxReady ? toggle(sandboxEnabled, (v) => save(codex && !run ? { codex_sandbox: v } : { sandbox: v }), "격리 실행")
         : h("button", { class: "btn sm", onclick: () => call("installSandbox").then((r) => r.ok && toast("터미널에서 설치가 끝나면 창으로 돌아오세요", 6000)) }, "구성")),
     roundRows(() => optionsPop(anchor, focusPerm, run)),
     run ? null : h("div", { class: "orow" }, h("div", {}, h("b", { text: "요금" }), h("span", { text: (d.auth || "subscription") === "subscription"
@@ -874,8 +883,10 @@ function roundRows(rerender) {
       changed ? h("button", { class: "btn quiet sm", onclick: (e) => { e.stopPropagation(); set(Object.fromEntries(Object.keys(v).map((k) => [k, null]))); } }, "기본값으로") : null),
     row("진전 없으면 멈춤", "기록·계획·대상 폴더가 그대로인 라운드가 이어질 때", seg("stall_rounds", [2, 3, 5], (x) => `${x}회`)),
     row("안전 상한", "'끝날 때까지'여도 이 라운드에서 멈춤 — 메시지를 보내면 이어 감", seg("hard_rounds", [20, 50, 100], (x) => `${x}`)),
-    row("비용 상한", "작업 하나가 이만큼 쓰면 멈춤 — 비용을 알려 주는 Claude Code 만 (구독은 API 환산 금액)",
+    row("비용 상한", "작업 하나가 이만큼 쓰면 멈춤 — 비용을 알려 주는 Claude Code 와 툴킷 리뷰어 몫, 라운드 안에서도 넘기 전에 끝냄 (구독은 API 환산 금액)",
       seg("cost_budget_usd", [0, 10, 30], (x) => (+x ? `$${x}` : "없음"))),
+    row("토큰 상한", "작업 하나가 새로 쓴 토큰(캐시 읽기 빼고)이 이만큼이면 멈춤 — 비용을 알려 주지 않는 Codex 까지 모든 에이전트",
+      seg("token_budget_k", [0, 1000, 3000], (x) => (+x ? `${(+x / 10).toLocaleString()}만` : "없음"))),
     row("무응답 라운드 끝내기", "에이전트가 이 시간 동안 아무 출력이 없을 때", seg("round_idle_min", [10, 30, 60], mins)),
     row("라운드 시간 상한", "출력은 나오는데 끝나지 않을 때 (사람 답을 기다린 시간은 빼고)", seg("round_max_min", [60, 120, 240], mins)),
     row("사용 한도에 걸리면", v.on_limit === "wait" ? `풀릴 때까지 기다렸다 같은 라운드를 다시 — 최대 ${mins(v.limit_wait_max_min)}` : "바로 멈추고 알림 — 이어서 진행은 직접",
@@ -917,7 +928,7 @@ function renderRun() {
       h("div", { class: "feed", id: "feed" }, h("div", { class: "col", id: "col" })),
       h("div", { class: "composer" }, h("div", { class: "box" },
         h("div", { class: "atts msgatts", id: "msgatts" }),
-        h("textarea", { id: "msg", rows: 1, placeholder: "에이전트에게 지시하거나 고칠 점을 적어 주세요 — Enter 바로 보내기 · " + (IS_MAC ? "⌘" : "Ctrl") + "+Enter 지금 일이 끝난 뒤 보내기",
+        h("textarea", { id: "msg", rows: 1, "aria-label": "에이전트에게 보낼 말", placeholder: "에이전트에게 지시하거나 고칠 점을 적어 주세요 — Enter 바로 보내기 · " + (IS_MAC ? "⌘" : "Ctrl") + "+Enter 지금 일이 끝난 뒤 보내기",
           oninput: (e) => { e.target.style.height = "auto"; e.target.style.height = Math.min(180, e.target.scrollHeight) + "px"; },
           onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMsg(modKey(e)); } },
           onkeyup: () => updateSendMode() }),
@@ -1453,8 +1464,8 @@ function expectText(e) {
   return parts.join(" · ");
 }
 // ---- 첫 확인 조각들
-function lookList(plan) {  // 디자인 컨셉 — 한두 줄 (예전 계획은 앞의 두 줄만). 시안 없이 정한 근거가 있으면 함께
-  const items = (plan.look || []).slice(0, 2).map((x) => h("li", {}, ...inlineMd(x)));
+function lookList(plan) {  // 디자인 컨셉 — 계획이 받은 줄 전부 (계획은 6줄까지 받는다 — 앞 두 줄만 보이면 나머지를 못 보고 승인했다). 시안 없이 정한 근거가 있으면 함께
+  const items = (plan.look || []).map((x) => h("li", {}, ...inlineMd(x)));
   if (plan.design_basis) items.push(h("li", { class: "basis" }, h("b", { text: "시안 없이 정한 근거 " }), h("span", { text: plan.design_basis })));
   return items.length ? h("ul", { class: "looks" }, ...items) : null;
 }
@@ -1709,15 +1720,29 @@ function licenseCard(L) {
       else toast(r.error || "확인하지 못했습니다");
     } }, "확인했습니다 — 옮겨도 됩니다")));
 }
+// 허락을 구하는 일의 범위 전부 — 지울 파일 목록·풀 공통 부품·조회문처럼 명령이 아닌 일도 잘라 보이지 않는다 (앞 300자만 보여 주던 때는
+// 40개 파일 삭제를 앞 몇 개만 보고 허락할 수 있었다). 길면 칸 안에서 스크롤하고 몇 개인지 알린다
+function permScope(input) {
+  const lines = [];
+  for (const [k, v] of Object.entries(input || {})) {
+    if (Array.isArray(v)) v.forEach((x) => lines.push(typeof x === "string" ? x : JSON.stringify(x)));
+    else if (v && typeof v === "object") lines.push(`${k}: ${JSON.stringify(v)}`);
+    else if (v !== undefined && v !== null && String(v) !== "") lines.push(Object.keys(input).length === 1 ? String(v) : `${k}: ${v}`);
+  }
+  return lines;
+}
 function permCard(a) {
   const input = a.input || {};
-  const what = (input.commands && input.commands.join("\n")) || input.command || input.file_path || input.url || JSON.stringify(input).slice(0, 300);
+  const simple = (input.commands && input.commands.join("\n")) || input.command || input.file_path || input.url;
+  const scope = simple ? [simple] : permScope(input);
+  const what = scope.join("\n");
   const ans = (data) => call("answer", S.current, a.id, JSON.stringify(data)).then(refresh);
   return h("div", { class: "card" },
     h("div", { class: "ch" }, ico("shield", "chi"), h("h3", { text: "작업 허락 요청" }), h("span", { class: "tag", text: S.kinds[a.permission_kind] || a.permission_kind || "" })),
-    h("div", { class: "desc", text: String(a.tool || "").startsWith("mcp:") ? "툴킷 검증 도구가 대신 실행할 명령입니다 — 규칙상 확인이 필요합니다."
+    h("div", { class: "desc", text: a.summary ? String(a.summary) : String(a.tool || "").startsWith("mcp:") ? "툴킷 검증 도구가 대신 실행할 명령입니다 — 규칙상 확인이 필요합니다."
       : `${a.tool || "도구"} — 규칙상 확인이 필요한 작업입니다.` }),
-    h("div", { class: "cmd", text: what }),
+    !simple && scope.length > 1 ? h("div", { class: "hint", style: "margin: 0 18px 4px", text: `대상 ${scope.length}개 — 모두 아래에 있습니다` }) : null,
+    h("div", { class: "cmd", style: "max-height: 260px; overflow: auto", text: what }),
     h("div", { class: "cf" }, h("span", { class: "hint", text: "Y 허용 · N 거절" }),
       h("button", { class: "btn quiet", onclick: () => ans({ allow: false }) }, "거절"),
       a.rule ? h("button", { class: "btn", title: `'${a.rule} …' 꼴의 명령은 이 작업에서 다시 묻지 않습니다`, onclick: () => ans({ allow: true, remember: true }) }, "이 명령은 항상") : null,

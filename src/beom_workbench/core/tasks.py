@@ -72,7 +72,10 @@ def missing_generated(root: Path) -> list[str]:
         if p.exists():
             continue
         rel = p.relative_to(root.resolve()).as_posix()
-        ign = subprocess.run(["git", "-C", str(root), "check-ignore", "-q", "--no-index", rel], capture_output=True)
+        try:
+            ign = subprocess.run(["git", "-C", str(root), "check-ignore", "-q", "--no-index", rel], capture_output=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            continue
         if ign.returncode == 0:
             out.append(rel)
     return out
@@ -636,6 +639,28 @@ def ensure_command_tools(settings, run: dict | None, cmds: list[str | None]) -> 
     return sorted({prereqs.TOOLS[x["missing_tool"]][0] for x in skipped})
 
 
+# what changes from one run of the same failure to the next: times, durations, addresses, hashes, process ids, ports, temp paths
+_RUN_NOISE = re.compile(r"\d+(?:\.\d+)?\s*(?:ms|s|secs?|seconds?|초|분)\b|\b\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?\b|0x[0-9a-fA-F]+"
+                        r"|\b[0-9a-f]{7,40}\b|\b(?:pid|port)\s*[=:]?\s*\d+|te?mp[\\/][^\s'\"]+", re.I)
+
+
+def mentions(tail: str, files: list[str]) -> list[str]:
+    """Which of these files (paths relative to the target) a tool's output names — by path, or by a file name long enough not to be
+    a common word. The handoff check and the round-repeat check use the same rule to tell a failure in changed files from one that was
+    already there."""
+    text = str(tail or "").replace("\\", "/")
+    return [f for f in files if f and (f in text or (len(Path(f).name) > 4 and Path(f).name in text))]
+
+
+def fail_print(task: str, kind: str, out: str) -> str:
+    """Which failure this is — the end of the tool's output without what differs between two runs of the same failure. The
+    failed count, the names of the failing tests and the error lines stay, so a different failure gives a different print."""
+    import hashlib
+    lines = [ln.strip() for ln in _ANSI.sub("", out).replace("\r\n", "\n").splitlines() if ln.strip()][-40:]
+    body = "\n".join(_RUN_NOISE.sub("#", ln) for ln in lines)
+    return hashlib.sha1(f"{task}|{kind}|{body}".encode("utf-8", "replace")).hexdigest()[:16]
+
+
 def result_of(kind: str, task: str, cmd: str, code: int, out: str) -> dict:
     text = _ANSI.sub("", out).replace("\r\n", "\n")
     lines = [ln for ln in text.splitlines() if ln.strip()]
@@ -684,8 +709,9 @@ def _execute(settings, run: dict | None, root: Path, plan: list[tuple], timeout:
         if run is not None:
             inbox.log(settings, run["id"], "task", task=task, project=kind, command=cmd, exit_code=code, outside=outside,
                       # 검사 도구의 끝 출력 — 실패가 이번에 바꾼 파일에서 났는지 인계 때 가른다
-                      **({"tail": results[-1]["output_tail"][-3000:]} if task in ("lint", "format", "typecheck") else {}),
-                      **({"regression": True} if regression else {}))  # 회귀 확인(원래 테스트 전체)은 인계의 '테스트 통과' 판정에 넣지 않는다
+                      **({"tail": results[-1]["output_tail"][-3000:]} if code or task in ("lint", "format", "typecheck") else {}),
+                      **({"regression": True} if regression else {}),  # 회귀 확인(원래 테스트 전체)은 인계의 '테스트 통과' 판정에 넣지 않는다
+                      **({"fail_print": fail_print(task, kind, out)} if code else {}))  # 같은 실패가 되풀이되는지 (runner._round_repeats)
     return results
 
 

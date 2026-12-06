@@ -320,8 +320,8 @@ def program_tools(root: str | Path, limit: int = 400) -> set[str]:
     패키지가 함께 주는 실행 파일(경로를 함수로 받아 띄우는 것)은 이름이 글자로 없어 잡히지 않는다."""
     found: set[str] = set()
     seen = 0
-    for dirpath, dirs, files in os.walk(Path(root)):
-        dirs[:] = [d for d in dirs if d not in _SKIP and not d.startswith(".")]
+    from beom_workbench.common import fswalk
+    for dirpath, dirs, files in fswalk.walk(Path(root), frozenset(_SKIP), hidden=False):  # 라운드마다 두 번 — 목록은 바뀔 때만 다시
         for n in files:
             if not n.endswith(_CODE_EXTS):
                 continue

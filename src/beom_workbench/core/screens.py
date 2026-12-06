@@ -54,12 +54,38 @@ def page_spec(spec: dict, url: str | None, root, out: str, file_base: str | None
     if isinstance(acts, list):  # 선택 칸 고르기 — fill 이 select 의 값도 바꾼다 (실험 177: 고르는 동작이 없다고 보고 키보드 ↓ 로 돌아갔다)
         acts = [{**{k: v for k, v in a.items() if k != "select"}, "fill": a["select"]} if isinstance(a, dict) and "select" in a else a
                 for a in acts]
-    if not isinstance(acts, list) or any(not isinstance(a, dict) or not (set(a) & {"fill", "click", "dblclick", "press", "wait_ms", "dialog"})
-                                         or set(a) - {"fill", "value", "click", "dblclick", "press", "on", "wait_ms", "dialog"} for a in acts):
+    if not isinstance(acts, list) or any(not isinstance(a, dict) or not (set(a) & {"fill", "click", "dblclick", "press", "wait_ms", "dialog", "reload"})
+                                         or set(a) - {"fill", "value", "click", "dblclick", "press", "on", "wait_ms", "dialog", "reload"} for a in acts):
         raise ToolError("invalid_request", "웹 화면의 actions 는 [{fill, value} (선택 칸도 — {select, value} 도 된다) | {click} | {dblclick} | {press, on?} | {wait_ms} | "
-                                           "{dialog: accept·dismiss·prompt 에 넣을 글}] 목록")
+                                           "{dialog: accept·dismiss·prompt 에 넣을 글} | {reload: true} (같은 브라우저 저장소를 둔 채 페이지를 다시 연다 — "
+                                           "새로고침 뒤에도 남는지)] 목록")
+    # 동작을 말없이 잘라 내지 않는다 — 뒤쪽 동작이 빠진 채 기대값을 보면 케이스가 엉뚱한 화면을 확인했다
+    if len(acts) > ACTIONS_MAX:
+        raise ToolError("invalid_request", f"동작이 {len(acts)}개다 — 케이스 하나는 {ACTIONS_MAX}개까지 (화면 하나를 찍는 데 쓰는 시간 상한). "
+                                           "확인하려는 흐름을 둘 이상의 케이스로 나눈다")
+    now = _now_of(spec.get("now"))
     return {"url": target, "out": out, "width": int(spec.get("width") or w), "height": int(spec.get("height") or h),
-            "wait_ms": int(spec.get("wait_ms") or 800), "actions": acts[:30], **({"audit": True} if spec.get("audit") else {})}
+            "wait_ms": int(spec.get("wait_ms") or 800), "actions": acts, **({"audit": True} if spec.get("audit") else {}),
+            # between: also measure the layout at the widths where the page's own layout changes between the phone width
+            # and this one (app/shot.py WIDTHS_JS) — the design check asks for it on its desktop pass
+            **({"audit_from": MOBILE[0]} if spec.get("audit") and spec.get("between") and not spec.get("mobile") else {}),
+            **({"now": now} if now else {})}
+
+
+def _now_of(v) -> str:
+    """screen.now — 페이지의 '지금' 시각 (그 시각에서 시계가 흐른다). 날짜·시각에 따라 달라지는 동작(지난 것·기한·주가 바뀜)을 실제
+    오늘 날짜에 기대지 않고 정한 시각으로 확인한다 — 오늘에 기대는 케이스는 날마다 결과가 바뀌고, 지난 날짜의 동작은 시험할 수 없었다."""
+    if v in (None, ""):
+        return ""
+    from datetime import datetime
+    try:
+        datetime.fromisoformat(str(v))
+    except ValueError:
+        raise ToolError("invalid_request", f"screen.now 는 ISO 날짜·시각이어야 함 (예: \"2026-12-07T09:00\" — 시간대 없이 쓰면 그 PC 의 현지 시각): {v}")
+    return str(v)
+
+
+ACTIONS_MAX = 30
 
 
 class serve_folder:
@@ -152,8 +178,11 @@ def capture(pages: list[dict], timeout: float | None = None, coverage_dir: Path 
         timeout = 90 + 50 * len(pages)
     try:
         # 명세는 표준 입력으로 — 명령줄로 주면 케이스가 많을 때 Windows 명령줄 한도(32K)를 넘어 실행이 안 된다 (WinError 206)
-        proc = subprocess.run([sys.executable, "-m", "beom_workbench.app.shot"], input=json.dumps({"pages": pages}).encode("utf-8"),
-                              capture_output=True, timeout=timeout, env=env)
+        # The engine's helper processes (QtWebEngineProcess) end with the call: left holding subprocess.run's pipes after a
+        # timeout, they would keep the call waiting with no limit
+        from beom_workbench.core import procjob
+        proc = procjob.run([sys.executable, "-m", "beom_workbench.app.shot"], input=json.dumps({"pages": pages}).encode("utf-8"),
+                           timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         raise ToolError("timeout", f"화면 확인이 {int(timeout)}초 안에 끝나지 않음 (페이지 {len(pages)}개)",
                         recovery="화면 케이스의 wait_ms·동작을 줄이거나 케이스를 나눈다") from None

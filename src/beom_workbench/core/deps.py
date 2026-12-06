@@ -468,14 +468,10 @@ def junk(root: Path) -> set[str]:
     out: set[str] = set()
     if not root.is_dir():
         return out
-    for dirpath, dirs, files in os.walk(root):
+    from beom_workbench.common import fswalk
+    for dirpath, dirs, files in fswalk.walk(root, frozenset(JUNK_DIRS) | frozenset(_SKIP)):  # 라운드 앞뒤 — 목록은 바뀔 때만 다시
         rel = Path(dirpath).relative_to(root)
-        for d in list(dirs):
-            if d in JUNK_DIRS:
-                out.add((rel / d).as_posix())
-                dirs.remove(d)
-            elif d in _SKIP:
-                dirs.remove(d)
+        out.update((rel / d).as_posix() for d in dirs if d in JUNK_DIRS)
         out.update((rel / f).as_posix() for f in files if f == ".coverage" or f.startswith(".coverage."))
         if len(out) > 5000:
             break

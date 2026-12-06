@@ -764,9 +764,42 @@ def is_link_package(md: Path) -> bool:
     return (md.parent / ".link.json").is_file()
 
 
-def _get(url: str, timeout: float, limit: int = 5_000_000):
+def public_url(url: str) -> bool:
+    """공개 인터넷 주소인가 — 이름을 실제로 풀어 나온 주소가 하나라도 사설·루프백·링크로컬·예약 대역이면 아니다. 접두어 목록만 보면
+    'intranet.corp.local' 같은 이름이나 사설 주소로 풀리는 공개 이름이 지나간다."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+    try:
+        host = urlsplit(url).hostname or ""
+        infos = socket.getaddrinfo(host, None) if host else []
+    except (ValueError, OSError, UnicodeError):
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(str(info[4][0]).split("%")[0])
+        except ValueError:
+            return False
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+            return False
+    return True
+
+
+class _PublicRedirects(urllib.request.HTTPRedirectHandler):
+    """에이전트가 고른 주소를 받을 때 — 공개 주소가 내부 주소로 넘겨주는(리다이렉트) 길도 막는다."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not public_url(newurl):
+            raise urllib.error.URLError(f"내부 주소로 넘겨줌: {newurl[:120]}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _get(url: str, timeout: float, limit: int = 5_000_000, public_only: bool = False):
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (document fetch)", "Accept": "text/html,text/plain,*/*"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    opener = urllib.request.build_opener(_PublicRedirects) if public_only else urllib.request.build_opener()
+    with opener.open(req, timeout=timeout) as resp:
         return resp.geturl(), resp.headers.get("Content-Type", ""), resp.read(limit + 1)
 
 
@@ -785,7 +818,12 @@ def fetch_url(url: str, timeout: float = 20) -> dict:
         body = raw.decode(charset.group(1) if charset else "utf-8", "replace")
     except LookupError:  # 모르는 문자 집합 이름
         body = raw.decode("utf-8", "replace")
-    if re.search(r"/login|/signin|login\.action|auth", final, re.I) and final != url:
+    # 로그인 화면 — 넘겨받은 주소의 경로 한 칸이 로그인 길이거나 화면에 비밀번호 칸이 있을 때 ('auth' 가 들어간 아무 주소 — /author·
+    # /oauth-guide — 를 로그인으로 보던 곳)
+    from urllib.parse import urlsplit
+    path = urlsplit(final).path.lower()
+    if final != url and (re.search(r"/(?:login|log-in|signin|sign-in|auth|sso)(?:[/.?#]|$)|login\.action", path)
+                         or re.search(r"<input[^>]+type=[\"']?password", body, re.I)):
         return {"ok": False, "needs_login": True, "error": "로그인 화면으로 이동함"}
     if "html" not in ctype and not body.lstrip().startswith("<"):
         return {"ok": True, "title": url, "text": body[:TEXT_LIMIT], "final_url": final, "html": None}

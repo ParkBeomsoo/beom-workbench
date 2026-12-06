@@ -4,6 +4,8 @@
 열에 섞인 값, 모서리·간격 제각각). 조사: 잘 만든 도구(v0 등)는 모델이 부품을 처음부터 짜지 않고 다듬어진 부품 세트(shadcn/ui 같은)
 위에서 토큰만 바꿔 생성한다 — 그래서 마감이 고르다. 디자이너는 이 위에 구조(배치)와 브랜드(글꼴·그림·시그니처 요소)를 얹고, 부품은
 다시 정의하지 않는다. 방향의 자리(모서리·밀도·바탕·세기)가 토큰 값으로 이어져 방향마다 다른 모습이 나온다.
+공개 부품 라이브러리(designparts — Basecoat)가 설치되어 있으면 손으로 짠 부품 대신 그 팩을 불러오고 색 역할을 그 부품 변수에 잇는다
+(아래 TEMPLATE 의 '단추' 이후는 라이브러리가 없을 때만 쓴다).
 """
 from __future__ import annotations
 
@@ -18,11 +20,19 @@ def _rgb(hex_: str) -> str:
     return ",".join(str(int(hex_[i:i + 2], 16)) for i in (1, 3, 5))
 
 
-def kit(colors: dict[str, str], dark: bool = False, radius: str = "soft", density: str = "compact", elevation: str = "shadow") -> str:
-    """토큰(:root)과 부품 CSS — 색은 palette() 의 역할 이름, 나머지 단계는 여기서. 글꼴은 --font-ui·--font-display 로 디자이너가 바꾼다."""
+def kit(colors: dict[str, str], dark: bool = False, radius: str = "soft", density: str = "compact", elevation: str = "shadow",
+        parts: dict | None = None) -> str:
+    """토큰(:root)과 부품 CSS — 색은 palette() 의 역할 이름, 나머지 단계는 여기서. 글꼴은 --font-ui·--font-display 로 디자이너가 바꾼다.
+    parts={"css": 부품 팩 CSS 경로, "measured": 그 팩의 잰 모습} 이면 부품은 그 라이브러리(designparts)의 것을 쓴다 — 손으로 짠 부품은
+    넣지 않고(클래스 이름이 겹친다), 모서리·조작 크기 단계는 팩의 잰 값을 따라 디자이너가 짜는 면도 부품과 같은 모양이 된다."""
     r1, r2, r3 = RADIUS.get(radius, RADIUS["soft"])
-    d = DENSITY.get(density, DENSITY["compact"])
+    d = dict(DENSITY.get(density, DENSITY["compact"]))
     c = colors
+    m = (parts or {}).get("measured") or {}
+    if parts:
+        r2, r3 = int(m.get("btn_r", r2)), int(m.get("card_r", r3))
+        r1 = min(r2, r3) // 2
+        d["control"] = int(m.get("btn_h", d["control"]))
     sh = _rgb("#000000" if dark else c["text"])
     if elevation == "border":
         sh1, sh2 = "none", f"0 6px 16px -4px rgba({sh},{.5 if dark else .14})"
@@ -32,17 +42,32 @@ def kit(colors: dict[str, str], dark: bool = False, radius: str = "soft", densit
     wash = "rgba(255,255,255,.10)" if dark else "rgba(0,0,0,.07)"
     chevron = ("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='%23"
                + c["text-2"][1:] + "' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E")
-    return TEMPLATE.format(colors=css(c), r1=r1, r2=r2, r3=r3, sh1=sh1, sh2=sh2, wash=wash, base=d["base"], base2=d["base"] + 2,
-                           control=d["control"], row=d["row"], chevron=chevron)
+    if parts:
+        from beom_workbench.core import designparts
+        head, body = TEMPLATE.split(_PARTS_START, 1)[0].split("\n", 1)  # 첫 줄은 글꼴 @import — 부품 @import 도 그 바로 뒤 (맨 앞이어야 한다)
+        bridge = designparts.bridge().replace("{", "{{").replace("}", "}}")
+        body = body.replace("  /* 조작 크기 */", bridge + "\n  /* 조작 크기 */", 1)
+        # 요소 기본 규칙(바탕·글꼴·링크 색·초점 테두리…)은 부품 라이브러리의 base 층에 넣는다 — 층 밖의 규칙은 층 안의 부품 규칙을 늘 이겨서
+        # <a class="btn"> 의 글자가 링크 색으로 바뀌고 초점 테두리가 부품의 초점 고리와 겹쳤다. 변수(:root)와 배치 도우미는 층 밖에 둔다
+        cut, end = body.index(_ELEMENTS_START), body.index(_HELPERS_START)
+        body = body[:cut] + "@layer base {{\n" + body[cut:end] + "}}\n" + body[end:]
+        tmpl = head + f'\n@import url("{parts["css"]}");\n' + body
+    else:
+        tmpl = TEMPLATE
+    return tmpl.format(colors=css(c), r1=r1, r2=r2, r3=r3, sh1=sh1, sh2=sh2, wash=wash, base=d["base"], base2=d["base"] + 2,
+                       control=d["control"], row=d["row"], chevron=chevron)
 
 
 def system_css(accent_hue: float, dark: bool = False, chroma: str = "mid", neutral_hue: float | None = None, tint: str = "low",
-               radius: str = "soft", density: str = "compact", elevation: str = "shadow") -> tuple[str, dict[str, str]]:
+               radius: str = "soft", density: str = "compact", elevation: str = "shadow", parts: dict | None = None) -> tuple[str, dict[str, str]]:
     """디자인 시스템 파일 한 벌 — (CSS, 색 역할). 토큰 + 부품. 디자이너가 이 파일을 시작점으로 글꼴·구조·브랜드 요소를 더한다."""
     colors = palette(accent_hue, dark, chroma, neutral_hue, tint)
-    return kit(colors, dark, radius, density, elevation), colors
+    return kit(colors, dark, radius, density, elevation, parts), colors
 
 
+_ELEMENTS_START = "*, *::before, *::after"  # 요소 기본 규칙의 시작과
+_HELPERS_START = ".num {{"  # 배치·글자 도우미 클래스의 시작
+_PARTS_START = "\n/* 단추 */"  # 여기부터가 손으로 짠 부품 — 부품 라이브러리를 쓸 때는 빼고 앞(토큰·바탕·글자 역할·배치 도우미)만 둔다
 TEMPLATE = """@import url("https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css");
 :root {{
 {colors}
