@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 from beom_workbench.common.response import ToolError
+from beom_workbench.common import jsonlines
 
 MOBILE = (390, 844)
 DESKTOP = (1280, 800)
@@ -186,7 +187,7 @@ def capture(pages: list[dict], timeout: float | None = None, coverage_dir: Path 
     except subprocess.TimeoutExpired:
         raise ToolError("timeout", f"화면 확인이 {int(timeout)}초 안에 끝나지 않음 (페이지 {len(pages)}개)",
                         recovery="화면 케이스의 wait_ms·동작을 줄이거나 케이스를 나눈다") from None
-    for line in reversed(proc.stdout.decode("utf-8", "replace").splitlines()):
+    for line in reversed(jsonlines.split(proc.stdout.decode("utf-8", "replace"))):
         line = line.strip()
         if line.startswith("{"):
             try:

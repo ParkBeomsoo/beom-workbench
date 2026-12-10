@@ -29,6 +29,7 @@ import time
 from pathlib import Path
 
 from beom_workbench.common.response import ToolError
+from beom_workbench.common import jsonlines
 
 PROBE = Path(__file__).with_name("native_probe.ps1")
 _ERR_LINE = re.compile(r"Traceback|Unhandled exception|Exception:|^\s*\w*Error:|FATAL|panicked at", re.M)
@@ -92,7 +93,7 @@ def capture(spec: dict, cwd: Path, out: str, *, visible=(), selectors=(), timeou
         # 툴킷의 스크립트도 실행 정책을 풀지 않고 '친 명령'처럼 돌린다 (-ExecutionPolicy Bypass 를 쓰지 않는다)
         p = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
                             ps_run_file(str(PROBE)) + " -SpecFile " + _ps_quote(spec_file)], capture_output=True, timeout=timeout)
-        for line in reversed(p.stdout.decode("utf-8", "replace").splitlines()):
+        for line in reversed(jsonlines.split(p.stdout.decode("utf-8", "replace"))):
             if line.strip().startswith("{"):
                 try:
                     got = json.loads(line)

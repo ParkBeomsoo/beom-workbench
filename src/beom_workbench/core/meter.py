@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import threading
 from pathlib import Path
+from beom_workbench.common import jsonlines
 
 # price ratios to one input token — the same for every current Claude model family (Opus, Sonnet, Haiku)
 OUT, CACHE_WRITE, CACHE_READ = 5.0, 1.25, 0.1
@@ -119,7 +120,7 @@ def from_stream(settings, out: str | bytes | None) -> tuple[int, float]:
     if isinstance(out, bytes):
         out = out.decode("utf-8", "replace")
     m = Meter()
-    for line in (out or "").splitlines():
+    for line in jsonlines.split(out):
         try:
             ev = json.loads(line)
         except ValueError:

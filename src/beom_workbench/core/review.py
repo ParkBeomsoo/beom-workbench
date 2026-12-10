@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from beom_workbench.common import jsonlines
 
 # 언어별로 '이 diff 에서 실제로 잘 터지는 것'만 — 길게 늘어놓으면 리뷰어가 사소한 것까지 올린다
 CHECKS = {
@@ -38,6 +39,7 @@ MAX_REVIEWS = 4    # 한 번 부를 때 돌리는 리뷰어 수 (시간·비용 
 # tried once more; one still working runs up to TIMEOUT. A fixed 420/240-second clock was set from sonnet reviews of 1-2 minutes — an opus
 # review of four brand boards took 274 s and was cut twice, failing the whole design studio after 15 minutes of designer work.
 IDLE = 150
+MAX_TURNS = 20  # 리뷰어 한 번의 턴 한도 — 그림을 여러 장 보는 리뷰는 부르는 쪽이 그 수만큼 늘린다 (designreview)
 TIMEOUT = 1800
 
 PROMPT = """너는 이 저장소를 처음 보는 시니어 리뷰어다. 아래 diff 는 다른 개발자가 방금 만든 변경이다. 이 변경이 들여온 결함만 찾는다.
@@ -50,16 +52,16 @@ PROMPT = """너는 이 저장소를 처음 보는 시니어 리뷰어다. 아래
 - 구조: 저장소에 이미 있는 공통 함수·부품(같은 일을 하는 기존 코드)을 쓰지 않고 다시 만든 곳, 같은 코드를 이번 diff 의 여러 파일에
   복사한 곳 — 둘 다 한쪽만 고치면 동작이 갈라진다. 기존 코드의 파일:줄을 Grep 으로 찾아 problem 에 적고 severity 는 medium.
   계획의 단계별 파일과 다른 곳에 둔 코드도 같다 (아래 계획의 steps.files 와 견준다).
-- 같은 결함이 diff 의 여러 곳에 있으면 곳마다 따로 적는다 — 한 곳만 알리면 그곳만 고쳐진다.
+- 한 결함은 한 지적이다: 같은 원인의 결함이 diff 의 여러 곳에 있으면 한 지적의 problem 에 모든 곳(파일:줄)을 적는다 — 고치는 사람이
+  그 목록대로 모두 고친다.
 - 쓰이지 않게 들어온 것: 스타일 규칙이 어디에도 없는데 붙인 클래스, 부르는 곳이 없는 함수·상수, 같은 선택자를 나눠 정의한 규칙 — severity low.
 - 사용자 흐름: 필수 값을 고르지 않아도 눌리는 확인·제출 단추(눌렀다가 창이 닫히고 다시 뜨는 것 포함), 실패 뒤 입력한 값이 사라지는 것,
   같은 화면·명령줄의 다른 동작은 결과를 알려 주는데 새 동작만 아무것도 알리지 않는 것, 만들거나 고친 항목이 저장 뒤 목록에 보이지 않는 것
   (그 화면에 남아 있는 검색어·거르기·쪽이 새 항목을 가린다) — medium.
 - 책임이 흩어진 곳: 한 기능의 상태(알림 상태·캐시 등)를 그 기능 모듈 밖의 다른 모듈이 직접 고친 곳 — 한쪽만 고쳐지기 쉽다, severity low.
 - 이름 사전(아래 intent 에 있을 때만): 이번에 새로 지은 이름이 사전에 약어가 있는 뜻을 다른 낱말로 쓴 곳 (예: 사전에 취소=cncl 인데
-  cancelOrder) — 곳마다, severity low, "kind": "naming". 원래 있던 이름과 그 이름을 그대로 부르는 곳은 보지 않는다.
-- 새 주석·문구의 말이 기존 코드와 다른 곳 (기존 주석이 한국어인데 새 주석만 영어 등) — severity low.
-- 사용자 요청 원문(아래 intent)이 정한 이름 짓는 법·말·형식을 어긴 곳 (예: '새 함수 이름은 영어 단어로'인데 약어로 지은 새 함수) — 곳마다, severity low, "kind": "naming".
+  cancelOrder) — severity low, "kind": "naming". 원래 있던 이름과 그 이름을 그대로 부르는 곳은 보지 않는다.
+- 사용자 요청 원문(아래 intent)이 정한 이름 짓는 법·말·형식을 어긴 곳 (예: '새 함수 이름은 영어 단어로'인데 약어로 지은 새 함수) — severity low, "kind": "naming".
 - 첨부한 기획서·화면설계(.beom/brief/ 아래 — intent 의 요청에 첨부로 적혀 있을 때)를 열어, 그 문서가 정한 동작·문구·항목·순서와 다르게
   만들었거나 빠뜨린 곳 — 문서의 그 줄과 함께, 동작이 다르면 high 빠지면 medium, "kind": "spec".
 - 사용자가 승인한 결정(아래 intent 의 '결정 …')마다 그 선택이 구현에 들어갔는지: 고른 방식·도구·모델·범위가 코드에 없거나 다른 것으로
@@ -82,8 +84,7 @@ PROMPT = """너는 이 저장소를 처음 보는 시니어 리뷰어다. 아래
 </scope>
 
 <do_not_report>
-- 이름·형식·주석·취향 같은 스타일 (포매터와 린터가 따로 본다) — 이름 사전과 어긋난 이름, 새 주석·문구의 말(언어)이 기존과 다른 곳은
-  위 scope 대로 알린다.
+- 이름·형식·주석(주석의 말 포함)·취향 같은 스타일 (포매터와 린터가 따로 본다) — 이름 사전·요청 원문이 정한 이름 짓는 법만 위 scope 대로 알린다.
 - 이번 diff 가 건드리지 않은 곳에 원래 있던 문제.
 - "~하면 더 좋다" 수준의 제안, 테스트를 더 쓰라는 일반론.
 - 이 프로젝트를 쓰는 사람의 보통 환경에서는 일어나지 않는 경우 — 특이한 표준 출력 인코딩 설정, '-' 로 시작하는 파일 이름·FIFO·장치 파일,
@@ -163,7 +164,12 @@ def build_screen_prompt(intent: str, screens: list[dict], look: dict | None, roo
                       for s in screens)
     look_block = ""
     if look:
-        pics = " · ".join(x for x in (f"PC {look['pc']}" if look.get("pc") else "", f"휴대폰 {look['mobile']}" if look.get("mobile") else "") if x)
+        def view(k: str, name: str) -> str:
+            parts = look.get(f"{k}_parts") or []
+            if len(parts) > 1:
+                return f"{name} (페이지 끝까지 위에서부터 한 화면씩 {len(parts)}장) " + ", ".join(parts)
+            return f"{name} {look[k]}" if look.get(k) else ""
+        pics = " · ".join(x for x in (view("pc", "PC"), view("mobile", "휴대폰")) if x)
         look_block = (f"\n<look>\n사용자가 고른 시안 '{look.get('name')}': 파일 {look.get('html')}" + (f" · 그림 {pics}" if pics else "")
                       + " — 그림이 없거나 휴대폰 모습이 궁금하면 시안 파일을 Read 로 열어 그 크기의 규칙(@media)을 읽는다.\n</look>")
     return SCREEN_PROMPT.format(intent=intent_block(root, intent or "(요구사항·계획 기록 없음)", "intent-screens"), screens=lines, look=look_block)
@@ -185,7 +191,7 @@ PLAN_PROMPT = """너는 이 제품을 처음 보는 시니어 기획 리뷰어�
 - 기존 화면과 다른 동작: 화면설계·와이어프레임이 기준 저장소의 비슷한 화면과 다르게 동작하는 곳 (같은 필드를 눌렀을 때 여는 것 — 예:
   번호 열 더블클릭 → 상세, 버튼 위치, 팝업·확인 방식) — 비슷한 화면의 파일:줄과 함께 high. 이 기능이 들어갈 제품이 아닌 다른
   시스템(기준 폴더의 다른 프로젝트)의 화면·규칙을 근거로 쓴 곳도 high.
-- 문서끼리 어긋남: 기획서·정책서·화면설계·테스트시나리오·와이어프레임 사이에 값·이름·상태·흐름이 다른 곳 — 곳마다 medium.
+- 문서끼리 어긋남: 기획서·정책서·화면설계·테스트시나리오·와이어프레임 사이에 값·이름·상태·흐름이 다른 곳 — 어긋남 하나에 한 지적(어긋난 문서의 곳을 모두 적는다), medium.
 - 빠진 시나리오·상태: 정책서의 규칙(경계값·오류·권한·취소)에 닿는 테스트 시나리오가 없는 것, 화면 목록에 없거나 들어갈 길이 없는 화면 — medium.
 - 개발 참고: 적은 경로·함수가 그 일을 하지 않거나 없는 것 — high.
 </scope>
@@ -324,7 +330,8 @@ def _clip(text, limit: int) -> str:
     return t if len(t) <= limit else t[:limit].rstrip() + " …(줄임)"
 
 
-def _argv(settings, run: dict, prompt: str, out_file: Path, plan: bool = False, stream: bool = False) -> tuple[list[str], dict, str | None]:
+def _argv(settings, run: dict, prompt: str, out_file: Path, plan: bool = False, stream: bool = False,
+          max_turns: int = MAX_TURNS) -> tuple[list[str], dict, str | None]:
     """리뷰어 명령 — 실행의 에이전트 그대로, 읽기만. 표준 입력으로 줄 글(Codex)과 함께.
     stream: Claude prints its progress as it works (stream-json, with partial messages where the CLI has them) — so a caller can
     tell a stalled reviewer from a slow one by whether output still grows."""
@@ -349,7 +356,7 @@ def _argv(settings, run: dict, prompt: str, out_file: Path, plan: bool = False, 
                      *hookgate.scoped_settings(getattr(settings, "home", None), run.get("id"), out_file.parent)]
         argv = [*agent.base(), "-p", "표준 입력의 리뷰 요청을 따른다.", *(["--output-format", "stream-json", "--verbose"]
                   + (["--include-partial-messages"] if "--include-partial-messages" in agents._claude_flags(agent.exe) else [])
-                  if stream else ["--output-format", "json"]), "--max-turns", "20",
+                  if stream else ["--output-format", "json"]), "--max-turns", str(max_turns),
                 "--allowedTools", tools, *extra, "--no-session-persistence", *(["--model", model] if model else [])]
         return argv, env, prompt
     if agent_id == "codex":
@@ -458,7 +465,7 @@ def naming_checklist(run: dict, diff: str) -> str:
         return ""
     if not (run.get("guides") or {}).get("naming") or rulechoice.choice(run, "naming") == "free":
         return ("이번 diff 에서 새로 지은 이름 (툴킷이 diff 의 선언에서 뽑은 것 — 사용자 요청이 이름 짓는 법을 정했으면 하나도 빼지 말고 견주어, "
-                "어긋난 이름을 곳마다 low 로 알린다): " + "; ".join(names))
+                "어긋난 이름을 한 지적에 모두 모아 low 로 알린다): " + "; ".join(names))
     known = _dict_words(run)
     rows = []
     for n in names:
@@ -490,7 +497,10 @@ def run_review(settings, run: dict, diff: str, files: list[str], others: list[st
         return _run(settings, run, build_prompt(chunk, files, body, run.get("target_root"), f"intent-{abs(hash(chunk)) % 10**8}"))
 
     def on_screens() -> dict:
-        r = _run(settings, run, build_screen_prompt(intent, screens or [], look, run.get("target_root")))
+        pics = sum(bool(s.get("pc")) + bool(s.get("mobile")) for s in screens or [])
+        pics += sum(len(look.get(f"{k}_parts") or []) or bool(look.get(k)) for k in ("pc", "mobile")) if look else 0
+        # one turn per picture on top, as the design reviews count it — a reviewer that runs out of turns stops before it has seen them all
+        r = _run(settings, run, build_screen_prompt(intent, screens or [], look, run.get("target_root")), max_turns=MAX_TURNS + pics)
         for f in r.get("findings") or []:
             f["screen"] = True  # 화면 리뷰어의 지적 — 인계 카드에서 코드 지적과 가른다
         return r
@@ -558,7 +568,7 @@ def _result_of(stdout: str) -> dict:
             return j
     except ValueError:
         pass
-    for line in reversed((stdout or "").splitlines()):
+    for line in reversed(jsonlines.split(stdout)):
         try:
             j = json.loads(line)
         except ValueError:
@@ -580,24 +590,25 @@ def _streams_progress(run: dict) -> bool:
         return False
 
 
-def _run(settings, run: dict, prompt: str, plan: bool = False, timeout: int | None = None, idle: int | None = None) -> dict:
+def _run(settings, run: dict, prompt: str, plan: bool = False, timeout: int | None = None, idle: int | None = None,
+         max_turns: int = MAX_TURNS) -> dict:
     """One reviewer call, judged by progress where the agent shows it: ended as stalled when its output stops for `idle` seconds (IDLE by
     default) and tried once more; `timeout` (TIMEOUT by default) caps the whole call. Without visible progress only the cap applies."""
     idle = (idle or IDLE) if _streams_progress(run) else None
-    out = _run_once(settings, run, prompt, plan, timeout or TIMEOUT, idle)
+    out = _run_once(settings, run, prompt, plan, timeout or TIMEOUT, idle, max_turns)
     if out.get("stalled"):
         spent = float(out.get("cost_usd") or 0)  # the cut try's tokens were spent — keep its estimate in the call's cost
-        out = _run_once(settings, run, prompt, plan, timeout or TIMEOUT, idle)
+        out = _run_once(settings, run, prompt, plan, timeout or TIMEOUT, idle, max_turns)
         out["cost_usd"] = round(float(out.get("cost_usd") or 0) + spent, 4)
     return out
 
 
-def _run_once(settings, run: dict, prompt: str, plan: bool, timeout: int, idle: int | None) -> dict:
+def _run_once(settings, run: dict, prompt: str, plan: bool, timeout: int, idle: int | None, max_turns: int = MAX_TURNS) -> dict:
     from beom_workbench.core import agenthome
     tmp = Path(tempfile.mkdtemp(prefix="wb-review-"))
     out_file = tmp / "last.txt"
     try:
-        argv, env, stdin = _argv(settings, run, prompt, out_file, plan, stream=idle is not None)
+        argv, env, stdin = _argv(settings, run, prompt, out_file, plan, stream=idle is not None, max_turns=max_turns)
     except RuntimeError as e:
         shutil.rmtree(tmp, ignore_errors=True)
         return {"ok": False, "error": str(e), "findings": []}

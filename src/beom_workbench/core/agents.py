@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from beom_workbench.common import jsonlines
 
 MCP_NAME = "beom-workbench"
 _EFFORT_KO = {"minimal": "최소", "low": "낮음", "medium": "보통", "high": "높음", "xhigh": "매우 높음", "max": "최대", "ultra": "울트라"}
@@ -50,7 +51,7 @@ def _tail_value(files: list[Path], pick, tail: int = 256_000):
             with open(f, "rb") as fh:
                 fh.seek(0, os.SEEK_END)
                 fh.seek(max(0, fh.tell() - tail))
-                lines = fh.read().decode("utf-8", "replace").splitlines()
+                lines = jsonlines.split(fh.read().decode("utf-8", "replace"))
         except OSError:
             continue
         for line in reversed(lines):

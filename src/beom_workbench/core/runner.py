@@ -21,6 +21,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from beom_workbench.common import jsonlines
 from beom_workbench.common.response import ToolError
 from beom_workbench.config import Settings
 from beom_workbench.core import agents as agents_mod
@@ -2529,7 +2530,7 @@ def toolkit_import_errors(timeout: float = 90) -> dict[str, str]:
     try:
         p = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=timeout,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        return json.loads(p.stdout.decode("utf-8", "replace").strip().splitlines()[-1]) if p.stdout.strip() else \
+        return json.loads(jsonlines.split(p.stdout.decode("utf-8", "replace").strip())[-1]) if p.stdout.strip() else \
             {"(시작)": p.stderr.decode("utf-8", "replace")[-300:]}
     except Exception as e:  # noqa: BLE001
         return {"(확인 실패)": f"{type(e).__name__}: {e}"[:300]}

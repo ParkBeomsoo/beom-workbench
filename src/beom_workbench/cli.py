@@ -281,6 +281,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--sandbox", action=argparse.BooleanOptionalAction, default=None,
                    help="이 작업의 격리 실행을 켜거나 끔 (새 Codex 작업의 기본값은 꺼짐)")
     p.add_argument("--effort", help="에이전트 생각 깊이 (low·medium·high·xhigh — 에이전트마다 다름)")
+    p.add_argument("--depth", choices=["quick", "standard", "deep"], default=None,
+                   help="작업 깊이 (앱의 깊이 선택과 같다) — quick: 간단히 / standard: 표준 (기본) / deep: 깊게 (조사·설계 검토를 넓게)")
     p.add_argument("--create-only", action="store_true", help="실행 준비만 (앱에서 시작)")
     p.add_argument("--resume", metavar="RUN_ID", help="멈춘 실행 이어서")
     p.add_argument("--answer", choices=["terminal", "app"], default=None,
@@ -482,7 +484,7 @@ def _run(args: argparse.Namespace) -> Any:
             run_id = runner.create(settings, mode=args.mode, target_root=args.target_root, request=args.request,
                                    name=args.name, source=args.source, feature=args.feature, max_rounds=args.max_rounds,
                                    model=args.model, auth=args.auth or "subscription", agent=args.agent or "claude",
-                                   confirm_at=args.confirm_at or "start", effort=args.effort, manual=bool(args.manual), sandbox=args.sandbox,
+                                   confirm_at=args.confirm_at or "start", effort=args.effort, depth=args.depth or "standard", manual=bool(args.manual), sandbox=args.sandbox,
                                    base_dir=_base_dir_arg(args.base_dir) if args.base_dir else None,
                                    isolate=[x for x in (args.isolate or "").split(",") if x.strip()] or None,
                                    attachments=[a for a in args.attach if not re.match(r"https?://", a)] or None,

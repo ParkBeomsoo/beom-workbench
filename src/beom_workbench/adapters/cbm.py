@@ -14,6 +14,7 @@ from typing import Any
 
 from beom_workbench.common.response import ToolError
 from beom_workbench.config import Settings
+from beom_workbench.common import jsonlines
 
 # 엔진이 폴더 권한 때문에 거부할 때 내는 문구 (엔진 0.12 에서 직접 확인함)
 _UNTRUSTED = re.compile(r"untrusted identity|could not load saved runtime settings|secure CLI coordination", re.I)
@@ -23,6 +24,8 @@ SYMBOL_LABELS = ["Function", "Method", "Class", "Struct", "Interface", "Enum", "
 
 
 class CodebaseMemory:
+    _refused: set = set()  # 엔진이 조정용 폴더로 거부한 자리 (권한) — 프로세스 안에서 다시 시도하지 않는다
+
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
 
@@ -37,18 +40,30 @@ class CodebaseMemory:
                 recovery="wb_doctor 안내대로 설치하거나 BEOM_WORKBENCH_CBM 환경변수로 경로 지정",
             )
         env = {**os.environ, "CBM_CACHE_DIR": str(self.settings.cbm_cache)}
+        tries = [None]
         if not env.get("CBM_RUNTIME_DIR"):
-            # 엔진은 조정용 폴더를 기본으로 AppData 아래에 만들고, 그 상위 폴더 권한에 다른 계정의 쓰기 권한이 있으면
-            # ("untrusted identity") 거부한다 — 툴킷 홈 아래 전용 폴더를 쓴다 (사용자 권한 설정은 바꾸지 않는다)
-            run_dir = self.settings.home / "cbm-run"
-            run_dir.mkdir(parents=True, exist_ok=True)
-            env["CBM_RUNTIME_DIR"] = str(run_dir)
-        proc = subprocess.run(
-            [self.settings.cbm_bin, "cli", "--quiet", tool],
-            input=json.dumps(args).encode("utf-8"), capture_output=True, timeout=timeout, env=env,
-        )
-        stdout = proc.stdout.decode("utf-8", "replace").strip()
-        err = proc.stderr.decode("utf-8", "replace")
+            # 엔진은 조정용 폴더(endpoint)의 상위 폴더에 다른 계정의 쓰기 권한이 있으면 ("untrusted identity") 거부한다 — 데이터(캐시)
+            # 폴더는 보지 않는다. 기본 자리(AppData)도, 툴킷 홈을 D:\study 같은 곳에 두었을 때의 홈 아래도 거부되었고, 사용자 폴더 바로 아래는
+            # 통과했다 (실험: 참고 모드가 분석 단계에서 바로 멈췄다). 홈 아래를 먼저 쓰고, 그 자리가 거부되면 사용자 폴더 아래로 옮겨 다시 부른다
+            # (사용자 권한 설정은 바꾸지 않는다)
+            # 옮긴 자리는 홈마다 따로 — 조정용 폴더에 엔진의 프로젝트 목록이 있어, 기본 홈의 cbm-run 을 함께 쓰면 두 홈의 분석이 섞였다
+            import hashlib
+            own = Path.home() / ".beom-workbench" / f"cbm-run-{hashlib.sha1(str(self.settings.home.resolve()).encode()).hexdigest()[:10]}"
+            tries = [d for d in (self.settings.home / "cbm-run", own) if d not in CodebaseMemory._refused] or [own]
+        for run_dir in tries:
+            if run_dir is not None:
+                run_dir.mkdir(parents=True, exist_ok=True)
+                env["CBM_RUNTIME_DIR"] = str(run_dir)
+            proc = subprocess.run(
+                [self.settings.cbm_bin, "cli", "--quiet", tool],
+                input=json.dumps(args).encode("utf-8"), capture_output=True, timeout=timeout, env=env,
+            )
+            stdout = proc.stdout.decode("utf-8", "replace").strip()
+            err = proc.stderr.decode("utf-8", "replace")
+            if run_dir is not None and not stdout and "(endpoint)" in err and _UNTRUSTED.search(err):
+                CodebaseMemory._refused.add(run_dir)  # 이 프로세스에서는 다시 시도하지 않는다
+                continue
+            break
         if proc.returncode != 0 or (not stdout and _UNTRUSTED.search(err)):
             # 엔진은 데이터·조정 폴더의 상위 폴더에 다른 계정이 쓸 수 있으면 실행을 거부한다 (보통은 사용자 폴더 아래라 괜찮고,
             # 툴킷 홈을 AppData 같은 곳으로 옮겼을 때 생긴다). 엔진 문구만으로는 원인을 알기 어려워 할 일을 함께 적는다.
@@ -58,7 +73,7 @@ class CodebaseMemory:
                         "BEOM_WORKBENCH_HOME 을 사용자 폴더 아래(기본값 ~/.beom-workbench)로 두세요")
             raise ToolError("engine_error", f"codebase-memory-mcp {tool} 실패: {err.strip()[-800:]}", recovery=hint)
         # 경고 로그가 stdout 앞에 섞여 나올 수 있어 마지막 JSON 줄을 찾는다
-        for line in reversed(stdout.splitlines()):
+        for line in reversed(jsonlines.split(stdout)):
             line = line.strip()
             if line.startswith("{") or line.startswith("["):
                 return json.loads(line)

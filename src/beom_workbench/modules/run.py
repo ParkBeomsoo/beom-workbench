@@ -2521,7 +2521,10 @@ def _design_gate(run: dict, steps: list[dict], picks: list[dict], look: list[str
         # 설치된 디자인 스킬이 있으면 그 지침으로 시안을 만든다 — 툴킷 규칙의 예시나 모델의 기본 취향으로 만들지 않게 (스킬이 없으면 묻지 않는다)
         from beom_workbench.core import designskills
         skills = designskills.find(settings, run, run.get("agent") or "claude")
-        used = any(e.get("kind") == "design_skill" for e in inbox.events(settings, run["id"])[0])
+        # 디자인 스튜디오가 시안을 만들었으면 스튜디오의 디자이너들이 단계마다 스킬 지침을 받았다 (skill_guide) — 그것도 쓴 것이다.
+        # 에이전트가 직접 연 것만 세니, 스튜디오 시안을 붙인 계획이 '스킬을 쓰지 않았다'로 한 번 돌아왔다 (실험: request7)
+        used = any(e.get("kind") == "design_skill" or (e.get("kind") == "design_studio" and e.get("step") == "skill_guide" and e.get("used"))
+                   for e in inbox.events(settings, run["id"])[0])
         if skills and not used and not run.get("design_skill_reminded"):
             # 한 번만 알린다 — 설치된 스킬이 이번 작업에 맞지 않으면 쓰지 않고 다시 내도 된다 (맞지 않는 스킬을 억지로 쓰게 막지 않는다)
             inbox.update_run(settings, run["id"], lambda r: r.update(design_skill_reminded=True))
@@ -2534,14 +2537,11 @@ def _design_gate(run: dict, steps: list[dict], picks: list[dict], look: list[str
         root_ = Path(run["target_root"]).resolve()
         evs = inbox.events(settings, run["id"])[0]
         reviews = [e for e in evs if e.get("kind") == "design_review"]
-        # Review rounds a look has had: the studio reviews every round (first draft and each refinement) but logs one design_review
-        # when it ends. Counted as one, a studio that had already refined until it stopped improving was sent back to be "fixed"
-        # once more, and the implementing agent drew its own look from scratch (5.2-5.9) under the studio's (6.3-6.7) — three
-        # more reviews for a look the gate then refused for being worse.
-        studio_rounds = sum(1 for e in evs if e.get("kind") == "design_studio" and e.get("step") == "review")
-        rounds = studio_rounds + sum(1 for e in reviews if not (studio_rounds and all(x.get("by") == "studio" for x in e.get("looks") or [])))
-        # The studio's own finding that another refinement did not improve the looks ends the refining too (its looks, unchanged)
-        stalled = any(e.get("kind") == "design_studio" and e.get("step") == "refine_stalled" for e in evs)
+        # One pass, in order: review -> fix what the review found -> the fixed look is reviewed again, and that score goes on the card.
+        # A studio look has had that pass inside the studio (review, refine, review again, keep the best), so its score is final here.
+        # The agent's own looks get the one fix round: after their second review nothing is sent back for the score (counting rounds
+        # and patching each way the studio can end sent studio looks back for their [권장] fixes twice).
+        own_reviews = sum(1 for e in reviews if not all(x.get("by") == "studio" for x in e.get("looks") or []))
         latest: dict[str, dict] = {}
         for e in reviews:
             for x in e.get("looks") or []:
@@ -2560,14 +2560,14 @@ def _design_gate(run: dict, steps: list[dict], picks: list[dict], look: list[str
         if rec is None and len(reviews) < designreview.MAX_ROUNDS:
             problems.append("시안을 독립 디자인 리뷰에 받지 않았다 (또는 리뷰 뒤에 고쳤다) — 새 화면이면 wb_design_studio(brief) 로 디자인 스튜디오에 "
                             "맡기거나(탐색·디렉션·다듬기를 툴킷이 진행), 직접 만든 시안은 wb_design_review(looks=[시안 HTML 경로들]) 로 받아 "
-                            f"추천 시안이 {designreview.PASS}점을 넘게 고친 뒤 낸다")
-        elif rec is not None and not designreview.passed(rec) and rounds < designreview.MAX_ROUNDS \
-                and not (stalled and rec.get("by") == "studio"):
+                            "리뷰받아 낸다 (리뷰가 고칠 점을 내면 한 번 고치고 다시 받는다)")
+        elif rec is not None and not designreview.passed(rec) and rec.get("by") != "studio" and own_reviews < 2:
             low = designreview.weak(rec) if rec.get("standing") is None else []
             head = (f"추천 시안이 {designreview.describe(rec)} (기준: 실제 제품의 절반 이상보다 위)" if rec.get("standing") is not None else
                     f"추천 시안의 디자인 리뷰 점수가 {rec.get('overall')}점 (기준 {designreview.PASS}"
                     + (f", 구조 기준 {designreview.FLOOR}점 아래: {', '.join(low)}" if low else "") + ")")
-            problems.append(head + " — 고칠 점: " + " / ".join(rec.get("fixes") or []) + " — 고친 뒤 다시 리뷰받아 낸다")
+            problems.append(head + " — 고칠 점: " + " / ".join(rec.get("fixes") or []) + " — 이 고칠 점대로 한 번 고친 뒤 다시 리뷰받아 낸다 "
+                            "(그 리뷰 점수가 그대로 계획 카드에 간다 — 더 돌려보내지 않는다)")
     from_studio = bool(design) and _from_studio(run, design)
     if design and not scope and not from_studio:
         # 새 화면의 방향은 실제 사례를 찍어 보고 정한다 (디자인 스튜디오의 시안은 스튜디오가 사례를 찍어 보고 만든다 — 그 기록이 근거) — 규칙 글의 예시나 모델의 기본 취향으로 정하면 같은 분야의 요청마다 같은 화면이
@@ -3715,6 +3715,10 @@ def _review_screens(run: dict) -> tuple[list[dict], dict | None]:
         stem = Path(rel).stem
         pics = {k: root / ".beom" / "looks" / f"review-{stem}{sfx}.png" for k, sfx in (("pc", ""), ("mobile", "-m"))}
         look = {"name": design.get("choice"), "html": rel, **{k: str(p) for k, p in pics.items() if p.is_file()}}
+        for k, p in pics.items():  # the whole look as wb_design_review shot it — the first screen alone hides what the rest should be
+            parts = sorted(p.parent.glob(f"{p.stem}-part*.png"), key=lambda f: int(re.sub(r"\D", "", f.stem.rsplit("-part", 1)[1]) or 0))
+            if len(parts) > 1:
+                look[f"{k}_parts"] = [str(f) for f in parts]
     return list(by.values()), look
 
 
@@ -6471,18 +6475,13 @@ def wb_design_review(looks: list[str]) -> dict:
             bad.append(str(rel))
     if not files:
         return {"ok": False, "error": "시안은 대상 폴더 .beom/ 안의 HTML 이어야 함: " + ", ".join(_upto(bad, 4))}
-    out_dir = root / ".beom" / "looks"
-    with screens.serve_folder(root) as srv:
-        pages = []
-        for f in files:
-            for mobile in (False, True):
-                spec = {"file": f.relative_to(root).as_posix(), "mobile": mobile, "wait_ms": 600}
-                pg = screens.page_spec(spec, None, root, str(out_dir / f"review-{f.stem}{'-m' if mobile else ''}.png"), file_base=srv.base)
-                pg["full_page"] = False
-                pages.append(pg)
-        screens.capture(pages)
-    items = [{"label": f.stem, "pc": (out_dir / f"review-{f.stem}.png").relative_to(root).as_posix(),
-              "mobile": (out_dir / f"review-{f.stem}-m.png").relative_to(root).as_posix()} for f in files]
+    # The same pictures and measured facts the studio's reviews get — the whole page in screen-high pieces, not only the first screen
+    # (this tool once shot the first screen alone, so the reviewer scored a long look from its top 800px and its fixes missed the rest)
+    from beom_workbench.core import designstudio
+    try:
+        items = designstudio._shoot(root, files, "review", settings, out_dir=root / ".beom" / "looks")
+    except RuntimeError as e:
+        return {"ok": False, "error": str(e)}
     refs = [{"url": u, "shot": s} for u, s in _design_refs(run, own=True)["shots"].items()]
     res = designreview.run(settings, run, str(run.get("request") or run.get("feature") or ""), items, refs)
     if res.get("cost_usd"):
@@ -6498,8 +6497,8 @@ def wb_design_review(looks: list[str]) -> dict:
         graded.append({**x, "file": f.relative_to(root).as_posix(), "fp": designreview.fingerprint([f])})
     inbox.log(settings, run["id"], "design_review", looks=graded)
     return {"ok": True, "pass": designreview.PASS, "looks": graded,
-            "next": ("기준(" + str(designreview.PASS) + "점)에 못 미친 시안은 fixes 대로 고쳐 다시 리뷰받는다 — 계획에는 추천 시안이 기준을 넘은 "
-                     "것으로 낸다 (리뷰를 " + str(designreview.MAX_ROUNDS) + "번 받아도 못 넘으면 점수와 함께 낸다 — 사용자가 카드에서 본다)")}
+            "next": ("기준(" + str(designreview.PASS) + "점)에 못 미친 시안은 fixes 대로 한 번 고쳐 다시 리뷰받는다 — 그 리뷰 점수가 그대로 "
+                     "계획 카드에 간다 (더 고치려고 리뷰를 거듭 받지 않는다 — 사용자가 카드에서 본다)")}
 
 
 def _budget_left(run: dict) -> float | None:
