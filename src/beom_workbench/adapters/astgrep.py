@@ -12,6 +12,7 @@ import yaml
 
 from beom_workbench.common.response import ToolError
 from beom_workbench.config import Settings
+from beom_workbench.common import jsonlines
 
 STRING_LITERAL_PREFIXES = ('"', "'", "`", 'r"', "r#\"")
 
@@ -119,7 +120,7 @@ class AstGrep:
         if proc.returncode not in (0, 1):  # 1 = 매치 있음(error severity) 인 경우도 있음
             raise ToolError("engine_error", f"ast-grep 실패: {proc.stderr.decode('utf-8', 'replace')[-800:]}")
         matches = []
-        for line in proc.stdout.decode("utf-8", "replace").splitlines():
+        for line in jsonlines.split(proc.stdout.decode("utf-8", "replace")):
             if not line.strip():
                 continue
             m = json.loads(line)

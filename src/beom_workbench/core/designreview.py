@@ -16,7 +16,8 @@ from pathlib import Path
 PASS = 7   # 숙련 디자이너의 작업 — 구조가 과업을 위해 짜여 있고 상태·마감까지 끝남
 FLOOR = 6  # 구조 기준(과업·초점·절제·상태)은 하나라도 이 아래면 통과가 아니다 — 평균이 넘어도 (실험: 개념은 좋지만 관리 화면 틀에
            # 색만 입힌 시안이 평균 7점을 받았고, 맥락 없는 비평가는 같은 시안을 4.5~6점으로 봤다 — 취향 점수가 구조의 결함을 가렸다)
-MAX_ROUNDS = 3  # 이만큼 리뷰를 받아도 기준을 넘지 못하면 막지 않는다 — 점수를 계획 카드에 그대로 보여 사용자가 판단한다
+MAX_ROUNDS = 3  # 시안 리뷰 횟수 상한 — 리뷰 -> 한 번 고침 -> 다시 리뷰가 보통이고, 리뷰 뒤에 또 고친 시안의 리뷰까지 이만큼에서 멈춘다
+                # (점수는 계획 카드에 그대로 보여 사용자가 판단한다)
 
 # 리뷰는 세 가지 — 브랜드 보드(방향), 구조 초안(흑백 와이어프레임), 화면. 평가 기준만 적는다 — 예시·고침 예를 적으면 모든 결과가 그쪽으로
 # 쏠렸다 (실험: 고침 예로 든 배치가 리뷰마다 되풀이되었다)
@@ -65,14 +66,18 @@ RUBRICS = {
         },
         "core": ("identity", "concept"),
         "anchors": "3 = 기본 팔레트·시스템 글꼴, 5 = 어디서나 볼 법한 무난한 브랜드, 7 = 이 제품만의 분명한 성격, 9 = 수상작 수준",
+        # 항목에 화면 크기에 따른 배치가 없다 — 휴대폰은 첫 화면만 (긴 보드의 휴대폰 조각은 PC 조각의 서너 배라 그림만 늘린다)
+        "whole": ("pc",),
     },
 }
+WHOLE = ("pc", "mobile")  # 페이지 끝까지 조각으로 보여 줄 너비 — 기준표에 "whole" 이 없으면 둘 다
 AXES = tuple(RUBRICS["screen"]["axes"])
 AXIS_KO = {"task": "과업", "focus": "초점", "economy": "절제", "states": "상태", "typography": "글꼴", "spacing": "여백·정렬", "color": "색",
            "craft": "마감", "identity": "정체성", "flow": "흐름", "concept": "개념", "hierarchy": "위계"}
 
 PROMPT = """너는 제품 디자인 팀의 시니어 디자인 디렉터다. 다른 사람이 만든 {what}을 처음 본다. 아래 그림 파일을 Read 로 직접 열어 본다
-(시안마다 PC·휴대폰 그림, 그리고 참고한 실제 서비스 화면). 이 대화의 다른 맥락은 없다.
+(시안마다 PC·휴대폰 그림, 그리고 참고한 실제 서비스 화면). 그림 여러 장은 한 번에 함께 연다. 아래 그림이 시안의 지금 판 전부다 — 폴더의
+다른 그림은 디자이너가 작업 중에 찍은 것이라 옛 판일 수 있으니 찾아 열지 않는다. 이 대화의 다른 맥락은 없다.
 
 <request>
 {request}
@@ -92,7 +97,7 @@ PROMPT = """너는 제품 디자인 팀의 시니어 디자인 디렉터다. 다
 {axes}
 {core_note}
 
-고칠 점 — 시안마다 점수를 가장 많이 올릴 고침 3~6개, 심각한 것부터. 각 고침은 "[필수]"(통과를 막는 결함) 또는 "[권장]"(다듬기)으로 시작하고 하나의
+고칠 점 — 시안마다 점수를 가장 많이 올릴 고침을 심각한 것부터 많아야 6개. 개수를 채우려 찾지 않는다 — 실제로 점수를 깎는 것만, 없으면 적게 낸다. 각 고침은 "[필수]"(통과를 막는 결함) 또는 "[권장]"(다듬기)으로 시작하고 하나의
 고침에는 하나의 일만 담는다. {fix_note}이 시안 안의 요소(화면의 어디인지)를 가리키고, 어느 기준 때문인지와 무엇을 이루어야 하는지를 쓴다
 (정해진 모양을 처방하지 않는다 — 방법은 그 시안의 디자인 시스템 안에서 디자이너가 정한다). 추상적인 말('더 세련되게')은 쓰지 않는다.
 요청이 보이라고 한 내용(정보·문구·상태·요소)은 지우라는 고침을 내지 않는다 — 디자이너는 요청을 어길 수 없어 그 고침을 풀지 못하고, 같은 지적이 판마다
@@ -211,7 +216,8 @@ def rank_blind(settings, run_: dict, task: str, items: list[dict], bench: list[d
         for n, it in names.items():
             shutil.copyfile(root / it[2], folder / f"{n}.png")
         lines = "\n".join(f"- {n}: {(folder / f'{n}.png').as_posix()}" for n in names)
-        out = review._run(settings, judge_run, RANK_PROMPT.format(screens=lines))  # a stalled judge is retried inside
+        out = review._run(settings, judge_run, RANK_PROMPT.format(screens=lines),  # a stalled judge is retried inside
+                          max_turns=review.MAX_TURNS + len(pool))
         rank = None
         for j in _objects(out.get("text") or ""):
             if isinstance(j, dict) and isinstance(j.get("ranking"), list):
@@ -266,8 +272,33 @@ def fingerprint(files: list[Path]) -> str:
     return h.hexdigest()[:16]
 
 
+def _views(look: dict, kind: str) -> list[tuple[str, list[str]]]:
+    whole = RUBRICS.get(kind, RUBRICS["screen"]).get("whole", WHOLE)
+    out = []
+    for width, name in (("pc", "PC"), ("mobile", "휴대폰")):
+        parts = look.get(f"{width}_parts") or []
+        if width in whole and len(parts) > 1:
+            out.append((f"{name} (페이지 끝까지 위에서부터 한 화면씩 {len(parts)}장)", list(parts)))
+        elif look.get(width):
+            out.append((f"{name} 첫 화면" if parts else name, [look[width]]))
+    return out
+
+
+def look_views(look: dict, kind: str = "screen") -> list[tuple[str, str]]:
+    """시안 하나에서 리뷰어가 열 그림 — (이름, 경로들). 기준표가 전체를 보라는 너비는 끝까지 이은 조각 (첫 조각이 첫 화면이다), 아니면 첫 화면."""
+    return [(name, ", ".join(paths)) for name, paths in _views(look, kind)]
+
+
+def review_images(looks: list[dict], refs: list[dict], bench: list[dict] | None, kind: str = "screen") -> int:
+    """리뷰어가 열 그림의 수 — 턴 한도를 이만큼 늘린다 (그림 한 장에 한 턴을 쓸 수 있다)."""
+    n = sum(len(paths) for x in looks for _, paths in _views(x, kind))
+    return n + len(refs or []) + len(bench or [])
+
+
 def build_prompt(request: str, looks: list[dict], refs: list[dict], kind: str = "screen", bench: list[dict] | None = None,
-                 fixed: list[dict] | None = None, root=None, noted: list[str] | None = None, guide: str = "") -> str:
+                 fixed: list[dict] | None = None, root=None, noted: list[str] | None = None, guide: str = "",
+                 prior: dict[str, dict] | None = None) -> str:
+    """prior: {시안: {"fixes": [앞 판에 낸 고칠 점], "declined": [{"fix", "why"}]}} — 다듬은 판을 다시 볼 때 앞 리뷰가 낸 것과 디자이너의 답."""
     rb = RUBRICS[kind]
 
     def facts(x: dict) -> str:
@@ -282,7 +313,7 @@ def build_prompt(request: str, looks: list[dict], refs: list[dict], kind: str = 
         if v:
             out.append(measured(v))
         return ("\n  툴킷이 잰 것 — " + " · ".join(out)) if out else ""
-    look_lines = "\n".join(f"- {x['label']}: PC {x['pc']}" + (f" · 휴대폰 {x['mobile']}" if x.get("mobile") else "") + facts(x) for x in looks)
+    look_lines = "\n".join(f"- {x['label']}: " + " · ".join(f"{name} {view}" for name, view in look_views(x, kind)) + facts(x) for x in looks)
     ref_lines = "\n".join(f"- {r['url']}: {r['shot']}" for r in refs) or "- (없음)"
     axes = "\n".join(f"- {k}: {v}" for k, v in rb["axes"].items())
     core_note = (f"구조 기준({', '.join(rb['core'])})은 하나라도 {FLOOR}점 아래면 총점과 상관없이 통과가 아니다. 총점은 따로 매기지 않는다 — 항목 점수의 평균을 "
@@ -291,12 +322,14 @@ def build_prompt(request: str, looks: list[dict], refs: list[dict], kind: str = 
     keys = ", ".join(f'"{k}": 0' for k in rb["axes"])
     out_json = ('{"looks": [{"label": "시안 이름", "scores": {' + keys + '}, "verdict": "한 줄 총평", "fixes": ["[필수] ...", "[권장] ..."]}], '
                 '"request_notes": []')
-    bench_block, compare, fix_note = "", "참고 화면이 있으면 그 완성도와 견준다. ", ""
+    # 참고 화면을 "있으면 견준다"고만 하니 리뷰어가 열지 않고 시안만 보고 매겼다 (실험: 브랜드 리뷰 두 번 모두 참고 화면 3장을 열지 않았다)
+    bench_block, compare, fix_note = "", ("참고 화면(references)도 모두 Read 로 열어 시안을 그 완성도와 견준다. " if refs else ""), ""
     held = {x["label"]: x for x in fixed or []}
     if bench:
         # 점수만으로는 잣대가 말뿐이다 ('7 = 숙련 디자이너') — 리뷰어가 시안에 후했고, 사람 눈에는 여전히 허접했다. 같은 과업을 푸는
         # 실제 제품 화면을 같은 리뷰에서 같은 항목으로 먼저 매기게 해 잣대를 실제에 묶는다
-        bench_block = ("\n<benchmarks>\n견줄 화면 — 같은 과업을 푸는 실제 제품의 화면이다 (사람들이 실제로 쓰는 서비스):\n"
+        bench_block = ("\n<benchmarks>\n견줄 화면 — 사람들이 실제로 쓰는 서비스의 화면이다 (같은 과업을 푸는 제품은 과업·구성·상태의 잣대, "
+                       "마감으로 인정받은 제품은 글자·여백·색·마감의 잣대):\n"
                        + "\n".join(f"- bench-{i + 1} ({b.get('product') or b.get('url')}"
                                    + (f", {'같은 과업을 푸는 제품' if b.get('role') == 'task' else '과업은 달라도 마감으로 인정받은 제품'}" if b.get("role") else "")
                                    + f"): {b['shot']}"
@@ -313,18 +346,34 @@ def build_prompt(request: str, looks: list[dict], refs: list[dict], kind: str = 
                     "실제 제품이라고 후하게 주지 않는다. 그다음 시안을 같은 잣대로 매긴다 — ")
                    + ("구조만 견준다 (실제 제품의 색·글꼴·장식은 보지 않는다). " if kind == "structure"
                       else "견줄 화면 옆에 놓았을 때 같은 수준의 제품으로 보이는가. "))
+        # 견줄 화면을 고침마다 끌어오게 하니, 과업이 다른 제품(API 문서)의 모습이 운동 기록의 세트 줄을 고치는 근거가 되었다 (실험)
         fix_note = ("견줄 화면보다 모자란 점부터 — 어느 견줄 화면의 무엇에 견주어 이 시안의 무엇이 모자란지 쓴다 (모습을 옮기라는 것이 "
-                    "아니라 도달할 수준을 가리킨다). ")
+                    "아니라 도달할 수준을 가리킨다). 견줄 화면에 같은 종류의 요소가 있을 때만 견준다 — 과업이 다른 화면을 과업·구성의 "
+                    "근거로 끌어오지 않는다, 견줄 것이 없으면 견주지 않고 쓴다. ")
         if not held:
             out_json += ', "bench": [{"label": "bench-1", "usable": true, "reason": "", "scores": {' + keys + '}}]'
     from beom_workbench.core.review import intent_block
     # 요청은 자르지 않는다 — 붙여 넣은 긴 명세의 뒤쪽(배치·화면 요구)이 리뷰에서 빠졌다. 길면 파일에 두고 읽게 한다
     # 앞 리뷰에서 낸 요청 의견 — 판마다 같은 점을 말만 바꿔 다시 내어 사용자에게 같은 말이 여러 번 갔다 (실험: 세 판에 같은 의견 셋)
+    prior = {k: v for k, v in (prior or {}).items() if v.get("fixes")}
+    prior_block = ""
+    if prior:
+        # 판마다 처음 보는 리뷰어가 새 다듬기 거리를 찾아내 목록이 바뀌니 다듬기가 끝없이 움직이는 과녁을 쫓았다 — 같은 시안의 두 번째 판에
+        # 앞 판에 없던 [권장] 6개가 새로 붙고, 실제 제품과 섞은 순위는 그대로였다 (실험). 앞 판의 고칠 점이 풀렸는지부터 보고 이어 간다
+        rows = []
+        for label, v in prior.items():
+            rows.append(f"- {label}: 앞 판의 고칠 점 — " + " / ".join(v["fixes"]))
+            for d in v.get("declined") or []:
+                rows.append(f"  디자이너가 고치지 않은 것: {d.get('fix')} — 까닭: {d.get('why')}")
+        prior_block = "\n<prior_review>\n이 시안들은 앞 판의 리뷰를 받고 다듬은 판이다:\n" + "\n".join(rows) + "\n</prior_review>\n"
+        fix_note += ("앞 판의 고칠 점(prior_review)이 있는 시안은 먼저 그것이 하나씩 풀렸는지 본다 — 풀리지 않은 것은 같은 뜻으로 다시 쓰고, "
+                     "디자이너가 고치지 않은 까닭이 맞으면(요청과 부딪힘 등) 다시 내지 않는다. 새 고칠 점은 [필수]이거나 이번 고침으로 새로 생긴 "
+                     "결함만 낸다 — 앞 판에도 있던 작은 다듬기를 새로 찾아 늘리지 않는다. ")
     if noted:
         fix_note += ("request_notes 는 아래 앞 리뷰의 의견에 없는 새 점만 쓴다 (같은 점을 말만 바꿔 다시 쓰지 않는다): "
                      + " / ".join(noted) + ". ")
     return PROMPT.format(what=rb["what"], request=intent_block(root, request.strip(), "design-request"), looks=look_lines, refs=ref_lines, anchors=rb["anchors"],
-                         axes=axes, core_note=core_note, bench=bench_block, compare=compare, fix_note=fix_note, out_json=out_json + "}",
+                         axes=axes, core_note=core_note, bench=bench_block + prior_block, compare=compare, fix_note=fix_note, out_json=out_json + "}",
                          guide=guide, guide_note=(" <guide> 는 결함을 찾는 점검 목록이다 — 걸린 것은 고칠 점의 근거로 쓰고, 점수의 항목과 형식은 아래를 따른다."
                                                   if guide else ""))
 
@@ -433,7 +482,8 @@ def _num(v) -> float:
 
 
 def run(settings, run_: dict, request: str, looks: list[dict], refs: list[dict], kind: str = "screen",
-        bench: list[dict] | None = None, fixed: list[dict] | None = None, noted: list[str] | None = None) -> dict:
+        bench: list[dict] | None = None, fixed: list[dict] | None = None, noted: list[str] | None = None,
+        prior: dict[str, dict] | None = None) -> dict:
     """리뷰어를 띄워 점수를 받는다 — {ok, looks: [...], bench: [...], bar, cost_usd} (리뷰어 실행은 core/review 와 같은 방식).
     bench(견줄 실제 제품 화면)가 있으면 리뷰어가 그것부터 같은 잣대로 매기고, 시안마다 그 가운데 점수(bar)를 넘어야 통과다."""
     from beom_workbench.core import review
@@ -447,10 +497,10 @@ def run(settings, run_: dict, request: str, looks: list[dict], refs: list[dict],
     # 견주는 잣대가 디자이너의 지침과 같은 글에 물들면 그 지침을 따른 시안이 실제보다 높아 보인다
     from beom_workbench.core import designskills
     guide = designskills.guide(settings, f"review:{kind}", run_)["text"]
-    prompt = build_prompt(request, looks, refs, kind, bench, fixed, root=run_.get("target_root"), noted=noted, guide=guide)
+    prompt = build_prompt(request, looks, refs, kind, bench, fixed, root=run_.get("target_root"), noted=noted, guide=guide, prior=prior)
     # 멈춘 호출을 오래 기다리고 실패하면 앞의 디자이너 작업(수십 분)이 함께 버려진다 (실험: 브랜드 리뷰가 한 번 멈춰 17분의 작업을 잃었고
     # 같은 리뷰를 다시 돌리니 44초에 끝났다) — review._run 이 출력이 멈추면 끊고 한 번 더 시도한다. 일하는 중인 느린 리뷰어는 끊지 않는다
-    out = review._run(settings, run_, prompt)
+    out = review._run(settings, run_, prompt, max_turns=review.MAX_TURNS + review_images(looks, refs, bench, kind))
     # review._run 은 코드 리뷰 결과(findings)를 읽는다 — 디자인 리뷰는 원문을 다시 읽어야 해서 원문을 함께 받게 했다
     text = out.get("text") or ""
     found = parse(text, kind)

@@ -1056,7 +1056,9 @@ def main() -> int:
             cur["controls"] = {"seen": dict(list(cur["_seen"].items())[:200]), "used": sorted(cur.get("_used") or [])[:200]}
         w, h = int(p.get("width") or 1280), int(p.get("height") or 800)
         real = max(h, int(res.get("height") or h)) if p.get("full_page", True) else h
-        full = min(real, SLAB)  # 창 하나는 이 높이까지 (그래픽 버퍼 한계) — 더 긴 페이지는 조각 그림으로 이어 찍는다
+        # 창 하나는 이 높이까지 (그래픽 버퍼 한계) — 더 긴 페이지는 조각 그림으로 이어 찍는다. scroll: 창을 화면 높이 그대로 두고 사람이
+        # 스크롤하듯 한 화면씩 이어 찍는다 — 창을 페이지 높이로 늘리면 화면 높이에 맞춘 배치(100vh·고정 영역)가 늘어나고, 점검도 그 높이로 잰다
+        full = h if p.get("scroll") else min(real, SLAB)
         view.resize(w, full)
 
         def snap():
@@ -1107,7 +1109,8 @@ def main() -> int:
                 img.save(p["out"])
                 if full < real:
                     cur["cut_at"] = full  # 한 장은 창 높이 상한까지 — 나머지는 조각 그림(parts)에 이어 찍는다
-                if p.get("parts") and real > h * 1.5:
+                # scroll: 한 장이 첫 화면뿐이라 그보다 조금만 길어도 조각으로 이어 찍는다 — 아니면 그 아래가 어디에도 남지 않는다
+                if p.get("parts") and real > (h if p.get("scroll") else h * 1.5):
                     # 긴 페이지는 한 장으로 열면 줄여 보여 글자·간격을 읽을 수 없다 — 화면 높이씩 잘라 함께 남긴다 (실험: 디자이너가
                     # 셸로 페이지를 잘라 찍는 임시 파일을 만들었다). 창 높이 상한보다 긴 페이지는 스크롤하며 다음 구간을 이어 찍어
                     # 끝까지 남긴다 — 예전에는 상한에서 말없이 끊겨, 휴대폰 너비의 긴 보드 아래쪽을 보려고 디자이너가 iframe 을

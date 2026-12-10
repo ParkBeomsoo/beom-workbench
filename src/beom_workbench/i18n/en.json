@@ -1390,6 +1390,7 @@
 "앱을 열지 않고 바로가기만 만든다 — 시작 메뉴(검색에 나옴)·바탕화면": "create shortcuts only, without opening the app - Start menu (searchable) and desktop",
 "어느 실행도 쓰지 않는 원장 지우기": "delete ledgers not used by any run",
 "에이전트 생각 깊이 (low·medium·high·xhigh — 에이전트마다 다름)": "agent thinking depth (low·medium·high·xhigh - varies by agent)",
+"작업 깊이 (앱의 깊이 선택과 같다) — quick: 간단히 / standard: 표준 (기본) / deep: 깊게 (조사·설계 검토를 넓게)": "work depth (same as the app's depth choice) - quick: brief / standard: standard (default) / deep: deep (wider research and design review)",
 "엔진 설치 계획(기본) / --apply 로 고른 것만 설치": "engine install plan (default) / install only the selected ones with --apply",
 "엔진 점검": "check engines",
 "열린 미확인": "open unknowns",

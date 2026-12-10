@@ -34,6 +34,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from beom_workbench.core import designparts
+from beom_workbench.common import jsonlines
 
 EXPLORE = 4       # 브랜드 방향 수
 KEEP = 2           # 화면까지 만들 방향 수 (계획 카드의 선택지)
@@ -41,8 +42,13 @@ STRUCTURES = 3     # 구조 초안 수
 BENCH = 5          # 견줄 실제 제품 화면의 상한 — 이미 찍은 화면으로 모자랄 때만 더 찾는다
 RANK_POOL = 10     # 블라인드 순위에 섞는 실제 제품 수 — 이번 실행의 견줄 화면에 앞 실행들이 찍어 둔 화면(PC 전체 모음)을 더해 채운다.
                    # 4~5개로는 같은 그림의 몫이 묶음에 따라 0.67↔0.25 로 흔들렸다 (실험; 10개 이상 묶음에서 판정이 안정)
+RANK_MIN = 6       # 블라인드 순위를 매길 실제 제품 수의 하한 — 이보다 적으면 매기지 않고 리뷰의 잣대(견줄 화면의 가운데 점수)로 본다.
+                   # 4~5개 묶음의 몫은 흔들림이라 통과·나아짐을 가르지 못했고, 실제 제품 3~4개(같은 제품 둘 포함)로 매긴 일곱 번의
+                   # 스튜디오에서는 판마다 1달러 남짓 들여 몫이 거의 늘 0 이었다 (실험)
 LIBRARY_MAX = 60   # PC 전체 모음에 두는 실제 제품 화면 수 — 넘으면 오래된 것부터 뺀다
 REFINE_ROUNDS = 2  # 화면을 만든 뒤 고치는 최대 횟수
+REFINE_SCORE = True  # 기준(견줄 실제 제품)을 못 넘은 시안도 점수를 올리려 다듬는다. False 면 툴킷 점검(AI 티·깨짐·안 읽히는 색)에 걸린 것만
+                    # 고친다 — 점수 쫓기 다듬기가 값을 하는지 견주는 자리 (실험: 16번의 스튜디오에서 가장 좋은 시안을 평균 0.21점 올렸다)
 TIMEOUT = 3600     # 디자이너 한 명이 한 가지 일을 하는 시간의 상한 (일한 시간만) — 폭주를 막는 것. 멈춤은 출력으로 본다 (IDLE)
 IDLE = 180         # 출력(부분 메시지 포함)이 이만큼 없으면 멈춘 것으로 보고 끊어 한 번 더 시도한다 — 느리게 일하는 디자이너는 끊지 않는다
 
@@ -57,6 +63,9 @@ BENCH_TOOLS = ["Read", "Glob", "WebSearch", "mcp__beom-workbench__wb_fetch_doc",
 
 # 일하는 방법 — 실험: 다듬기 한 번에 55차례가 들었는데 그 가운데 17차례가 한 줄씩 한 고침, 20여 차례가 찍기와 그림 열기를 따로 한 것이었다.
 # 차례마다 맥락 전체를 다시 읽으므로 차례 수가 곧 시간과 비용이다
+# 디자이너가 스스로 찍어 보고 고치는 횟수의 상한 — 그 뒤에 남은 것은 리뷰가 본다. 상한이 없을 때 보드 하나에 찍기 9번·고치기 28번까지
+# 되풀이했는데, 보드 71장에서 차례를 45번 넘게 쓴 보드의 리뷰 점수(6.1)는 30번 아래로 끝낸 보드(6.2)와 같고 비용은 1.8배였다 (실험)
+SELF_CHECK = "찍어 보고 고치기는 두 번까지 — 그 뒤에 남은 것은 리뷰가 본다."
 ROLE = ("너는 브랜드·제품 디자인 스튜디오의 시니어 디자이너다. 결과는 디자인을 보여 주는 파일이다 (제품 코드가 아니다 — 지금 폴더 안에만 쓴다).\n"
         "일하는 방법: 차례마다 지금까지의 내용을 모두 다시 읽으므로 차례 수가 곧 시간이다 — 한 파일의 고침은 모아서 한 번의 호출로 하고 "
         "(여러 군데면 한 번에 묶거나 파일을 다시 쓴다), 서로 기다릴 필요가 없는 호출(여러 그림 열기·여러 파일 읽기)은 한 차례에 함께 부른다.\n"
@@ -294,6 +303,7 @@ BOARD_PROMPT = ROLE + """
    UI 조각 — 부품으로 만든 단추·입력칸·목록 한 줄·배지, 빈 상태, 그리고 이 제품의 핵심 정보를 이 브랜드는 어떻게 보여 주는가.
    첫 줄 <!-- 방향 이름: 한 줄 생각 --> 주석.
 5. mcp__beom-workbench__wb_screen_shot(files=[".beom/design/{file}"]) 로 찍어 직접 보고, 디자인 지침의 AI 티·마감 점검 목록에 하나씩 맞춰 걸리는 것을 고친다.
+   """ + SELF_CHECK + """
 마지막에 JSON 하나로만: {{"file": "{file}", "name": "브랜드 이름"}}
 """
 
@@ -318,6 +328,7 @@ STRUCTURE_PROMPT = ROLE + """
    흑백·회색과 시스템 글꼴만, 장식·아이콘 없이 상자와 글자로 — 구조만 보이게.
 3. 상태와 극단값을 따져 본다 — 0개·1개·많음·긴 글·서로 맞지 않는 상태에서 각 초안이 어떻게 되는지.
 4. mcp__beom-workbench__wb_screen_shot(files=[초안 파일들], both=true) 한 번으로 모든 초안의 PC·휴대폰을 찍어 직접 보고 다듬는다.
+   """ + SELF_CHECK + """
 마지막에 JSON 하나로만:
 {{"task": "핵심 과업", "secondary": ["보조 과업"], "priority": ["정보 우선순위 — 위가 먼저"],
 "structures": [{{"file": "struct-1.html", "idea": "이 구조가 과업을 푸는 방식 한두 줄", "states": "상태·극단값에서 어떻게 되는지"}}]}}
@@ -331,12 +342,15 @@ BENCH_PROMPT = """너는 제품 디자인 팀의 디자인 리서처다. 디자�
 </brief>
 
 {have}1. 이 제품의 핵심 과업을 한 줄로 정한다 — 사용자가 이 화면에 와서 가장 자주 하는 일.
-2. 먼저 위의 이미 찍은 화면을 Read 로 열어 본다 — 실제 사용 화면(4번의 기준)인 것은 그대로 견줄 화면으로 쓴다. 잣대로 쓸 만한 실제 화면이
-   두세 개 있으면 더 찾지 않는다. 모자랄 때만 찾는다 (WebSearch) — 모든 사이트를 찾아 견줄 일이 아니다, 많아야 {n}개:
-   (가) 같은 과업을 실제로 푸는 제품 (role "task") — 사용자 평이 좋은 것. 같은 분야에 한정하지 않는다.
-   (나) 과업은 달라도 위계·글자·여백·색의 마감으로 인정받은 제품 (role "craft") — 디자이너들이 본보기로 꼽는 실제 서비스.
-   같은 과업 제품의 실제 사용 화면이 공개되어 있지 않으면(소개 페이지·로그인 뒤) 데모를 찾아 헤매지 않고 (나)로 채운다
-   (실험: 이미 찍은 화면을 두고 처음부터 찾았고, 공개 데모를 찾아 30여 곳을 찍느라 12분이 걸려 나머지 디자이너가 기다렸다).
+2. 견줄 화면은 두 가지다 — 모든 사이트를 찾아 견줄 일이 아니다, 많아야 {n}개:
+   (가) 같은 과업을 실제로 푸는 제품 (role "task") — 사용자 평이 좋은 것. 같은 분야에 한정하지 않는다. 과업·구성·상태의 잣대다.
+   (나) 과업은 달라도 위계·글자·여백·색의 마감으로 인정받은 제품 (role "craft") — 디자이너들이 본보기로 꼽는 실제 서비스. 마감의 잣대다.
+   먼저 위의 이미 찍은 화면을 Read 로 열어 본다 — 실제 사용 화면(4번의 기준)인 것은 그대로 쓰되, 1번의 과업을 실제로 푸는 화면이면 (가),
+   아니면 (나)로 적는다 (화면의 부품 하나가 닮았다고 (가)가 아니다). (가)가 하나라도 있고 모두 두세 개면 더 찾지 않는다. (가)가 없으면 (가)를
+   찾는다 (WebSearch) — 이미 찍은 화면은 만든 사람이 부품이나 분위기를 보려고 고른 것이라, 그것만으로 견주면 리뷰가 과업이 다른 제품의
+   모습을 잣대로 삼는다 (실험: 운동 기록 화면을 GitHub 프로필·Stripe 문서와만 견주어, 리뷰가 세트 입력 줄을 API 속성 줄에 견주었다).
+   같은 과업 제품의 실제 사용 화면이 공개되어 있지 않으면(소개 페이지·로그인 뒤) 데모를 찾아 헤매지 않는다 — 검색 세 번 안에 못 찾으면
+   (나)로 채운다 (실험: 공개 데모를 찾아 30여 곳을 찍느라 12분이 걸려 나머지 디자이너가 기다렸다).
 3. 새로 찾은 제품은 실제 사용 화면 — 과업을 하는 화면에 실제 데이터가 든 것 — 이 보이는 주소를 mcp__beom-workbench__wb_design_refs(urls=[...]) 로 찍는다.
    제품 소개 페이지의 큰 광고 그림·문구, 로그인·가입 화면, 배경 그림 위에 앱 창을 얹은 홍보용 연출은 견줄 화면이 아니다.
 4. 찍힌 그림을 Read 로 열어 확인한다 — 실제 제품 화면이 알아볼 만큼 크게, 잘리지 않고 보이지 않으면 버리고 다른 것을 찾는다. 해상도가 낮거나 일부만
@@ -349,8 +363,9 @@ BENCH_PROMPT = """너는 제품 디자인 팀의 디자인 리서처다. 디자�
 """
 
 BENCH_BLOCK = """<benchmarks>
-견줄 화면 — 같은 과업을 푸는 실제 제품의 화면이다 (Read 로 연다). 리뷰는 시안을 이 화면들 옆에 놓고 같은 잣대로 매겨, 이들의 가운데
-점수를 넘어야 통과다. 구성·정보 밀도·마감의 수준을 보고 모습은 옮기지 않는다 (모습은 브랜드에서 나온다):
+견줄 화면 — 실제 제품의 화면이다 (Read 로 연다). 같은 과업을 푸는 제품은 과업·구성·정보 밀도·상태의 잣대, 마감 본보기는 글자·여백·색·
+마감의 잣대다. 리뷰는 시안을 이 화면들 옆에 놓고 같은 잣대로 매겨, 이들의 가운데 점수를 넘어야 통과다. 수준을 보고 모습은 옮기지 않는다
+(모습은 브랜드에서 나온다):
 {lines}
 </benchmarks>
 """
@@ -391,7 +406,7 @@ SCREEN_PROMPT = ROLE + """
    화면은 실제 제품 옆에서 버티지 못한다 (툴킷이 그림이 차지한 면적을 잰다). 장식·아이콘은 인라인 SVG 한 벌.
 3. mcp__beom-workbench__wb_screen_shot(files=[".beom/design/{stem}.html"], both=true, measure=true) 한 번으로 PC·휴대폰을 찍고 툴킷이
    잰 것(measured — 리뷰어가 보는 것과 같은 사실)을 받는다. 그림을 직접 보고 다듬는다 — 견줄 화면이 있으면 그것과 나란히 보고 마감이
-   모자란 곳을 찾고, 잰 것에 걸린 것은 리뷰 전에 고친다.
+   모자란 곳을 찾고, 잰 것에 걸린 것은 리뷰 전에 고친다. """ + SELF_CHECK + """
 마지막에 JSON 하나로만: {{"file": "{stem}.html", "system": "{stem}-system.css", "name": "{name}"}}
 """
 
@@ -412,7 +427,9 @@ REFINE_PROMPT = ROLE + """
 {history}
 {bench}{guide}{skill_line}고칠 것이 brief 가 보이라고 한 내용을 지우게 되면 지우지 않는다 — brief 가 우선한다. 그 내용을 한 단위로 묶거나 무게를 나누어 지적을 푼다.
 고칠 것을 모두 반영하고, mcp__beom-workbench__wb_screen_shot(files=[".beom/design/{stem}.html"], both=true, measure=true) 한 번으로
-PC·휴대폰을 찍고 툴킷이 잰 것을 받아, 직접 보고 지적이 실제로 풀렸는지·새 문제가 없는지 확인한다. 고침은 이 시안의 브랜드 개념 안에서 한다 — 지적을 풀려고 개념을 걷어 내 흔한 모습으로 돌아가면 다른 시안과 구분되지 않는다. 마지막에 JSON 하나로만: {{"file": "{stem}.html"}}
+PC·휴대폰을 찍고 툴킷이 잰 것을 받아, 직접 보고 지적이 실제로 풀렸는지·새 문제가 없는지 확인한다 (""" + SELF_CHECK + """). 고침은 이 시안의 브랜드 개념 안에서 한다 — 지적을 풀려고 개념을 걷어 내 흔한 모습으로 돌아가면 다른 시안과 구분되지 않는다.
+고치지 않은 고칠 점이 있으면 (brief 와 부딪히거나, 고치면 더 나빠진다고 본 것) declined 에 그 까닭과 함께 적는다 — 다음 리뷰가 그 까닭을 본다.
+마지막에 JSON 하나로만: {{"file": "{stem}.html", "declined": [{{"fix": "고치지 않은 고칠 점", "why": "까닭"}}]}}
 """
 
 
@@ -476,7 +493,7 @@ def _run_designer(settings, run: dict, cwd: Path, prompt: str, tools: list[str] 
             pass
         shutil.rmtree(tmp, ignore_errors=True)
     j, calls = None, []
-    for line in (out or "").splitlines():
+    for line in jsonlines.split(out):
         try:
             ev = json.loads(line)
         except ValueError:
@@ -556,13 +573,19 @@ def _run_timed(settings, run: dict, argv: list[str], prompt: str, cwd: Path, env
     return "".join(chunks["out"]), "".join(chunks["err"]), timed_out
 
 
-REVIEW_FIELDS = ("overall", "scores", "verdict", "fixes", "lint", "bar", "standing", "spread", "bench_n")  # one review of a look, kept per round
+REVIEW_FIELDS = ("overall", "scores", "verdict", "fixes", "review_fixes", "lint", "bar", "standing", "spread", "bench_n")  # one review of a look, kept per round
 
 
-def _back_to_best(c: dict, work: Path, hist: Path, rank) -> bool:
-    """가장 좋았던 판으로 파일과 그 판의 리뷰를 되돌린다 — 지금 판이 그보다 못할 때만 (rank: 판을 견주는 열쇠)."""
+def _back_to_best(c: dict, work: Path, hist: Path, done) -> bool:
+    """가장 좋았던 판으로 파일과 그 판의 리뷰를 되돌린다 — 지금 판이 그보다 분명히 못할 때만 (done: 기준 통과와 툴킷 점검이 깨끗한가).
+    분명히 = 그 판은 통과했는데 지금 판은 못했거나, 둘이 같은 처지에서 designreview.better (다듬기가 나아졌는지 보는 잣대와 같다).
+    흔들림 폭(±0.8) 안의 차이로 되돌리니, 둘째 다듬기가 리뷰의 [필수]와 검출기 지적(아이콘이 섞임)을 고친 판을 0.1점 차로 버리고
+    고치기 전 판을 내어 계획 관문이 같은 지적으로 다시 돌려보냈다 (실험: 열람실 좌석 예약 6.8 → 6.7)."""
+    from beom_workbench.core import designreview
     b = c.get("best")
-    if not (b and b["round"] != c.get("round_now", b["round"]) and rank(b) > rank(c)):
+    if not (b and b["round"] != c.get("round_now", b["round"])):
+        return False
+    if not ((done(b) and not done(c)) or (done(b) == done(c) and designreview.better(b, c))):
         return False
     for name in (f"{c['stem']}.html", f"{c['stem']}-system.css"):
         if (hist / f"r{b['round']}-{name}").is_file():
@@ -669,18 +692,23 @@ def _lint(audit, det: list[dict] | None = None) -> list[str]:
     tells = [x[5:].strip(" :—") for x in adv if x.startswith("AI 티") and not any(TELLS[k] in x for k in PAGE_ONLY_TELLS)]
     broken = [x for x in fix if any(k in x for k in SIAN_BROKEN)]
     have = {k for k, label in TELLS.items() if any(label in t for t in tells)}
-    seen, ext = set(), []
-    for f in det or []:  # 외부 검출기 — 우리 점검기가 같은 것을 이미 잡았으면 겹쳐 싣지 않는다
+    seen, ext = {}, []
+    # 외부 검출기 — 우리 점검기가 같은 것을 이미 잡았으면 겹쳐 싣지 않는다. 같은 규칙이 여러 곳이면 검출기가 가장 무겁게 본 것 하나로
+    for f in sorted(det or [], key=lambda f: f.get("severity") != "warning"):
         if f.get("rule") in seen or DETECTOR_SAME.get(f.get("rule")) in have:
             continue
-        seen.add(f.get("rule"))
-        ext.append(f"{f.get('name')} ({f.get('snippet') or f.get('rule')})"[:160])
-    # 앞 둘은 계획을 받을 때 똑같이 걸리는 것(고쳐야 넘어간다), 검출기 사실은 아트 디렉터가 판단할 재료 — 브랜드가 일부러 고른 것일 수 있다
+        seen[f.get("rule")] = True
+        ext.append((f.get("severity") == "warning", f"{f.get('name')} ({f.get('snippet') or f.get('rule')})"[:160]))
+    # 앞 셋은 계획을 받을 때 똑같이 걸리는 것(고쳐야 넘어간다). 검출기 사실은 검출기의 심각도를 따른다 — 경고는 고칠 것, 참고는 아트 디렉터가
+    # 판단할 재료(브랜드가 일부러 고른 것일 수 있다). 전에는 경고도 참고로만 넘겨, 점수를 쫓지 않는 다듬기에서는 제목과 본문이 같은 16px 인
+    # 시안이 그대로 나갔다 (실험: 최종 시안 6개 중 3개에 검출기 경고가 남았다)
     return (["AI 티 — " + t for t in tells] + ["PC 화면 깨짐 — " + b for b in broken]
-            + [UNREADABLE + c for c in _color_defects(fix)] + [DETECTED + t for t in ext])
+            + [UNREADABLE + c for c in _color_defects(fix)]
+            + [(DETECTED_WARN if warn else DETECTED) + t for warn, t in ext])
 
 
-DETECTED = "AI 기본값(검출기) — "
+DETECTED = "AI 기본값(검출기) — "            # 검출기가 참고(advisory)로 본 것 — 고칠 것에 넣지 않는다
+DETECTED_WARN = "AI 기본값(검출기 경고) — "  # 검출기가 경고(warning)로 본 것 — 고칠 것
 UNREADABLE = "읽기 어려운 색 (구현 디자인 점검과 같은 판정) — "
 
 
@@ -780,7 +808,9 @@ _HEX = re.compile(r"#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{3}\b")
 
 
 def _shoot(root: Path, files: list[Path], prefix: str, settings=None, screen: bool = True) -> list[dict]:
-    """리뷰어가 볼 그림 — PC·휴대폰."""
+    """리뷰어가 볼 그림 — PC·휴대폰. pc·mobile 은 첫 화면(실제 제품 화면과 같은 틀 — 블라인드 순위가 이것으로 견준다), pc_parts·mobile_parts 는
+    페이지 끝까지 화면 높이씩 이어 찍은 조각 (첫 화면보다 긴 페이지만). 첫 화면만 넘기던 때는 리뷰어가 보드의 위쪽 2할만 받아, 나머지를 보려고
+    폴더를 뒤져 디자이너가 작업 중에 찍은 옛 판 조각을 열었다 (실험: 브랜드 리뷰가 그림 36장을 열다 턴 한도에 걸려 스튜디오가 멈췄다)."""
     from beom_workbench.core import screens
     out_dir = root / ".beom" / "design" / "shots"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -788,14 +818,21 @@ def _shoot(root: Path, files: list[Path], prefix: str, settings=None, screen: bo
         pages = []
         for f in files:
             for mobile in (False, True):
+                out = out_dir / f"{prefix}-{f.stem}{'-m' if mobile else ''}.png"
+                for old in out_dir.glob(f"{out.stem}-part*.png"):  # 앞 판의 조각 — 이번 판이 더 짧으면 뒤쪽 조각이 옛 판으로 남는다
+                    old.unlink(missing_ok=True)
                 spec = {"file": f.relative_to(root).as_posix(), "mobile": mobile, "wait_ms": 800, **({"audit": True} if screen and not mobile else {})}
-                pg = screens.page_spec(spec, None, root, str(out_dir / f"{prefix}-{f.stem}{'-m' if mobile else ''}.png"), file_base=srv.base)
-                pg["full_page"] = False
+                pg = screens.page_spec(spec, None, root, str(out), file_base=srv.base)
+                pg.update(parts=True, scroll=True)
                 pages.append(pg)
         got = screens.capture(pages)
     det = _detect(settings, files)
+
+    def parts(r: dict | None) -> list[str]:
+        return [Path(p).relative_to(root).as_posix() for p in (r or {}).get("parts") or [] if Path(p).is_file()]
     items = [{"label": f.stem, "pc": (out_dir / f"{prefix}-{f.stem}.png").relative_to(root).as_posix(),
               "mobile": (out_dir / f"{prefix}-{f.stem}-m.png").relative_to(root).as_posix(),
+              "pc_parts": parts(got[2 * i]), "mobile_parts": parts(got[2 * i + 1]),
               "lint": _lint((got[2 * i] or {}).get("audit"), det.get(f.stem)),
               "variety": ((got[2 * i] or {}).get("audit") or {}).get("variety") if screen else None,
               "off_system": _off_system(f) if screen else []} for i, f in enumerate(files)]
@@ -1018,7 +1055,9 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
         if not web:
             return {"bench": [], "cost_usd": 0, "error": "웹 접속을 허락하지 않아 견줄 화면 없이 진행"}
         res = _run_designer(settings, run, work, BENCH_PROMPT.format(brief=brief, n=BENCH, have=_have_block(root, refs)), BENCH_TOOLS)
-        captured = _captured_urls(settings, run)
+        # 참고 화면(refs)도 툴킷이 찍은 것이다 (그림이 있다) — 그 주소를 버리면 모음에 주소 없이 쌓여, 같은 제품이 이름만 달리
+        # ('GitHub 프로필 (기여 달력)' · 'GitHub (프로필 페이지 — 기여 달력)') 순위 묶음에 두 번 들어갔다 (실험: 일곱 번 모두)
+        captured = _captured_urls(settings, run) | {str(r["url"]) for r in refs or [] if r.get("url") and r.get("shot")}
         got = []
         for b in _last_json(res.get("text") or "", "bench") or []:
             if not isinstance(b, dict) or not b.get("shot"):
@@ -1125,6 +1164,8 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
         _library_add(settings, root, vetted)
     if len(pool) > len(bench):
         note("rank_pool", products=[b["product"] for b in pool], from_library=len(pool) - len(bench))
+    if 0 < len(pool) < RANK_MIN:
+        note("rank_skipped", products=len(pool), need=RANK_MIN)
     meta = st.get("meta") or {}
     sinfo = {Path(x["file"]).stem: x for x in st["items"]}
 
@@ -1169,8 +1210,11 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
                 it["note"] = f"디자이너가 정한 이 방향의 자리: {_position_text(pos[it['label']])}" + (f" ({'; '.join(off)})" if off else "")
         # 견줄 화면이 있으면 그것이 잣대다 — 브랜드 분위기를 위해 찍은 참고 그림(사진·장소)은 화면의 완성도를 견줄 대상이 아니다.
         # 견줄 화면의 점수는 첫 리뷰에서 매긴 것을 끝까지 쓴다 (실험: 리뷰마다 다시 매기니 잣대가 6↔7 로 움직였다)
+        # 다듬은 판은 앞 판의 고칠 점과 디자이너의 답(고치지 않은 것과 까닭)을 함께 넘겨 이어서 본다 — 처음 보는 리뷰어가 판마다 새 목록을 내지 않게
+        prior = {c["stem"]: {"fixes": c.get("review_fixes") or [], "declined": c.get("declined") or []}
+                 for c in chosen if c.get("review_fixes") and any(f.stem == c["stem"] for f in looks)}
         rv = designreview.run(settings, run, brief, shots, [] if bench else refs, bench=bench, fixed=bench_scores or None,
-                              noted=request_notes or None)
+                              noted=request_notes or None, prior=prior or None)
         cost += rv.get("cost_usd", 0)
         if not rv.get("ok"):
             note("review", round=rnd, error=rv.get("error"))
@@ -1181,6 +1225,7 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
         for c in chosen:
             if c["stem"] in by:
                 c.update(overall=by[c["stem"]]["overall"], fixes=_blocking(lint.get(c["stem"])) + by[c["stem"]]["fixes"],
+                         review_fixes=by[c["stem"]]["fixes"], declined=[],
                          verdict=by[c["stem"]]["verdict"], lint=lint.get(c["stem"], []), scores=by[c["stem"]]["scores"],
                          bar=by[c["stem"]].get("bar") or 0, variety=variety.get(c["stem"]))
                 c["round_now"] = rnd
@@ -1217,7 +1262,7 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
     def rank_round(rnd: int, looks: list[dict]) -> dict:
         """이번 판(과 가장 좋았던 앞 판)을 견줄 실제 제품과 섞어 블라인드로 줄 세운다 — 견줄 화면이 둘 이상일 때만."""
         nonlocal cost
-        if len(pool) < 2 or not looks:
+        if len(pool) < RANK_MIN or not looks:
             return {}
         items = [{"label": c["stem"], "pc": f".beom/design/shots/screen{rnd}-{c['stem']}.png"} for c in looks]
         for c in looks:
@@ -1276,7 +1321,7 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
     # 추천 시안이 통과하면 점수를 더 올리려 다듬지 않는다. 다만 다른 시안에 남은 AI 티·깨짐은 계획을 받을 때 똑같이 걸리므로
     # (에이전트가 고치면 리뷰를 다시 받아야 한다) 그것만 여기서 고친다
     def back_to_best(c: dict) -> bool:
-        return _back_to_best(c, work, hist, rank)
+        return _back_to_best(c, work, hist, done)
 
     for rnd in range(1, REFINE_ROUNDS + 1):
         if budget is not None and cost >= budget:  # the run's cost cap is spent — deliver the best version so far instead of refining more
@@ -1289,12 +1334,22 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
             if back_to_best(c):
                 note("refine_from_best", round=rnd, look=c["stem"], best_round=c["round_now"])
         passed = any(done(c) for c in chosen)
-        todo = [c for c in chosen if (_blocking(c.get("lint")) or (not passed and not done(c))) and (work / f"{c['stem']}.html").is_file()]
+        # 점수를 쫓는 다듬기는 첫 판만 모든 고칠 점으로 — 그 뒤는 [필수]가 남은 시안만. [권장]만 남은 시안을 한 판 더 다듬으면 리뷰 점수가
+        # 흔들림 폭(±0.8) 안에서 0.2 오르고 실제 제품과 섞은 순위는 그대로였다 (실험; 연구도 다듬기의 이득은 앞의 한두 판에 몰린다)
+        def must(c: dict) -> bool:
+            return any(f.startswith("[필수]") for f in c.get("review_fixes") or [])
+        todo = [c for c in chosen if (_blocking(c.get("lint")) or (REFINE_SCORE and not passed and not done(c) and (rnd == 1 or must(c))))
+                and (work / f"{c['stem']}.html").is_file()]
         if not todo:
+            # 스튜디오가 다듬기를 마친 까닭을 남긴다 (기록 — 고칠 것이 남지 않았다)
+            note("refine_settled", round=rnd, why="nothing_left")
             break
         # A look the review already passed is held back only by toolkit checks (AI tell, broken layout, unreadable colour): fix those
         # alone and re-measure them — the same check, no new review or rank to put its pass back to the judge's noise
-        checks_only = {c["stem"] for c in todo if designreview.passed(c)}
+        # 첫 판 뒤에 [필수] 없이 툴킷 점검만 남은 시안도 그 점검만 고친다 — 전체 고칠 점과 리뷰를 다시 돌리니, 열일곱 번의 스튜디오(시안 34개)에서
+        # 둘째 다듬기의 총점 변화가 평균 +0.07·가운데 0 (흔들림 폭 ±0.8 안)이었다 (실험: 열람실 좌석 예약 — [필수] 0개, 아이콘 점검 하나로
+        # 두 시안이 전체 다듬기와 리뷰를 한 판 더 돌았다, 약 $2)
+        checks_only = {c["stem"] for c in todo if designreview.passed(c) or not REFINE_SCORE or (rnd > 1 and not must(c))}
 
         def refine(c: dict):
             return lambda: _run_designer(settings, run, work, REFINE_PROMPT.format(
@@ -1308,6 +1363,10 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
         prior = {c["stem"]: c.get("best") or {k: c.get(k) for k in ("overall", "scores", "standing", "spread", "bench_n")} for c in todo}
         outs = _parallel([refine(c) for c in todo])
         cost += sum(o.get("cost_usd", 0) for o in outs)
+        for c, o in zip(todo, outs):  # 디자이너가 고치지 않은 고칠 점과 까닭 — 다음 리뷰가 그 까닭을 보고 같은 지적을 되풀이할지 정한다
+            got = _last_json(o.get("text") or "", "declined")
+            c["declined"] = [{"fix": str(d.get("fix") or "")[:200], "why": str(d.get("why") or "")[:200]}
+                             for d in (got if isinstance(got, list) else []) if isinstance(d, dict) and d.get("fix")][:6]
         note("refine", round=rnd, looks=[c["stem"] for c in todo], took=_took(outs), **({"checks_only": sorted(checks_only)} if checks_only else {}))
         recheck(rnd, [c for c in todo if c["stem"] in checks_only])
         if any(c["stem"] not in checks_only for c in todo):
@@ -1319,6 +1378,8 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
         if not any(_progressed(c, prior[c["stem"]], before[c["stem"]]) for c in todo):
             note("refine_stalled", round=rnd)
             break
+    else:
+        note("refine_settled", round=REFINE_ROUNDS, why="rounds")
 
     # 가장 좋았던 판으로 되돌린다 — 마지막 판이 더 나빴으면
     for c in chosen:
