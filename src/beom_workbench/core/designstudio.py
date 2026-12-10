@@ -807,12 +807,13 @@ def _measure_bench(work: Path, bench: list[dict]) -> None:
 _HEX = re.compile(r"#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{3}\b")
 
 
-def _shoot(root: Path, files: list[Path], prefix: str, settings=None, screen: bool = True) -> list[dict]:
+def _shoot(root: Path, files: list[Path], prefix: str, settings=None, screen: bool = True, out_dir: Path | None = None) -> list[dict]:
     """리뷰어가 볼 그림 — PC·휴대폰. pc·mobile 은 첫 화면(실제 제품 화면과 같은 틀 — 블라인드 순위가 이것으로 견준다), pc_parts·mobile_parts 는
     페이지 끝까지 화면 높이씩 이어 찍은 조각 (첫 화면보다 긴 페이지만). 첫 화면만 넘기던 때는 리뷰어가 보드의 위쪽 2할만 받아, 나머지를 보려고
-    폴더를 뒤져 디자이너가 작업 중에 찍은 옛 판 조각을 열었다 (실험: 브랜드 리뷰가 그림 36장을 열다 턴 한도에 걸려 스튜디오가 멈췄다)."""
+    폴더를 뒤져 디자이너가 작업 중에 찍은 옛 판 조각을 열었다 (실험: 브랜드 리뷰가 그림 36장을 열다 턴 한도에 걸려 스튜디오가 멈췄다).
+    Every design review takes its pictures here, so no review path can hand a reviewer only the top of a look (out_dir: where they go)."""
     from beom_workbench.core import screens
-    out_dir = root / ".beom" / "design" / "shots"
+    out_dir = out_dir or root / ".beom" / "design" / "shots"
     out_dir.mkdir(parents=True, exist_ok=True)
     with screens.serve_folder(root) as srv:
         pages = []

@@ -3715,6 +3715,10 @@ def _review_screens(run: dict) -> tuple[list[dict], dict | None]:
         stem = Path(rel).stem
         pics = {k: root / ".beom" / "looks" / f"review-{stem}{sfx}.png" for k, sfx in (("pc", ""), ("mobile", "-m"))}
         look = {"name": design.get("choice"), "html": rel, **{k: str(p) for k, p in pics.items() if p.is_file()}}
+        for k, p in pics.items():  # the whole look as wb_design_review shot it — the first screen alone hides what the rest should be
+            parts = sorted(p.parent.glob(f"{p.stem}-part*.png"), key=lambda f: int(re.sub(r"\D", "", f.stem.rsplit("-part", 1)[1]) or 0))
+            if len(parts) > 1:
+                look[f"{k}_parts"] = [str(f) for f in parts]
     return list(by.values()), look
 
 
@@ -6471,18 +6475,13 @@ def wb_design_review(looks: list[str]) -> dict:
             bad.append(str(rel))
     if not files:
         return {"ok": False, "error": "시안은 대상 폴더 .beom/ 안의 HTML 이어야 함: " + ", ".join(_upto(bad, 4))}
-    out_dir = root / ".beom" / "looks"
-    with screens.serve_folder(root) as srv:
-        pages = []
-        for f in files:
-            for mobile in (False, True):
-                spec = {"file": f.relative_to(root).as_posix(), "mobile": mobile, "wait_ms": 600}
-                pg = screens.page_spec(spec, None, root, str(out_dir / f"review-{f.stem}{'-m' if mobile else ''}.png"), file_base=srv.base)
-                pg["full_page"] = False
-                pages.append(pg)
-        screens.capture(pages)
-    items = [{"label": f.stem, "pc": (out_dir / f"review-{f.stem}.png").relative_to(root).as_posix(),
-              "mobile": (out_dir / f"review-{f.stem}-m.png").relative_to(root).as_posix()} for f in files]
+    # The same pictures and measured facts the studio's reviews get — the whole page in screen-high pieces, not only the first screen
+    # (this tool once shot the first screen alone, so the reviewer scored a long look from its top 800px and its fixes missed the rest)
+    from beom_workbench.core import designstudio
+    try:
+        items = designstudio._shoot(root, files, "review", settings, out_dir=root / ".beom" / "looks")
+    except RuntimeError as e:
+        return {"ok": False, "error": str(e)}
     refs = [{"url": u, "shot": s} for u, s in _design_refs(run, own=True)["shots"].items()]
     res = designreview.run(settings, run, str(run.get("request") or run.get("feature") or ""), items, refs)
     if res.get("cost_usd"):

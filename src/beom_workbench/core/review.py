@@ -164,7 +164,12 @@ def build_screen_prompt(intent: str, screens: list[dict], look: dict | None, roo
                       for s in screens)
     look_block = ""
     if look:
-        pics = " · ".join(x for x in (f"PC {look['pc']}" if look.get("pc") else "", f"휴대폰 {look['mobile']}" if look.get("mobile") else "") if x)
+        def view(k: str, name: str) -> str:
+            parts = look.get(f"{k}_parts") or []
+            if len(parts) > 1:
+                return f"{name} (페이지 끝까지 위에서부터 한 화면씩 {len(parts)}장) " + ", ".join(parts)
+            return f"{name} {look[k]}" if look.get(k) else ""
+        pics = " · ".join(x for x in (view("pc", "PC"), view("mobile", "휴대폰")) if x)
         look_block = (f"\n<look>\n사용자가 고른 시안 '{look.get('name')}': 파일 {look.get('html')}" + (f" · 그림 {pics}" if pics else "")
                       + " — 그림이 없거나 휴대폰 모습이 궁금하면 시안 파일을 Read 로 열어 그 크기의 규칙(@media)을 읽는다.\n</look>")
     return SCREEN_PROMPT.format(intent=intent_block(root, intent or "(요구사항·계획 기록 없음)", "intent-screens"), screens=lines, look=look_block)
@@ -492,7 +497,10 @@ def run_review(settings, run: dict, diff: str, files: list[str], others: list[st
         return _run(settings, run, build_prompt(chunk, files, body, run.get("target_root"), f"intent-{abs(hash(chunk)) % 10**8}"))
 
     def on_screens() -> dict:
-        r = _run(settings, run, build_screen_prompt(intent, screens or [], look, run.get("target_root")))
+        pics = sum(bool(s.get("pc")) + bool(s.get("mobile")) for s in screens or [])
+        pics += sum(len(look.get(f"{k}_parts") or []) or bool(look.get(k)) for k in ("pc", "mobile")) if look else 0
+        # one turn per picture on top, as the design reviews count it — a reviewer that runs out of turns stops before it has seen them all
+        r = _run(settings, run, build_screen_prompt(intent, screens or [], look, run.get("target_root")), max_turns=MAX_TURNS + pics)
         for f in r.get("findings") or []:
             f["screen"] = True  # 화면 리뷰어의 지적 — 인계 카드에서 코드 지적과 가른다
         return r
