@@ -684,10 +684,20 @@ def _parallel(jobs: list) -> list:
         return list(ex.map(lambda f: f(), jobs))
 
 
-def _lint(audit, det: list[dict] | None = None) -> list[str]:
+def _lint(audit, det: list[dict] | None = None, audited: bool = True, why: str = "", det_error: str = "") -> list[str]:
     """툴킷의 시안 점검과 같은 판정 — AI 티와 PC 화면 깨짐 (계획을 받을 때 같은 것을 본다: 스튜디오에서 고치지 않으면 계획이 되돌아오고,
-    에이전트가 시안을 고치면 리뷰를 다시 받아야 했다 — 실험)."""
+    에이전트가 시안을 고치면 리뷰를 다시 받아야 했다 — 실험).
+    audited: the screen check was asked for. Asked for and missing (no audit), the look must not pass on checks that never ran —
+    before, a missing audit gave no lines and the blocking check read it as clean. why: what the capture said (its first error).
+    det_error: the external detector was asked for and did not run — said as material, not as a fix (the studio runs on with
+    its own rules when the detector cannot be had)."""
     from beom_workbench.modules.run import DETECTOR_SAME, PAGE_ONLY_TELLS, SIAN_BROKEN, TELLS, _design_findings
+    head = []
+    if audited and not audit:
+        head.append(NOT_CHECKED + (f"{why} — " if why else "")
+                    + "시안 HTML 이 열린 채 그대로 머무는지(스스로 다른 주소로 가거나 끝나지 않는 스크립트가 없는지) 확인한다")
+    if det_error:
+        head.append(DETECTED + f"외부 검출기가 돌지 않아 그 규칙으로는 보지 못함 ({det_error})")
     fix, adv = _design_findings(audit) if audit else ([], [])
     tells = [x[5:].strip(" :—") for x in adv if x.startswith("AI 티") and not any(TELLS[k] in x for k in PAGE_ONLY_TELLS)]
     broken = [x for x in fix if any(k in x for k in SIAN_BROKEN)]
@@ -702,11 +712,12 @@ def _lint(audit, det: list[dict] | None = None) -> list[str]:
     # 앞 셋은 계획을 받을 때 똑같이 걸리는 것(고쳐야 넘어간다). 검출기 사실은 검출기의 심각도를 따른다 — 경고는 고칠 것, 참고는 아트 디렉터가
     # 판단할 재료(브랜드가 일부러 고른 것일 수 있다). 전에는 경고도 참고로만 넘겨, 점수를 쫓지 않는 다듬기에서는 제목과 본문이 같은 16px 인
     # 시안이 그대로 나갔다 (실험: 최종 시안 6개 중 3개에 검출기 경고가 남았다)
-    return (["AI 티 — " + t for t in tells] + ["PC 화면 깨짐 — " + b for b in broken]
+    return (head + ["AI 티 — " + t for t in tells] + ["PC 화면 깨짐 — " + b for b in broken]
             + [UNREADABLE + c for c in _color_defects(fix)]
             + [(DETECTED_WARN if warn else DETECTED) + t for warn, t in ext])
 
 
+NOT_CHECKED = "화면 점검을 하지 못함 — "      # the look's screen check did not run — blocking: nothing was measured to pass it on
 DETECTED = "AI 기본값(검출기) — "            # 검출기가 참고(advisory)로 본 것 — 고칠 것에 넣지 않는다
 DETECTED_WARN = "AI 기본값(검출기 경고) — "  # 검출기가 경고(warning)로 본 것 — 고칠 것
 UNREADABLE = "읽기 어려운 색 (구현 디자인 점검과 같은 판정) — "
@@ -737,23 +748,29 @@ def _blocking(lint: list[str] | None) -> list[str]:
     return [x for x in lint or [] if not x.startswith(DETECTED)]
 
 
-def _detect(settings, files: list[Path]) -> dict[str, list[dict]]:
+def _detect(settings, files: list[Path]) -> tuple[dict[str, list[dict]], dict[str, str]]:
     """외부 디자인 검출기(툴킷이 설치해 쓰는 오픈소스 규칙 모음)로 시안 파일을 정적으로 — 모델이 기본으로 고르는 모습(팔레트·장식)을
-    예시 글이 아니라 잰 사실로 디자이너와 아트 디렉터에게 준다. 쓸 수 없으면 빈 결과 (점검은 화면 점검기로 이어 간다)."""
+    예시 글이 아니라 잰 사실로 디자이너와 아트 디렉터에게 준다. → (findings by look, why it did not run by look). A look the
+    detector did not run on is named with the reason — before, it was dropped with no word and read as 'no generated look found'
+    (점검은 화면 점검기로 이어 간다). Not asked for (no settings, turned off): both empty."""
     import os
     if settings is None or os.environ.get("BEOM_WORKBENCH_DESIGN_DETECTOR") == "0":
-        return {}
+        return {}, {}
     from beom_workbench.core import designlint
     out: dict[str, list[dict]] = {}
+    failed: dict[str, str] = {}
     for f in files:
         system = f.with_name(f.stem + "-system.css")
         try:
             res = designlint.scan(settings, [str(f)] + ([str(system)] if system.is_file() else []))
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
+            failed[f.stem] = f"{type(e).__name__}: {e}"[:160]
             continue
         if res.get("ok"):
             out[f.stem] = [x for x in res.get("findings") or [] if x.get("category") == designlint.SLOP]
-    return out
+        else:
+            failed[f.stem] = str(res.get("error") or "결과 없음")[:160]
+    return out, failed
 
 
 _DECL = re.compile(r"([a-z-]+)\s*:\s*([^;\"'}]+)", re.I)
@@ -796,12 +813,17 @@ def _measure_bench(work: Path, bench: list[dict]) -> None:
         return
     try:
         got = screens.capture(pages)
-    except Exception:  # noqa: BLE001 — 재지 못해도 그림으로는 견준다
+    except Exception as e:  # noqa: BLE001 — 재지 못해도 그림으로는 견준다
+        # leave the reason on each product, so 'no measured facts' is not read as a product that has none
+        for i in idx:
+            bench[i]["variety_error"] = f"화면 엔진으로 재지 못함 ({type(e).__name__}: {str(e)[:120]})"
         return
     for i, g in zip(idx, got):
         v = ((g or {}).get("audit") or {}).get("variety")
         if v:
             bench[i]["variety"] = v
+        else:
+            bench[i]["variety_error"] = "재지 못함 — " + ("; ".join((g or {}).get("errors") or []) or "점검 결과 없음")[:160]
 
 
 _HEX = re.compile(r"#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{3}\b")
@@ -827,16 +849,33 @@ def _shoot(root: Path, files: list[Path], prefix: str, settings=None, screen: bo
                 pg.update(parts=True, scroll=True)
                 pages.append(pg)
         got = screens.capture(pages)
-    det = _detect(settings, files)
+    det, det_failed = _detect(settings, files)
 
     def parts(r: dict | None) -> list[str]:
         return [Path(p).relative_to(root).as_posix() for p in (r or {}).get("parts") or [] if Path(p).is_file()]
+
+    def coverage(i: int) -> str:
+        # what the pictures and the screen check of this look did not cover (a timer that fired part-way, a box whose content
+        # the picture does not hold, sheets the check could not read) — the reviewer and the designer read it in the look's note
+        lines = []
+        for r, view in ((got[2 * i], "PC"), (got[2 * i + 1], "휴대폰")):
+            lines += [f"{view}: {x}" for x in screens.coverage_notes(r or {})]
+        return " / ".join(dict.fromkeys(lines))
+
+    def why(r: dict | None) -> str:
+        return "; ".join((r or {}).get("errors") or [])[:160]
     items = [{"label": f.stem, "pc": (out_dir / f"{prefix}-{f.stem}.png").relative_to(root).as_posix(),
               "mobile": (out_dir / f"{prefix}-{f.stem}-m.png").relative_to(root).as_posix(),
               "pc_parts": parts(got[2 * i]), "mobile_parts": parts(got[2 * i + 1]),
-              "lint": _lint((got[2 * i] or {}).get("audit"), det.get(f.stem)),
+              "lint": _lint((got[2 * i] or {}).get("audit"), det.get(f.stem), audited=screen, why=why(got[2 * i]),
+                            det_error=det_failed.get(f.stem, "")),
               "variety": ((got[2 * i] or {}).get("audit") or {}).get("variety") if screen else None,
               "off_system": _off_system(f) if screen else []} for i, f in enumerate(files)]
+    for i, it in enumerate(items):
+        cov = coverage(i)
+        if cov:
+            it["coverage"] = cov
+            it["note"] = "점검·그림이 다 보지 못한 것 — " + cov
     missing = [it["pc"] for it in items if not (root / it["pc"]).is_file()]
     if missing:  # 그림 없이 리뷰를 돌리면 리뷰어가 보지도 않고 점수를 낸다 — 조용히 넘기지 않는다
         raise RuntimeError("리뷰할 시안 그림을 찍지 못함: " + ", ".join(missing[:4]))
@@ -1083,7 +1122,7 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
         for it in shots:  # 디자이너가 정한 방향의 자리 — 리뷰어가 그 자리가 이 제품에 맞는지까지 본다
             p = position_of.get(it["label"])
             if p:
-                it["note"] = f"디자이너가 정한 이 방향의 자리: {_position_text(p)}"
+                it["note"] = " / ".join(x for x in (f"디자이너가 정한 이 방향의 자리: {_position_text(p)}", it.get("note")) if x)
         return designreview.run(settings, run, brief, shots, refs, kind="brand")
 
     def brands_reviewed() -> dict:
@@ -1127,7 +1166,8 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
         by_file = {x["file"]: x for x in st["items"]}
         for it in shots:  # 디자이너가 적은 구조의 생각·상태 처리 — 리뷰어가 그림과 함께 본다
             x = by_file.get(it["label"] + ".html") or {}
-            it["note"] = f"디자이너의 설명 — {x.get('idea') or ''} / 상태·극단값: {x.get('states') or ''}" if x.get("idea") or x.get("states") else ""
+            said = f"디자이너의 설명 — {x.get('idea') or ''} / 상태·극단값: {x.get('states') or ''}" if x.get("idea") or x.get("states") else ""
+            it["note"] = " / ".join(y for y in (said, it.get("note")) if y)  # keep what the capture could not see
         return designreview.run(settings, run, brief, shots, [], kind="structure", bench=bench)
     rv = br.get("review") or {"ok": False, "error": "디렉션 리뷰를 돌리지 못함", "cost_usd": 0}
     sv = structure_review()
@@ -1208,7 +1248,8 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
         for it in shots:  # the direction the designer chose, and where the screen measured off it — facts for the reviewer to weigh, not a gate
             if pos.get(it["label"]):
                 off = _off_position(pos[it["label"]], it.get("variety"))
-                it["note"] = f"디자이너가 정한 이 방향의 자리: {_position_text(pos[it['label']])}" + (f" ({'; '.join(off)})" if off else "")
+                mine = f"디자이너가 정한 이 방향의 자리: {_position_text(pos[it['label']])}" + (f" ({'; '.join(off)})" if off else "")
+                it["note"] = " / ".join(y for y in (mine, it.get("note")) if y)  # keep what the capture could not see
         # 견줄 화면이 있으면 그것이 잣대다 — 브랜드 분위기를 위해 찍은 참고 그림(사진·장소)은 화면의 완성도를 견줄 대상이 아니다.
         # 견줄 화면의 점수는 첫 리뷰에서 매긴 것을 끝까지 쓴다 (실험: 리뷰마다 다시 매기니 잣대가 6↔7 로 움직였다)
         # 다듬은 판은 앞 판의 고칠 점과 디자이너의 답(고치지 않은 것과 까닭)을 함께 넘겨 이어서 본다 — 처음 보는 리뷰어가 판마다 새 목록을 내지 않게
@@ -1217,10 +1258,23 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
         rv = designreview.run(settings, run, brief, shots, [] if bench else refs, bench=bench, fixed=bench_scores or None,
                               noted=request_notes or None, prior=prior or None)
         cost += rv.get("cost_usd", 0)
+        sent = {f.stem for f in looks}
+
+        def unscored(stems: set[str]) -> None:
+            # A look changed this round but got no new score keeps the score of the version it had — so it gets that version back too.
+            # Left as it was, the edited file shipped with the earlier version's verdict (the reviewer had left it out, or the review failed)
+            for c in chosen:
+                if c["stem"] in stems and c.get("round_now", rnd) != rnd:
+                    back = [n for n in (f"{c['stem']}.html", f"{c['stem']}-system.css") if (hist / f"r{c['round_now']}-{n}").is_file()]
+                    for n in back:
+                        shutil.copyfile(hist / f"r{c['round_now']}-{n}", work / n)
+                    note("review_missing", round=rnd, look=c["stem"], restored=c["round_now"] if back else None)
         if not rv.get("ok"):
             note("review", round=rnd, error=rv.get("error"))
+            unscored(sent)
             return False
         by = {s: x for x in rv["looks"] for s in [_stem_of(x["label"], [c["stem"] for c in chosen])] if s}
+        unscored(sent - set(by))
         lint = {it["label"]: it.get("lint") or [] for it in shots}
         variety = {it["label"]: it.get("variety") for it in shots}
         for c in chosen:

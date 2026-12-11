@@ -200,6 +200,39 @@ def capture(pages: list[dict], timeout: float | None = None, coverage_dir: Path 
     raise ToolError("internal", f"화면 확인 실패 (exit {proc.returncode}): {tail}")
 
 
+# Names of the screen check's lists, for saying how many were cut (app/shot.py AUDIT_JS: issues._totals)
+_LIST_NAMES = {"contrast": "대비 부족", "tiny_targets": "누르기 너무 작음", "small_targets": "모바일에서 누르기 작음", "clipped": "잘린 글자",
+               "broken_wrap": "한두 글자씩 줄바꿈", "overlap": "겹친 단추", "small_text": "너무 작은 글자", "control_border": "흐린 입력칸 경계",
+               "focus_hidden": "보이지 않는 포커스", "placeholder": "흐린 안내 글자", "name_mismatch": "보이는 글자와 다른 이름",
+               "unlabeled": "이름 없는 입력칸", "nameless": "이름 없는 단추·링크", "button_mismatch": "같은 버튼의 다른 글자"}
+
+
+def coverage_notes(r: dict) -> list[str]:
+    """What a capture result did not cover, one Korean line each — for a caller to show next to the result so a clean list from
+    part of a page is not read as the whole page being fine. From app/shot.py: partial_why (the picture or a stage left part
+    of the page out), the screen check's unseen (what it could not see) and _totals (lists cut to their first 15)."""
+    out = list(r.get("partial_why") or [])
+    audit = r.get("audit") or {}
+    u = audit.get("unseen") or {}
+    if u.get("sheets_unread"):
+        out.append(f"스타일시트 {u['sheets_unread']}개를 읽지 못해 (다른 곳의 파일 등) 그 안의 규칙(포커스 표시·브라우저 부품 모양)은 점검하지 못함")
+    if u.get("frames"):
+        out.append(f"화면 안에 든 다른 페이지(iframe 등) {u['frames']}개는 점검하지 않음")
+    if u.get("shadow"):
+        out.append(f"셰도 DOM {u['shadow']}곳의 안쪽은 점검하지 않음")
+    if u.get("points"):
+        out.append(f"화면으로 끌어오지 못한 글 {u['points']}곳은 덮인 글자·실제 바탕 대비를 화면에서 재지 못함")
+    if u.get("targets_unchecked"):
+        out.append(f"누르는 곳 {u['targets_unchecked']}개는 겹침 점검 한도(150개)를 넘어 겹침을 보지 않음")
+    if u.get("focus_kinds_unchecked"):
+        out.append(f"컨트롤 {u['focus_kinds_unchecked']}가지는 포커스 점검 한도(12가지)를 넘어 포커스 표시를 보지 않음")
+    totals = (audit.get("issues") or {}).get("_totals") or {}
+    cut = [f"{_LIST_NAMES.get(k, k)} {n}개 중 {len((audit.get('issues') or {}).get(k) or [])}개" for k, n in totals.items() if not k.startswith("tells.")]
+    if cut:
+        out.append("목록을 앞 15개로 줄임 — " + ", ".join(cut))
+    return out
+
+
 def to_result(r: dict) -> dict:
     """케이스 결과 모양으로 — status 는 열림(200)/못 염(None), body 는 확인 결과, screenshot 은 이미지 경로."""
     loaded = r.get("ok") and "페이지를 열지 못함" not in (r.get("errors") or [])

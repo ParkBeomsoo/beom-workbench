@@ -142,28 +142,30 @@ class Checkpoints:
         _LIST_CACHE[key] = (stamp, rows)
         return [dict(r) for r in rows]
 
-    def changes(self, base: str | None = None, detail: bool = True) -> dict:
+    def changes(self, base: str | None = None, detail: bool = True, limit: int | None = MAX_DIFF) -> dict:
         """처음(또는 base) 체크포인트 대비 지금 대상 폴더의 변경 — 파일 목록과 diff.
         detail=False: 어느 파일이 바뀌었나(경로·상태)만 — 줄 수·diff 본문은 만들지 않는다. 호출 열여섯 곳 중 열넷은 경로만 쓰는데(가드·린트 대상·
-        새 대화 전달 등) 저장소 여덟 개의 diff 본문까지 만드느라 한 번에 11초가 걸렸다. 화면의 변경 탭과 코드 리뷰만 본문이 필요하다."""
+        새 대화 전달 등) 저장소 여덟 개의 diff 본문까지 만드느라 한 번에 11초가 걸렸다. 화면의 변경 탭과 코드 리뷰만 본문이 필요하다.
+        limit: how much diff text to keep (None = all). The changes tab keeps MAX_DIFF; the code review takes all of it and picks the code
+        files itself — capping first let a large lockfile diff push every code file out, and the review read as "nothing to review"."""
         cps = self.list()
         if not cps:
             return {"files": [], "diff": "", "base": None}
         base = base or cps[-1]["id"]
         memo = getattr(_SCOPE, "memo", None)
-        key = (str(self.shadow), str(self.root), base)
+        key = (str(self.shadow), str(self.root), base, limit)
         if memo is not None:  # 이 도구 호출에서 이미 구한 같은 계산 — 본문까지 구한 것이 있으면 경로만 원하는 쪽도 그것을 쓴다
             full = memo.get(key + (True,))
             hit = full if full is not None else memo.get(key + (detail,))
             if hit is not None:
                 files = [dict(f) if detail else {**f, "added": None, "removed": None} for f in hit["files"]]
                 return {**hit, "files": files, **({} if detail else {"diff": "", "truncated": False})}
-        out = self._changes(base, detail)
+        out = self._changes(base, detail, limit)
         if memo is not None:
             memo[key + (detail,)] = out
         return {**out, "files": [dict(f) for f in out["files"]]}
 
-    def _changes(self, base: str, detail: bool) -> dict:
+    def _changes(self, base: str, detail: bool, limit: int | None = MAX_DIFF) -> dict:
         self._init()
         # 화면용 비교는 따로 둔 인덱스로 — 라운드 스냅샷(실행기)과 같은 인덱스를 동시에 잠그지 않게
         idx = self.shadow / "index.view"
@@ -202,9 +204,11 @@ class Checkpoints:
             results = [self._nested_changes(rel, start, detail) for rel, start in items]
         for got, d in results:
             files += got
-            if len(diff) < MAX_DIFF:
+            if limit is None or len(diff) < limit:
                 diff += d
-        return {"files": files, "diff": diff[:MAX_DIFF], "truncated": len(diff) > MAX_DIFF, "base": base}
+        if limit is None:
+            return {"files": files, "diff": diff, "truncated": False, "base": base}
+        return {"files": files, "diff": diff[:limit], "truncated": len(diff) > limit, "base": base}
 
     def _nested(self, base: str) -> dict[str, str | None]:
         """대상 폴더 안의 다른 git 저장소(여러 저장소 작업 공간·별도 작업 폴더) — {상대 경로: 비교할 시작 커밋}.

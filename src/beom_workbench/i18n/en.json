@@ -1705,5 +1705,11 @@
 "첨부 — 기획서·문서 파일이나 링크 (여러 번). 앱의 첨부와 같이 .beom/brief/ 에 두고 글로 바꾼다": "Attachment — a plan or document file, or a link (repeatable). Like attachments in the app, it is placed in .beom/brief/ and converted to text",
 "파일 또는 주소": "file or URL",
 "저장소 폴더 이름 (쉼표로 여럿)": "Repository folder names (comma-separated for several)",
-"진행 중에는 옮기지 않습니다 — 먼저 멈춰 주세요": "Not while it is running — stop it first"
+"진행 중에는 옮기지 않습니다 — 먼저 멈춰 주세요": "Not while it is running — stop it first",
+"독립 리뷰어가 본 부분에서는 확실한 결함을 찾지 못했습니다": "The independent reviewer found no clear defect in the parts it saw",
+"독립 리뷰가 보지 못한 것 (지적이 없는 것이 아니라 리뷰하지 못한 것)": "What the independent review did not see (not reviewed — not the same as no findings)",
+"파일 {0} — 리뷰하지 못함": "File {0} — not reviewed",
+"파일 {0} — 앞부분만 리뷰함": "File {0} — only the first part reviewed",
+"화면 {0} — 리뷰하지 못함": "Screen {0} — not reviewed",
+"화면 리뷰를 돌리지 못했습니다 ({0})": "The screen review could not run ({0})"
 }

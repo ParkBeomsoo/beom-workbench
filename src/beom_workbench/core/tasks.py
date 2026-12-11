@@ -279,9 +279,24 @@ def _plan(root: Path, task: str, paths: list[str], name: str) -> list[tuple[str,
     out = []
     for k, r in layout.projects(root):
         rel = [os.path.relpath(Path(root) / x, r).replace("\\", "/") for x in paths]
-        if c := command(r, k, task, rel, name):
-            out.append((k, task, c, r))
+        # many files go in several commands, not a shorter list — cmd.exe stops a line at 8191 characters, and capping the file list
+        # (it was the first 200 changed files) left the rest unchecked while the check read as passed
+        for group in (_path_groups(rel) if rel else [rel]):
+            if c := command(r, k, task, group, name):
+                out.append((k, task, c, r))
     return out
+
+
+def _path_groups(paths: list[str], limit: int = 6000) -> list[list[str]]:
+    """Paths split so that each command line stays under cmd.exe's limit, keeping their order."""
+    groups, cur, size = [], [], 0
+    for x in paths:
+        if cur and size + len(x) + 3 > limit:
+            groups.append(cur)
+            cur, size = [], 0
+        cur.append(x)
+        size += len(x) + 3
+    return groups + ([cur] if cur else [])
 
 
 def _summary(kind: str, text: str) -> str | None:
@@ -664,8 +679,44 @@ def fail_print(task: str, kind: str, out: str) -> str:
 def result_of(kind: str, task: str, cmd: str, code: int, out: str) -> dict:
     text = _ANSI.sub("", out).replace("\r\n", "\n")
     lines = [ln for ln in text.splitlines() if ln.strip()]
-    return {"kind": kind, "task": task, "command": cmd, "ok": code == 0, "exit_code": code, "summary": _summary(kind, text),
-            "output_tail": "\n".join(lines[-60:])[-5000:]}
+    tail = "\n".join(lines[-60:])[-5000:]
+    res = {"kind": kind, "task": task, "command": cmd, "ok": code == 0, "exit_code": code, "summary": _summary(kind, text),
+           "output_tail": tail}
+    if tail != "\n".join(lines):
+        res["output_lines"] = len(lines)  # the tail is the end only — say how long the whole output was
+    # Judgements about where the errors are read the whole output, not the tail: a project-wide type check that prints the target's
+    # errors first and 80 old ones elsewhere after them showed only the old ones in the tail and passed as "all outside the target"
+    err = list(dict.fromkeys(m.group("p") for m in _TYPE_ERR.finditer(text)))
+    if err:
+        res["error_paths"] = err
+    return res
+
+
+def _save_output(settings, run: dict, task: str, out: str) -> str | None:
+    """The whole output of a check, kept in the run's folder — the result shows only the end of it, and the handoff check reads this
+    file to tell a failure in changed files from one that was already there (a tail can leave the changed files out)."""
+    import time
+    from beom_workbench.core import inbox
+    try:
+        d = inbox.run_dir(settings, run["id"]) / "task-logs"
+        d.mkdir(parents=True, exist_ok=True)
+        name = re.sub(r"[^\w-]+", "_", task)[:40]
+        f = d / f"{time.strftime('%Y%m%d-%H%M%S')}-{name}-{time.time_ns() % 1_000_000:06d}.log"
+        f.write_text(_ANSI.sub("", out), encoding="utf-8", errors="replace")
+        return str(f)
+    except OSError:
+        return None
+
+
+def output_text(event: dict) -> str:
+    """The whole output a check left (its saved log), or the tail the event carries when no log was kept."""
+    p = event.get("log")
+    if p:
+        try:
+            return Path(p).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            pass
+    return str(event.get("tail") or "")
 
 
 def _execute(settings, run: dict | None, root: Path, plan: list[tuple], timeout: int = 600, regression: bool = False) -> list[dict]:
@@ -706,10 +757,14 @@ def _execute(settings, run: dict | None, root: Path, plan: list[tuple], timeout:
             outside = True
             code, out = go(True)
         results.append(result_of(kind, task, cmd, code, out))
+        log = _save_output(settings, run, task, out) if run is not None and results[-1].get("output_lines") else None
+        if log:
+            results[-1]["log"] = log  # the whole output — the agent can read past the tail
         if run is not None:
             inbox.log(settings, run["id"], "task", task=task, project=kind, command=cmd, exit_code=code, outside=outside,
-                      # 검사 도구의 끝 출력 — 실패가 이번에 바꾼 파일에서 났는지 인계 때 가른다
+                      # 검사 도구의 끝 출력 — 실패가 이번에 바꾼 파일에서 났는지 인계 때 가른다 (전체는 log — output_text 로 읽는다)
                       **({"tail": results[-1]["output_tail"][-3000:]} if code or task in ("lint", "format", "typecheck") else {}),
+                      **({"log": log} if log else {}),
                       **({"regression": True} if regression else {}),  # 회귀 확인(원래 테스트 전체)은 인계의 '테스트 통과' 판정에 넣지 않는다
                       **({"fail_print": fail_print(task, kind, out)} if code else {}))  # 같은 실패가 되풀이되는지 (runner._round_repeats)
     return results
@@ -772,7 +827,7 @@ def _scope_to_target(res: dict, proot: Path, target: Path) -> None:
     이 작업의 판정에서 뺀다 (오류가 모두 밖이면 통과로 보고, 몇 개였는지 적는다). 오류 위치를 읽지 못하면 그대로 둔다."""
     if res.get("ok") or res.get("task") != "typecheck" or Path(proot).resolve() == Path(target).resolve():
         return
-    paths = [m.group("p") for m in _TYPE_ERR.finditer(res.get("output_tail") or "")]
+    paths = res.get("error_paths") or [m.group("p") for m in _TYPE_ERR.finditer(res.get("output_tail") or "")]
     if not paths:
         return
     t = Path(target).resolve()
@@ -810,7 +865,7 @@ def changed_code(settings, run: dict, root: Path) -> list[str]:
             out.append(full.relative_to(Path(root).resolve()).as_posix())
         except ValueError:
             continue
-    return out[:200]
+    return out
 
 
 def _start_checkpoint(settings, run: dict) -> str | None:

@@ -128,4 +128,8 @@ def scan(settings, targets: list[str], viewport: str | None = None, timeout: int
                     "category": str(f.get("category") or ""), "severity": str(f.get("severity") or ""),
                     "where": where[-160:], "snippet": str(f.get("snippet") or f.get("selector") or "")[:120],
                     "description": str(f.get("description") or "")[:240]})
-    return {"ok": True, "findings": out[:60]}
+    # Keep every generated-look finding (the studio keeps only those) and cut the rest to fit 60 — cutting first dropped
+    # generated-look findings that came after 60 craft ones. total: how many the detector reported before the cut.
+    slop = [f for f in out if f["category"] == SLOP]
+    rest = [f for f in out if f["category"] != SLOP][:max(0, 60 - len(slop))]
+    return {"ok": True, "findings": slop + rest, **({"total": len(out)} if len(slop) + len(rest) < len(out) else {})}

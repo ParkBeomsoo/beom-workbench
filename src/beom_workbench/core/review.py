@@ -34,6 +34,8 @@ EXT = {".py": "python", ".js": "javascript", ".jsx": "javascript", ".mjs": "java
        ".tsx": "typescript", ".vue": "javascript", ".svelte": "javascript", ".java": "java", ".kt": "kotlin", ".go": "go", ".rs": "rust",
        ".cs": "csharp", ".html": "web", ".jsp": "web", ".sql": "sql", ".xml": "sql"}
 MAX_DIFF = 60_000  # 리뷰어 한 번이 읽는 diff 길이 — 넘으면 파일 경계에서 나눠 여러 번 돌린다 (split_diff)
+SCREEN_BATCH = 8  # screens one screen reviewer opens (a PC and a phone picture each)
+MAX_SCREEN_REVIEWS = 3  # screen reviewers per call — screens past them are named back (screens_unreviewed), never dropped quietly
 MAX_REVIEWS = 4    # 한 번 부를 때 돌리는 리뷰어 수 (시간·비용 한도) — 넘는 묶음의 파일은 건너뛰고 이름으로 알린다 (unreviewed)
 # A reviewer call is judged by its progress, not by a clock: it is ended as stalled when its streamed output stops for IDLE seconds and
 # tried once more; one still working runs up to TIMEOUT. A fixed 420/240-second clock was set from sonnet reviews of 1-2 minutes — an opus
@@ -496,20 +498,32 @@ def run_review(settings, run: dict, diff: str, files: list[str], others: list[st
         body = (note.strip() + "\n" if note else "") + (names + "\n" if names else "") + intent
         return _run(settings, run, build_prompt(chunk, files, body, run.get("target_root"), f"intent-{abs(hash(chunk)) % 10**8}"))
 
-    def on_screens() -> dict:
-        pics = sum(bool(s.get("pc")) + bool(s.get("mobile")) for s in screens or [])
+    # Screens go to the screen reviewers in batches of SCREEN_BATCH — every built screen is seen (a cap of 8 dropped the screens opened
+    # by a click without a word, while the prompt called the list the product's screens). Batches past MAX_SCREEN_REVIEWS are named back.
+    batches = [screens[i:i + SCREEN_BATCH] for i in range(0, len(screens or []), SCREEN_BATCH)]
+    batches, screens_left = batches[:MAX_SCREEN_REVIEWS], [s.get("label") for b in batches[MAX_SCREEN_REVIEWS:] for s in b]
+
+    def on_screens(batch: list[dict]) -> dict:
+        pics = sum(bool(s.get("pc")) + bool(s.get("mobile")) for s in batch)
         pics += sum(len(look.get(f"{k}_parts") or []) or bool(look.get(k)) for k in ("pc", "mobile")) if look else 0
         # one turn per picture on top, as the design reviews count it — a reviewer that runs out of turns stops before it has seen them all
-        r = _run(settings, run, build_screen_prompt(intent, screens or [], look, run.get("target_root")), max_turns=MAX_TURNS + pics)
+        r = _run(settings, run, build_screen_prompt(intent, batch, look, run.get("target_root")), max_turns=MAX_TURNS + pics)
         for f in r.get("findings") or []:
             f["screen"] = True  # 화면 리뷰어의 지적 — 인계 카드에서 코드 지적과 가른다
         return r
 
     from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=len(run_now) + 1) as pool:
-        side = pool.submit(on_screens) if screens else None
+    with ThreadPoolExecutor(max_workers=len(run_now) + len(batches)) as pool:
+        sides = [pool.submit(on_screens, b) for b in batches]
         results = list(pool.map(one, run_now))
-        shown = side.result() if side else None
+        shown_all = [x.result() for x in sides]
+    shown = None
+    if shown_all:  # the screen reviews as one: findings of those that ran, and which screens no reviewer saw
+        ok_ = [r for r in shown_all if r.get("ok")]
+        shown = {"ok": bool(ok_), "findings": [f for r in ok_ for f in r.get("findings") or []],
+                 "cost_usd": sum(float(r.get("cost_usd") or 0) for r in shown_all),
+                 "error": next((r.get("error") for r in shown_all if not r.get("ok")), None)}
+        screens_left += [s.get("label") for b, r in zip(batches, shown_all) if not r.get("ok") for s in b]
     good = [r for r in results if r.get("ok")]
     unreviewed = [f for c in skipped for f in _diff_files(c)] + [f for c, r in zip(run_now, results) if not r.get("ok") for f in _diff_files(c)]
     cost = round(sum(float(r.get("cost_usd") or 0) for r in results + ([shown] if shown else [])), 4)
@@ -525,9 +539,11 @@ def run_review(settings, run: dict, diff: str, files: list[str], others: list[st
     merged.sort(key=lambda f: {"high": 0, "medium": 1}.get(f.get("severity"), 2))
     out = {"ok": True, "findings": merged, "cost_usd": cost, "langs": languages(files)}
     if shown is not None:  # 화면 리뷰를 돌렸다 — 못 돌렸으면 그 까닭을 남긴다 ('화면 지적 없음'이 아니다)
-        out["screens"] = len(screens or [])
+        out["screens"] = len(screens or []) - len(screens_left)
         if not shown.get("ok"):
             out["screen_error"] = str(shown.get("error") or "화면 리뷰어를 돌리지 못함")[:200]
+    if screens_left:
+        out["screens_unreviewed"] = screens_left
     if unreviewed:
         out["unreviewed"] = list(dict.fromkeys(unreviewed))
     if cut:

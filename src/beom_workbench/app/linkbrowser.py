@@ -30,11 +30,35 @@ _GRAB = r"""(() => {
   window.__wbGrab = null;
   const meta = (n) => ((document.querySelector(`meta[name="${n}"]`) || {}).content || '');
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
-  const done = (r) => { window.__wbGrab = JSON.stringify({ ...r, url: location.href,
+  // 다 담지 못한 것(한도에 걸림·불러오지 못함·읽을 수 없는 틀)은 문서 끝 알림으로 남긴다 — 빈 목록이 '없다'로 읽히지 않게
+  const notes = [];
+  const done = (r) => { window.__wbGrab = JSON.stringify({ ...r, notes: [...(r.notes || []), ...notes], url: location.href,
     password: !!document.querySelector('input[type=password]') }); };
   const get = (u) => fetch(u, { credentials: 'include', headers: { Accept: 'application/json' } })
     .then((r) => r.ok ? r.json() : Promise.reject(r.status));
-  const soft = (u) => get(u).catch(() => ({ results: [] }));
+  // 목록 API 를 끝까지 (다음 쪽 링크를 따라) — 한도(max)를 넘으면 받은 만큼과 '더 있음'을, 불러오지 못하면 그 사실을 알림에 남긴다
+  const all = async (u, what, max) => {
+    const out = [];
+    let next = u;
+    try {
+      while (next && out.length < max) {
+        const j = await get(next);
+        out.push(...(j.results || []));
+        const n = (j._links || {}).next;
+        next = n ? (/^https?:/.test(n) ? n : ((j._links || {}).base || location.origin) + n) : '';
+      }
+    } catch (e) {
+      notes.push(`${what}을(를) ${out.length ? `${out.length}개까지만 ` : ''}불러오지 못했습니다 (${e}) — 원래 페이지에서 확인하세요.`);
+      return out;
+    }
+    if (next) notes.push(`${what}은(는) 앞 ${out.length}개만 담았습니다 — 더 있습니다. 나머지는 원래 페이지에서 확인하세요.`);
+    return out;
+  };
+  const cut = (html, max, what) => {
+    if (html.length <= max) return html;
+    notes.push(`${what}이(가) 너무 길어 앞 ${max.toLocaleString()}자(전체 ${html.length.toLocaleString()}자)만 담았습니다 — 뒷부분은 원래 페이지에서 확인하세요.`);
+    return html.slice(0, max);
+  };
   // 그 밖의 사이트(다른 위키·문서 도구·관리자 화면) — 어느 도구인지 몰라도 읽히게:
   // 접힌 곳을 펴고, 늦게 뜨는 내용은 끝까지 내려 불러오고, 글이 가장 빽빽한 덩어리를 본문으로 고르고, 같은 사이트의 틀(iframe)도
   // 함께 담고, 같은 사이트의 다른 문서로 가는 링크(목차·하위 문서)를 목록으로 남긴다.
@@ -65,23 +89,34 @@ _GRAB = r"""(() => {
   };
   const expand = async () => {
     document.querySelectorAll('details:not([open])').forEach((d) => { d.open = true; });
-    let n = 0;
+    let n = 0, left = 0;
     for (const b of document.querySelectorAll('[aria-expanded="false"][aria-controls]')) {
-      if (n >= 40 || b.closest('nav, header, [role=navigation], [role=menubar]') || b.tagName === 'A') continue;
+      if (b.closest('nav, header, [role=navigation], [role=menubar]') || b.tagName === 'A') continue;
+      if (n >= 40) { left++; continue; }
       try { b.click(); n++; } catch (e) { /* 다음 것 */ }
     }
+    if (left) notes.push(`접힌 곳 ${n + left}개 중 ${n}개만 펼쳐 담았습니다 — 나머지 ${left}개의 내용은 빠졌을 수 있습니다 (원래 페이지에서 펼쳐 확인).`);
     if (n) await sleep(600);
   };
   const lazy = async () => {
     const box = document.scrollingElement || document.documentElement;
     let last = -1;
     for (let i = 0; i < 12 && box.scrollHeight !== last; i++) { last = box.scrollHeight; box.scrollTo(0, last); await sleep(350); }
+    if (box.scrollHeight !== last) notes.push('아래로 내릴수록 내용이 계속 불러와지는 페이지라 12번까지만 불러왔습니다 — 그 뒤 내용은 빠졌을 수 있습니다.');
     box.scrollTo(0, 0);
   };
-  const frames = () => [...document.querySelectorAll('iframe')].map((f) => {
-    try { const d = f.contentDocument; return d && d.body && textOf(d.body).length > 80 ? { heading: f.title || '포함된 화면', html: d.body.outerHTML.slice(0, 2000000) } : null; }
-    catch (e) { return null; }  // 다른 사이트의 틀은 읽을 수 없다 — 화면 그림에는 보인다
-  }).filter(Boolean);
+  const frames = () => {
+    let unread = 0;
+    const out = [...document.querySelectorAll('iframe')].map((f) => {
+      try {
+        const d = f.contentDocument;
+        if (!d) { unread++; return null; }  // 다른 사이트의 틀은 읽을 수 없다 — 화면 그림에는 보인다
+        return d.body && textOf(d.body).length > 80 ? { heading: f.title || '포함된 화면', html: cut(d.body.outerHTML, 2000000, `포함된 화면 '${f.title || ''}'`) } : null;
+      } catch (e) { unread++; return null; }
+    }).filter(Boolean);
+    if (unread) notes.push(`다른 사이트에서 불러온 포함 화면(틀) ${unread}개는 읽을 수 없어 담지 못했습니다 — 그 내용은 원래 페이지에서 확인하세요.`);
+    return out;
+  };
   const siteLinks = (el) => {
     const seen = new Set(), out = [];
     const areas = [...document.querySelectorAll('nav, aside, [role=navigation], [role=tree], .sidebar, #sidebar')];
@@ -91,9 +126,10 @@ _GRAB = r"""(() => {
       const t = textOf(a).replace(/\s+/g, ' ').slice(0, 80);
       const k = u.href.split('#')[0];
       if (!t || seen.has(k) || /^(로그인|로그아웃|login|logout|sign in|sign out|home|홈)$/i.test(t)) continue;
-      seen.add(k); out.push(`<li><a href="${esc(k)}">${esc(t)}</a></li>`);
-      if (out.length >= 60) break;
+      seen.add(k);
+      if (out.length < 60) out.push(`<li><a href="${esc(k)}">${esc(t)}</a></li>`);
     }
+    if (seen.size > out.length) out.push(`<li>외 ${seen.size - out.length}개 — 원래 페이지의 목차에서 확인</li>`);
     return out.length ? { heading: '같은 사이트의 관련 문서 (목차·하위 문서 링크 — 필요하면 그 주소도 가져온다)', html: `<ul>${out.join('')}</ul>` } : null;
   };
   const pageAsync = async () => {
@@ -101,7 +137,7 @@ _GRAB = r"""(() => {
     await lazy();
     await expand();  // 불러온 뒤 새로 생긴 접힌 곳
     const el = mainBlock();
-    const parts = [{ heading: '', html: (el ? el.outerHTML : '').slice(0, 6000000) }, ...frames()];
+    const parts = [{ heading: '', html: cut(el ? el.outerHTML : '', 6000000, '본문') }, ...frames()];
     const rel = siteLinks(el || document.body);
     if (rel) parts.push(rel);
     return { how: 'page-login', title: document.title || '', base: location.href, parts, meta: [], attachments: [] };
@@ -109,7 +145,7 @@ _GRAB = r"""(() => {
   const page = () => {
     const el = mainBlock();
     return { how: 'page-login', title: document.title || '', base: location.href,
-             parts: [{ heading: '', html: (el ? el.outerHTML : '').slice(0, 6000000) }], meta: [], attachments: [] };
+             parts: [{ heading: '', html: cut(el ? el.outerHTML : '', 6000000, '본문') }], meta: [], attachments: [] };
   };
   const href = location.href, ctx = meta('ajs-context-path');
   const pid = (href.match(/\/pages\/(\d+)/) || href.match(/[?&]pageId=(\d+)/) || [])[1] || meta('ajs-page-id');
@@ -120,19 +156,19 @@ _GRAB = r"""(() => {
     const api = `${root}/rest/api/content/${pid}`;
     get(`${api}?expand=body.view,space,version,ancestors`).then(async (j) => {
       const [kids, comments, files] = await Promise.all([
-        soft(`${api}/child/page?limit=25&expand=body.view`),
-        soft(`${api}/child/comment?limit=100&depth=all&expand=body.view,history`),
-        soft(`${api}/child/attachment?limit=100`)]);
+        all(`${api}/child/page?limit=25&expand=body.view`, '하위 페이지', 200),
+        all(`${api}/child/comment?limit=100&depth=all&expand=body.view,history`, '댓글', 1000),
+        all(`${api}/child/attachment?limit=100`, '첨부 목록', 1000)]);
       const view = (x) => (((x || {}).body || {}).view || {}).value || '';
-      const cm = (comments.results || []).map((c, i) =>
+      const cm = comments.map((c, i) =>
         `<h3>댓글 ${i + 1} — ${esc(((c.history || {}).createdBy || {}).displayName)} (${esc((c.history || {}).createdDate)})</h3>${view(c)}`);
       done({ how: 'confluence-api', title: j.title, base: location.origin + '/',
         meta: [`공간: ${(j.space || {}).name || ''} · 버전 ${(j.version || {}).number || ''}` +
                ((j.ancestors || []).length ? ` · 위치: ${j.ancestors.map((a) => a.title).join(' > ')}` : '')],
         parts: [{ heading: '', html: view(j) }]
-          .concat((kids.results || []).map((k) => ({ heading: `하위 페이지 — ${k.title}`, html: view(k) })))
+          .concat(kids.map((k) => ({ heading: `하위 페이지 — ${k.title}`, html: view(k) })))
           .concat(cm.length ? [{ heading: '댓글', html: cm.join('') }] : []),
-        attachments: (files.results || []).map((a) => ({ name: a.title, url: root + ((a._links || {}).download || ''),
+        attachments: files.map((a) => ({ name: a.title, url: root + ((a._links || {}).download || ''),
           media: (a.extensions || {}).mediaType || (a.metadata || {}).mediaType || '', size: (a.extensions || {}).fileSize || 0 })) });
     }).catch(() => done(page()));
   } else if (key) {
@@ -146,7 +182,10 @@ _GRAB = r"""(() => {
         return o ? `<li>${esc(l.outwardIssue ? (l.type || {}).outward : (l.type || {}).inward)}: ${brief(o)}</li>` : '';
       }).join('');
       const subs = (f.subtasks || []).map((s) => `<li>${brief(s)}</li>`).join('');
-      const cm = ((rf.comment || {}).comments || []).map((c, i) =>
+      const got = (rf.comment || {}).comments || [];
+      const total = (f.comment || {}).total || got.length;
+      if (total > got.length) notes.push(`댓글 ${total}개 중 ${got.length}개만 담았습니다 — 나머지는 원래 이슈에서 확인하세요.`);
+      const cm = got.map((c, i) =>
         `<h3>댓글 ${i + 1} — ${esc((c.author || {}).displayName)} (${esc(c.created)})</h3>${c.body || ''}`).join('');
       const names = (xs) => (xs || []).map((x) => x.name).join(', ');
       done({ how: 'jira-api', title: `${j.key} ${f.summary || ''}`, base: location.origin + '/',
@@ -287,6 +326,7 @@ def build_doc(data: dict) -> docs.LinkDoc:
         if not doc.title and title:
             doc.title = title
     doc.attachments = [a for a in data.get("attachments") or [] if a.get("url")]
+    doc.notes += [str(n) for n in data.get("notes") or [] if n]  # what the grab could not fully take (caps, failed calls, foreign frames)
     return doc
 
 

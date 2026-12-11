@@ -16,7 +16,6 @@ from xml.etree import ElementTree as ET
 
 from beom_workbench.common.response import ToolError
 
-TEXT_LIMIT = 400_000
 CONVERTIBLE = {".docx", ".pptx", ".xlsx", ".hwpx"}
 # 예전 바이너리 형식(OLE 복합 문서) — 글을 뽑을 수 없고 에이전트도 못 읽는다. 받지 않고 새 형식으로 저장하라고 안내한다.
 LEGACY = {
@@ -336,7 +335,9 @@ def to_text(path: Path) -> str | None:
         if extra:
             md += ("\n\n## 페이지 스크립트에 든 글 (화면 목업·주석처럼 페이지가 열릴 때 스크립트가 그리는 내용 — 스크립트는 실행하지 않고 "
                    "글자만 뽑았다. 순서·묶음은 스크립트에 적힌 그대로)\n\n" + extra)
-        return _tidy_text(md)[:TEXT_LIMIT]
+        # No length cut: the text goes to a file the agent reads in parts and to the quote/duplicate checks, which must see
+        # the whole document — a silent 400k cut made the tail (and the attachment list at the end) read as absent.
+        return _tidy_text(md)
     if ext not in CONVERTIBLE:
         return None
     _budget["left"] = TOTAL_LIMIT
@@ -345,7 +346,7 @@ def to_text(path: Path) -> str | None:
             text = {".docx": _docx, ".pptx": _pptx, ".xlsx": _xlsx, ".hwpx": _hwpx}[ext](z)
     except (zipfile.BadZipFile, OSError) as e:
         raise ToolError("invalid_request", f"{path.name} 을 읽지 못함 ({e})") from None
-    return text[:TEXT_LIMIT]
+    return text
 
 
 # ---------------------------------------------------------------- 웹 페이지 · 링크 문서
@@ -749,7 +750,7 @@ class LinkDoc:
         text = _tidy("\n".join(lines)) + "\n"
         slug = re.sub(r"[^\w가-힣-]+", "-", self.title or "page")[:50].strip("-") or "page"
         md_path = folder / f"{slug}.md"
-        md_path.write_text(text[:TEXT_LIMIT], encoding="utf-8")
+        md_path.write_text(text, encoding="utf-8")  # whole — the attachment list and notes come last and must not be cut
         (folder / ".link.json").write_text(json.dumps({"url": self.url, "how": self.how, "title": self.title,
                                                        "files": len(local)}, ensure_ascii=False), encoding="utf-8")
         return md_path
@@ -796,19 +797,42 @@ class _PublicRedirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+class TooLarge(ValueError):
+    """The response is bigger than the read limit. Only the head was read — callers must not treat it as the whole file
+    (a 30MB PDF read to 25MB was saved and parsed as if complete). `head` holds what was read, `limit` the cap."""
+
+    def __init__(self, url: str, limit: int, head: bytes = b"", final: str = "", ctype: str = ""):
+        self.url, self.limit, self.head, self.final, self.ctype = url, limit, head, final or url, ctype
+        super().__init__(f"{_mb(limit)} 를 넘는 파일이라 받지 않았다 (앞부분만 받아 온전한 문서처럼 읽지 않도록) — 원본: {url[:160]}")
+
+
+def _mb(n: int) -> str:
+    return f"{(n / 1_048_576 if n % 1_048_576 == 0 else n / 1_000_000):g}MB"  # FILE_MAX is 15 MiB, the fetch limits decimal
+
+
 def _get(url: str, timeout: float, limit: int = 5_000_000, public_only: bool = False):
+    """(final url, content type, body). A body over `limit` raises TooLarge (a ValueError) instead of returning a cut file."""
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (document fetch)", "Accept": "text/html,text/plain,*/*"})
     opener = urllib.request.build_opener(_PublicRedirects) if public_only else urllib.request.build_opener()
     with opener.open(req, timeout=timeout) as resp:
-        return resp.geturl(), resp.headers.get("Content-Type", ""), resp.read(limit + 1)
+        final, ctype = resp.geturl(), resp.headers.get("Content-Type", "")
+        data = resp.read(limit + 1)
+    if len(data) > limit:
+        raise TooLarge(url, limit, data[:limit], final, ctype)
+    return final, ctype, data
 
 
 def fetch_url(url: str, timeout: float = 20) -> dict:
     """공개 웹 페이지를 마크다운으로. 로그인이 필요한 페이지(401·403·로그인 화면으로 이동)는 needs_login 으로 알린다."""
     if not re.match(r"https?://", url):
         raise ToolError("invalid_request", "http(s) 주소만 됩니다")
+    cut = ""
     try:
         final, ctype, raw = _get(url, timeout)
+    except TooLarge as e:  # a page past the read limit — use what arrived, but say the rest is missing
+        final, ctype, raw = e.final, e.ctype, e.head
+        cut = (f"이 페이지는 {_mb(e.limit)} 를 넘어 앞 {_mb(e.limit)} 만 받아 바꿨다 — 그 뒤 내용은 이 글에 없다 "
+               f"(없다고 판단하지 말고 원래 주소 {url} 에서 확인한다).")
     except urllib.error.HTTPError as e:
         return {"ok": False, "needs_login": e.code in (401, 403), "error": f"HTTP {e.code}"}
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
@@ -825,13 +849,14 @@ def fetch_url(url: str, timeout: float = 20) -> dict:
     if final != url and (re.search(r"/(?:login|log-in|signin|sign-in|auth|sso)(?:[/.?#]|$)|login\.action", path)
                          or re.search(r"<input[^>]+type=[\"']?password", body, re.I)):
         return {"ok": False, "needs_login": True, "error": "로그인 화면으로 이동함"}
+    extra = {"truncated": cut} if cut else {}
     if "html" not in ctype and not body.lstrip().startswith("<"):
-        return {"ok": True, "title": url, "text": body[:TEXT_LIMIT], "final_url": final, "html": None}
+        return {"ok": True, "title": url, "text": body + (f"\n\n> {cut}" if cut else ""), "final_url": final, "html": None, **extra}
     md, _images, title = html_to_md(body, final, whole_page=True)
     text = re.sub(r"\x00IMG\d+\x00", "", md)
     if len(text) < 200 and re.search(r"(log ?in|sign ?in|로그인|type=.?password)", body, re.I):
         return {"ok": False, "needs_login": True, "error": "로그인이 필요한 페이지로 보임"}
-    return {"ok": True, "title": title or url, "text": text[:TEXT_LIMIT], "final_url": final, "html": body}
+    return {"ok": True, "title": title or url, "text": text + (f"\n\n> {cut}" if cut else ""), "final_url": final, "html": body, **extra}
 
 
 def fetch_link(url: str, folder: Path, timeout: float = 20) -> dict:
@@ -844,10 +869,15 @@ def fetch_link(url: str, folder: Path, timeout: float = 20) -> dict:
         doc.add_text("", got["text"])
     else:
         doc.add_html("", got["html"], got.get("final_url") or url, whole_page=True)
+        if got.get("truncated"):
+            doc.notes.append(got["truncated"])
     files, total = {}, 0
     for w in doc.wanted()[:20]:
         try:
             _, ctype, data = _get(w["url"], min(timeout, 15), FILE_MAX)
+        except TooLarge as e:
+            doc.notes.append(f"{w.get('name') or w['url'][:120]} 은 {_mb(e.limit)} 를 넘어 받지 않았다 — 원본: {w['url']}")
+            continue
         except (urllib.error.URLError, TimeoutError, OSError, ValueError):
             continue
         if len(data) <= FILE_MAX and total + len(data) <= FILES_MAX:
