@@ -1994,6 +1994,9 @@ function handoffCard(o) {
   const stKo = { fixed: "고침 — 리뷰 뒤에 그 파일을 바꿈", explained: "고치지 않음 — 까닭을 남김(남은 위험)", open: "아직 그대로" };
   const reviewed = rvw ? (rvw.findings || []).map((f) => `**${sevKo[f.severity] || f.severity}** ${f.file}${f.line ? ":" + f.line : ""} — ${f.problem}${f.fix ? ` (고치는 법: ${f.fix})` : ""}`
     + (f.state ? ` · **${stKo[f.state] || f.state}**` : "")) : [];
+  // what the reviewers did not see — named apart, so "no clear defects" is not read as covering it
+  const rvGaps = rvw ? [...(rvw.unreviewed || []).map((f) => `파일 ${f} — 리뷰하지 못함`), ...(rvw.partly_reviewed || []).map((f) => `파일 ${f} — 앞부분만 리뷰함`),
+    ...(rvw.screens_unreviewed || []).map((x) => `화면 ${x} — 리뷰하지 못함`), ...(rvw.screen_error ? [`화면 리뷰를 돌리지 못했습니다 (${rvw.screen_error})`] : [])] : [];
   // 계획에서 정한 값 — 사용자가 승인한 결정을 출처와 함께 (추천을 그대로 승인했는지, 직접 바꿨는지). 에이전트의 말이 아니라 승인 기록
   const P = D.plan || {};
   const decided = P.approved ? (P.decisions || []).map((d) => `**${d.topic}** — ${d.choice} (${d.changed_by_user ? "직접 고름" : "추천안을 승인함"})`) : [];
@@ -2027,8 +2030,10 @@ function handoffCard(o) {
     sec("확인한 것", checked, "ok"),
     (P.research || []).length ? h("details", { class: "ho-sec" }, h("summary", {}, h("span", { text: "설계 검토 (계획 때 조사한 것)" }),
       h("em", { text: String(P.research.length) }), ico("down", "ho-chev")), h("div", { class: "ho-research" }, ...researchGroups(P.research))) : null,
-    rvw && !reviewed.length ? h("p", { class: "hint", text: rvw.error ? `독립 리뷰를 돌리지 못했습니다 (${rvw.error})` : "독립 리뷰어가 이번 변경에서 확실한 결함을 찾지 못했습니다" }) : null,
+    rvw && !reviewed.length ? h("p", { class: "hint", text: rvw.error ? `독립 리뷰를 돌리지 못했습니다 (${rvw.error})`
+      : rvGaps.length ? "독립 리뷰어가 본 부분에서는 확실한 결함을 찾지 못했습니다" : "독립 리뷰어가 이번 변경에서 확실한 결함을 찾지 못했습니다" }) : null,
     sec("독립 리뷰어의 지적 (요구사항·계획은 알고 만든 과정은 모르는 리뷰어가 변경을 읽음)", reviewed, "warn"),
+    sec("독립 리뷰가 보지 못한 것 (지적이 없는 것이 아니라 리뷰하지 못한 것)", rvGaps, "warn"),
     choicesBox(o.choices),
     sec(plan ? "열린 질문·확인할 가정" : "남은 위험·확인 못 한 것", risks, "warn"),
     followSec(next, !!run.accepted),

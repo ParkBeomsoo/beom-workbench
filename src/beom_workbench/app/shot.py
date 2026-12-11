@@ -28,29 +28,65 @@ SLAB = 6000  # 창 하나의 최대 높이(px) — 큰 창은 그래픽 버퍼�
 # (the range its own 1100px rule set) every title was 18px wide, one letter per line; nothing measured that range.
 WIDTHS_JS = r"""((lo, hi) => {
   const out = new Set();
+  let unread = 0;  // sheets whose rules could not be read (other origin, still loading): their breakpoints are not known
   const at = (op, v, flip) => {
     if (flip) op = { "<": ">", "<=": ">=", ">": "<", ">=": "<=" }[op];
     return op === "<=" || op === ">" ? Math.floor(v) + 1 : Math.ceil(v);
   };
   const px = (n, u) => parseFloat(n) * (u === "px" ? 1 : 16);
-  const walk = (rules) => {
+  const add = (w) => { if (w > lo && w < hi) out.add(w); };
+  // a media condition anywhere: @media rules, the media list of an @import, and a <link media> / <style media> sheet
+  const media = (t) => {
+    for (const m of t.matchAll(/\b(min|max)-width\s*:\s*([\d.]+)(px|em|rem)/g)) add(at(m[1] === "max" ? "<=" : ">=", px(m[2], m[3])));
+    for (const m of t.matchAll(/\bwidth\s*(<=|>=|<|>)\s*([\d.]+)(px|em|rem)/g)) add(at(m[1], px(m[2], m[3])));
+    for (const m of t.matchAll(/([\d.]+)(px|em|rem)\s*(<=|>=|<|>)\s*width\b/g)) add(at(m[3], px(m[1], m[2]), true));
+  };
+  const seen = new Set();
+  const sheet = (s, depth) => {
+    if (!s || seen.has(s) || depth > 4) return;
+    seen.add(s);
+    if (s.media && s.media.mediaText) media(s.media.mediaText);
+    let rules = null; try { rules = s.cssRules; } catch (e) { rules = null; }
+    if (!rules) { unread++; return; }
+    walk(rules, depth);
+  };
+  const walk = (rules, depth) => {
     for (const r of rules) {
-      if (r instanceof CSSMediaRule) {
-        const t = r.media.mediaText;
-        for (const m of t.matchAll(/\b(min|max)-width\s*:\s*([\d.]+)(px|em|rem)/g)) add(at(m[1] === "max" ? "<=" : ">=", px(m[2], m[3])));
-        for (const m of t.matchAll(/\bwidth\s*(<=|>=|<|>)\s*([\d.]+)(px|em|rem)/g)) add(at(m[1], px(m[2], m[3])));
-        for (const m of t.matchAll(/([\d.]+)(px|em|rem)\s*(<=|>=|<|>)\s*width\b/g)) add(at(m[3], px(m[1], m[2]), true));
+      if (r instanceof CSSMediaRule) media(r.media.mediaText);
+      if (r.styleSheet) {  // @import: its media list, and its rules in its own sheet
+        if (r.media && r.media.mediaText) media(r.media.mediaText);
+        sheet(r.styleSheet, depth + 1);
+        continue;
       }
       let inner = null;
       try { inner = r.cssRules; } catch (e) { inner = null; }
-      if (inner) walk(inner);
+      if (inner) walk(inner, depth);
     }
   };
-  const add = (w) => { if (w > lo && w < hi) out.add(w); };
-  for (const s of document.styleSheets) { let rules = null; try { rules = s.cssRules; } catch (e) { rules = null; } if (rules) walk(rules); }
-  return JSON.stringify([...out].sort((a, b) => a - b));
+  for (const s of document.styleSheets) sheet(s, 0);
+  return JSON.stringify({ widths: [...out].sort((a, b) => a - b), unread });
 })(%d, %d)"""
 BETWEEN_KEYS = ("overflow", "broken_wrap", "clipped", "overlap")  # what breaks when a layout is squeezed
+# Boxes the user scrolls inside the page (an app shell's overflow:auto main, a chat log, a wide table's wrapper) whose content
+# is longer than the box. A picture of the page holds only the part each box shows, and the page height (the document's)
+# does not count the rest — so the picture of an app shell is its first screen however long main is. Measured at the size the
+# picture is taken; only elements already overflowing pay for a style read. Form fields scroll their own text and are left out.
+SCROLLERS_JS = r"""(() => {
+  const name = (el) => el.id ? "#" + el.id : el.tagName.toLowerCase() + (el.classList.length ? "." + [...el.classList].slice(0, 2).join(".") : "");
+  const list = [];
+  for (const e of (document.body ? document.body.querySelectorAll("*") : [])) {
+    const dy = e.scrollHeight - e.clientHeight, dx = e.scrollWidth - e.clientWidth;
+    if ((dy <= 2 && dx <= 2) || /^(TEXTAREA|SELECT|INPUT)$/.test(e.tagName)) continue;
+    const st = getComputedStyle(e), y = dy > 2 && /(auto|scroll)/.test(st.overflowY), x = dx > 2 && /(auto|scroll)/.test(st.overflowX);
+    if (!x && !y) continue;
+    const r = e.getBoundingClientRect();
+    if (r.width < 8 || r.height < 8 || st.visibility === "hidden" || !e.getClientRects().length) continue;
+    list.push({ el: name(e), axis: y && x ? "xy" : y ? "y" : "x", shown: y ? e.clientHeight : e.clientWidth,
+                content: y ? e.scrollHeight : e.scrollWidth });
+  }
+  list.sort((a, b) => (b.content - b.shown) - (a.content - a.shown));  // the most left out first
+  return JSON.stringify({ list: list.slice(0, 8), total: list.length });
+})()"""
 # Which screen is drawn: the address with its numbers folded (/students/16 and /students/1 are one screen) and the open dialog.
 # Two states of one screen squeeze at the same widths; another route or an open dialog is other content.
 SCREEN_JS = r"""(() => {
@@ -73,39 +109,101 @@ SCREEN_JS = r"""(() => {
 # 화면 점검 — 대비·누르는 곳 크기·넘침·잘림·겹침·글꼴 등. 앱 자신의 화면 점검(tests/ui_audit)도 같은 것을 쓴다
 AUDIT_JS = r"""(() => {
       const vw = innerWidth, mobile = vw <= 480, cap = (a) => a.slice(0, 15);
+      // What this pass could not see — returned with the result so a clean list is never read as 'all of the page was fine'.
+      // frames / shadow: iframes and shadow roots present but not entered; sheets_unread: stylesheets whose rules could not be
+      // read (other origin, still loading) — rule-based checks (focus cues, native parts) did not see them; font_sheets_unread:
+      // the same for font-service sheets (the font check below tells them apart the same way); points: elements whose
+      // on-screen checks (covered text, the background under text) could not be brought into view; targets_unchecked: controls
+      // past the overlap check's limit; focus_kinds_unchecked: kinds of control past the focus check's limit
+      const unseen = { frames: 0, shadow: 0, sheets_unread: 0, font_sheets_unread: 0, points: 0, targets_unchecked: 0, focus_kinds_unchecked: 0 };
+      const FONT_SHEET = /font|family=/i;
+      // Every readable rule list, @import-ed sheets included (CSSImportRule.styleSheet — its rules are not in cssRules)
+      const sheetRules = [];
+      { const seenSheets = new Set();
+        const enter = (sh, depth) => {
+          if (!sh || seenSheets.has(sh) || depth > 4) return;
+          seenSheets.add(sh);
+          let rules = null; try { rules = sh.cssRules; } catch (e) { rules = null; }
+          if (!rules) { if (FONT_SHEET.test(sh.href || "")) unseen.font_sheets_unread++; else unseen.sheets_unread++; return; }
+          sheetRules.push(rules);
+          for (const r of rules) if (r.styleSheet) enter(r.styleSheet, depth + 1);
+        };
+        for (const sh of document.styleSheets) enter(sh, 0); }
       // 닫힌 접기 상자(details) 안 — 브라우저에 따라 크기가 남아 보이지 않는 단추를 겹침·크기로 쟀다 (앱 자신의 인계 카드: 접힌 '이어서 할 일'의 단추)
       const inClosed = (el) => { const d = el.closest("details:not([open])"); if (!d) return false; const sm = el.closest("summary"); return !(sm && sm.parentElement === d); };
       const vis = (el) => { const r = el.getBoundingClientRect(), s = getComputedStyle(el);
         return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && parseFloat(s.opacity) > 0.05 && !inClosed(el)
           && (!el.checkVisibility || el.checkVisibility()); };
-      // 스크롤 상자 밖으로 밀려나 안 보이는 요소 — 읽을 수도 누를 수도 없다 (대화 흐름 위로 스크롤된 카드의 단추를 머리 띠의 단추와
-      // 겹친다고 잘못 알렸다). 넘침을 자르는 조상의 보이는 영역과 하나도 겹치지 않으면 재지 않는다
+      // 스크롤 상자 밖으로 밀려난 요소는 지금 그 자리에 보이지 않는다 — 화면의 다른 것과 겹침을 견주지 않는다 (대화 흐름 위로 스크롤된
+      // 카드의 단추를 머리 띠의 단추와 겹친다고 잘못 알렸다). Scrolling brings it back, so it is still measured (reach below).
+      // Per axis: "scroll" (auto·scroll — the user can scroll it), "cut" (hidden·clip — they cannot), "" (visible). The box
+      // moves when anything scrolls, so the cache is cleared whenever this pass scrolls.
       const clipBox = new Map();
-      // 보이는 부분 — 넘침을 자르는 조상들의 영역과 겹친 곳 (하나도 안 겹치면 null)
-      const shownRect = (el, r0) => {
-        let r = { left: r0.left, top: r0.top, right: r0.right, bottom: r0.bottom };
+      const clipOf = (e) => {
+        let c = clipBox.get(e);
+        if (c === undefined) {
+          const st = getComputedStyle(e), ax = (v) => /(auto|scroll)/.test(v) ? "scroll" : /(hidden|clip)/.test(v) ? "cut" : "";
+          const x = ax(st.overflowX), y = ax(st.overflowY);
+          c = x || y ? { x, y, box: e.getBoundingClientRect(), rtl: st.direction === "rtl" } : null;
+          clipBox.set(e, c);
+        }
+        return c;
+      };
+      // Where the element can be seen. An element scrolled out of a box the user can scroll (an app shell's overflow:auto main,
+      // a chat log) is still read and pressed by scrolling that box — it is measured like the part of a long page below the
+      // first screen (scrolled: true; its on-screen checks wait until it is brought into view). Before, everything below such a
+      // box's first screen was skipped with no word, so an app shell read as one clean screen. Only a box the user cannot
+      // scroll (hidden·clip), or a place before the start of the scrolled content, hides an element for good (null).
+      const reach = (el, r0) => {
+        let r = { left: r0.left, top: r0.top, right: r0.right, bottom: r0.bottom }, scrolled = false;
         for (let e = el.parentElement; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
-          let c = clipBox.get(e);
-          if (c === undefined) {
-            const st = getComputedStyle(e);
-            c = /(auto|scroll|hidden|clip)/.test(st.overflowX + st.overflowY) ? e.getBoundingClientRect() : null;
-            clipBox.set(e, c);
+          const c = clipOf(e);
+          if (!c) continue;
+          const b = c.box;
+          for (const [kind, lo, hi, blo, bhi, start, size] of [
+              [c.x, "left", "right", b.left, b.right, b.left + e.clientLeft - e.scrollLeft, e.scrollWidth],
+              [c.y, "top", "bottom", b.top, b.bottom, b.top + e.clientTop - e.scrollTop, e.scrollHeight]]) {
+            if (!kind) continue;
+            if (r[hi] > blo + 1 && r[lo] < bhi - 1) { r[lo] = Math.max(r[lo], blo); r[hi] = Math.min(r[hi], bhi); continue; }
+            // out of this box on this axis: reachable only by scrolling a box the user can scroll, inside its scrolled content
+            const inside = (lo === "left" && c.rtl) || (r[hi] > start + 1 && r[lo] < start + size - 1);
+            if (kind !== "scroll" || !inside) return null;
+            r[lo] = blo; r[hi] = bhi; scrolled = true;  // stands in the box once scrolled there
           }
-          if (c) r = { left: Math.max(r.left, c.left), top: Math.max(r.top, c.top), right: Math.min(r.right, c.right), bottom: Math.min(r.bottom, c.bottom) };
           if (r.right - r.left <= 1 || r.bottom - r.top <= 1) return null;
         }
-        return { ...r, width: r.right - r.left, height: r.bottom - r.top };
+        return { r: { ...r, width: r.right - r.left, height: r.bottom - r.top }, scrolled };
       };
-      const scrolledOut = (el) => !shownRect(el, el.getBoundingClientRect());
+      // 보이는 부분 — 넘침을 자르는 조상들의 영역과 겹친 곳 (지금 보이지 않으면 null)
+      const shownRect = (el, r0) => { const rc = reach(el, r0); return rc && !rc.scrolled ? rc.r : null; };
+      // the nearest box the user can scroll — two elements in the same one move together when it scrolls
+      const scrollerOf = (el) => { for (let e = el.parentElement; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
+          const c = clipOf(e); if (c && (c.x === "scroll" || c.y === "scroll")) return e; } return null; };
+      // A point can be read off the screen only where the element is shown now: inside the window and inside every box that
+      // clips it. Elsewhere elementFromPoint returns whatever is drawn there (a header over the scrolled-out part of main),
+      // so such a check is put off until the element is scrolled into view (LATER)
+      const LATER = {};
+      const inView = (x, y, sr) => !!sr && x >= Math.max(0, sr.left) && y >= Math.max(0, sr.top) && x < Math.min(innerWidth, sr.right) && y < Math.min(innerHeight, sr.bottom);
       // 넘침을 숨기는(hidden·clip — 스크롤 상자는 아님) 조상에 일부가 가려진 글자 — 높이가 모자란 칸에서 아래 줄이 반쯤 잘린 것.
       // 가로 넘침(scrollWidth)만 보던 때 시간표 칸의 두 번째 줄(예약자 이름)이 잘린 목업이 그대로 인계됐다
       const hiddenCut = (el) => {
-        const r = el.getBoundingClientRect();
-        if (r.width <= 2 || r.height <= 2) return false;  // 화면 읽기 전용(1px) 글
+        const r0 = el.getBoundingClientRect();
+        if (r0.width <= 2 || r0.height <= 2) return false;  // 화면 읽기 전용(1px) 글
+        const r = { left: r0.left, top: r0.top, right: r0.right, bottom: r0.bottom };
         for (let e = el.parentElement; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
-          const st = getComputedStyle(e);
-          if (!/(hidden|clip)/.test(st.overflowX + st.overflowY) || /(auto|scroll)/.test(st.overflowX + st.overflowY)) continue;
-          const c = e.getBoundingClientRect();
+          const k = clipOf(e);
+          if (!k) continue;
+          const c = k.box;
+          if (k.x === "scroll" || k.y === "scroll") {
+            // A box the user scrolls shows the rest by scrolling — not cut. Past it, the text stands where that box shows it:
+            // a hidden box around an app shell's scrolling main does not cut the part of main scrolled out of view
+            for (const [kind, lo, hi] of [[k.x, "left", "right"], [k.y, "top", "bottom"]]) {
+              if (kind !== "scroll") continue;
+              if (r[hi] > c[lo] && r[lo] < c[hi]) { r[lo] = Math.max(r[lo], c[lo]); r[hi] = Math.min(r[hi], c[hi]); }
+              else { r[lo] = c[lo]; r[hi] = c[hi]; }
+            }
+            continue;
+          }
           if (c.width <= 2 || c.height <= 2) return false;
           if (r.bottom > c.bottom + 2 || r.top < c.top - 2 || r.right > c.right + 2 || r.left < c.left - 2) return true;
         }
@@ -117,15 +215,18 @@ AUDIT_JS = r"""(() => {
       const COVER_OK = "[role=dialog],[role=alertdialog],[aria-modal=true],dialog,[role=menu],[role=listbox],[role=tooltip],[popover],"
         + "[class*=modal],[class*=popup],[class*=popover],[class*=dropdown],[class*=tooltip],[class*=toast],[class*=menu]";
       const ancestry = function* (e) { for (; e && e.nodeType === 1 && e !== document.body; e = e.parentElement) yield e; };
+      // true: covered · false: not · LATER: some of its lines are not on screen now (checked again once scrolled into view)
       const covered = (el) => {
         if (!pe) { pe = document.createElement("style"); pe.textContent = "*{pointer-events:auto!important}"; document.head.appendChild(pe); }
         const rg = document.createRange(); rg.selectNodeContents(el);
+        const sr = shownRect(el, el.getBoundingClientRect());
+        let missed = false;
         for (const rr of rg.getClientRects()) {
           if (rr.width < 4 || rr.height < 4) continue;
           // 줄의 위·가운데·아래 — 칸 경계에 걸친 줄은 가운데는 보이고 아래 절반만 덮인다 (시간표의 둘째 줄)
           for (const fy of [0.25, 0.5, 0.8]) {
             const x = rr.left + rr.width / 2, y = rr.top + rr.height * fy;
-            if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
+            if (!inView(x, y, sr)) { missed = true; continue; }
             const top = document.elementFromPoint(x, y);
             if (!top || top === el || el.contains(top) || top.contains(el)) continue;
             // 일부러 위에 띄운 것(열린 메뉴·대화 상자·툴팁·고정 띠)이 덮은 것은 잘림이 아니다
@@ -134,7 +235,7 @@ AUDIT_JS = r"""(() => {
             if (c && c.a > 0.5) return true;
           }
         }
-        return false;
+        return missed ? LATER : false;
       };
       const name = (el) => el.id ? "#" + el.id : el.tagName.toLowerCase() + (el.classList.length ? "." + [...el.classList].slice(0, 2).join(".") : "");
       // 글자 단위로 자른다 — UTF-16 단위로 자르면 이모지가 반쪽(외톨이 서로게이트)이 되어 결과 JSON 전체를 쓰지 못했다
@@ -158,7 +259,7 @@ AUDIT_JS = r"""(() => {
         // 견줘 '대비 1.05:1'로 알렸고, 고칠 수 없는 지적이라 에이전트가 디자인 점검을 네 번 되풀이하다 알림을 바꿔 피했다)
         const own = parse(getComputedStyle(el).backgroundColor); if (own && own.a > 0.5) return null;
         const r = el.getBoundingClientRect(), x = r.left + Math.min(r.width / 2, 24), y = r.top + Math.min(r.height / 2, 10);
-        if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return null;
+        if (!inView(x, y, shownRect(el, r))) return LATER;  // off screen now — read again once scrolled into view
         if (!pe) { pe = document.createElement("style"); pe.textContent = "*{pointer-events:auto!important}"; document.head.appendChild(pe); }
         const stack = document.elementsFromPoint(x, y), at = stack.findIndex((e) => e === el || el.contains(e));
         // 글자 위에 칠한 다른 요소(알림·떠 있는 판)가 덮고 있으면 그 글자는 지금 보이지 않는다 — 덮은 판의 색을 바탕으로 재지 않는다
@@ -236,10 +337,7 @@ AUDIT_JS = r"""(() => {
           for (const one of parts) if (/:focus-within/.test(one)) withinRules.push({ sel: strip(one), st: r.style });
         }
       };
-      for (const sh of document.styleSheets) {
-        let rules; try { rules = sh.cssRules; } catch (e) { continue; }
-        walk(rules, 0);
-      }
+      for (const rules of sheetRules) walk(rules, 0);  // a sheet that could not be read is counted in unseen.sheets_unread
       const matches = (el, sel) => { try { return el.matches(sel); } catch (e) { return false; } };
       const noOutline = (el) => /outline\s*:\s*(0|none)/.test(el.getAttribute("style") || "") || noSel.some((sel) => matches(el, sel));
       // 테두리 없는 칸이 테두리 있는 상자 안에 있으면(대화 입력창·검색 막대) 그 상자가 칸의 경계다 — 세 단계 위까지
@@ -317,13 +415,15 @@ AUDIT_JS = r"""(() => {
         return best[0] >= 3 ? null : { el: name(el), text: txt(el), ratio: +best[0].toFixed(2), cue: best[1] };
       };
       const rings = (els) => {
-        const kinds = new Set(), found = [];
+        const kinds = new Set(), found = [], unchecked = new Set();
         for (const el of els) {
           const k = el.tagName + "." + (el.classList[0] || "") + "." + (el.type || "");
-          if (kinds.has(k) || kinds.size >= 12) continue;
+          if (kinds.has(k)) continue;
+          if (kinds.size >= 12) { unchecked.add(k); continue; }
           kinds.add(k);
           const r = ring(el); if (r) found.push(r);
         }
+        unseen.focus_kinds_unchecked = unchecked.size;
         return found;
       };
       // 같은 부품(첫 클래스가 같은 버튼)이 한 화면에서 다른 크기·굵기 — font: inherit 가 둘레(제목 등)의 글자를 받아 온 흔적
@@ -354,8 +454,22 @@ AUDIT_JS = r"""(() => {
         d.remove();
         return n;
       };
+      // checks that read a point off the screen, put off for elements not on screen now: run after the rest, scrolled into view
+      const later = [];
+      const contrastOf = (el, s, fs, fw, under) => {
+        const fg = parse(s.color), bg = under === HIDDEN ? null : under || bgOf(el);
+        if (fg && bg && fg.a > 0.05) {
+          const ratio = (Math.max(lum(fg), lum(bg)) + 0.05) / (Math.min(lum(fg), lum(bg)) + 0.05);
+          const need = fs >= 24 || (fs >= 18.66 && fw >= 700) ? 3 : 4.5;
+          if (ratio < need) out.contrast.push({ el: name(el), text: txt(el), ratio: +ratio.toFixed(2), need });
+        }
+      };
       for (const el of (document.body ? document.body.querySelectorAll("*") : [])) {
-        if (!vis(el) || ["SCRIPT", "STYLE", "SVG", "PATH"].includes(el.tagName.toUpperCase()) || behind(el) || scrolledOut(el)) continue;
+        const seenNow = vis(el);
+        if (seenNow && el.shadowRoot) unseen.shadow++;  // its inside is not in querySelectorAll — not measured
+        if (!seenNow || ["SCRIPT", "STYLE", "SVG", "PATH"].includes(el.tagName.toUpperCase()) || behind(el)) continue;
+        const rc = reach(el, el.getBoundingClientRect());
+        if (!rc) continue;  // hidden by a box the user cannot scroll
         const s = getComputedStyle(el);
         { const rr = parseFloat(s.borderTopLeftRadius); if (rr > 0) radii.add(rr >= 999 ? "pill" : Math.round(rr));
           const bw = parseFloat(s.borderTopWidth) || parseFloat(s.borderLeftWidth); const bs = parseFloat(s.borderTopWidth) ? s.borderTopStyle : s.borderLeftStyle;
@@ -364,7 +478,7 @@ AUDIT_JS = r"""(() => {
           if (el.matches(BTN)) buttonLooks.add([s.backgroundColor, s.borderTopWidth, s.borderTopColor, Math.round(parseFloat(s.borderTopLeftRadius) || 0),
                                                  Math.round(parseFloat(s.fontSize))].join("|"));
           const sides = ["Top", "Right", "Bottom", "Left"].filter((k) => parseFloat(s["border" + k + "Width"]) >= 1 && !/none|hidden/.test(s["border" + k + "Style"])).length;
-          if (sides >= 3) { const r = el.getBoundingClientRect(); if (r.width >= 24 && r.height >= 16 && r.bottom > 0 && r.top < innerHeight) boxed++; } }
+          if (sides >= 3 && !rc.scrolled) { const r = el.getBoundingClientRect(); if (r.width >= 24 && r.height >= 16 && r.bottom > 0 && r.top < innerHeight) boxed++; } }
         const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
         const off = el.disabled || el.closest("[disabled],[aria-disabled='true']");
         if (own) {
@@ -372,11 +486,10 @@ AUDIT_JS = r"""(() => {
           const ff = s.fontFamily.split(",")[0].replace(/["']/g, "").trim();
           fonts.add(ff); sizes.add(Math.round(fs)); colors.add(s.color);
           (fontUse[s.fontFamily] = fontUse[s.fontFamily] || { n: 0, el }).n++;
-          const under = paintedUnder(el), fg = parse(s.color), bg = under === HIDDEN ? null : under || bgOf(el);
-          if (fg && bg && fg.a > 0.05 && !off) {
-            const ratio = (Math.max(lum(fg), lum(bg)) + 0.05) / (Math.min(lum(fg), lum(bg)) + 0.05);
-            const need = fs >= 24 || (fs >= 18.66 && fw >= 700) ? 3 : 4.5;
-            if (ratio < need) out.contrast.push({ el: name(el), text: txt(el), ratio: +ratio.toFixed(2), need });
+          if (!off) {
+            const under = paintedUnder(el);
+            if (under === LATER) later.push({ kind: "contrast", el, s, fs, fw });
+            else contrastOf(el, s, fs, fw, under);
           }
           if (fs < 12) out.small_text.push({ el: name(el), text: txt(el), size: fs });
           // 말줄임(…)으로 줄이고 전체 글을 title 로 보여 주면 잘린 것이 아니다 (좁은 목록의 긴 이름)
@@ -384,7 +497,12 @@ AUDIT_JS = r"""(() => {
           const clamp = s.webkitLineClamp && s.webkitLineClamp !== "none" && (el.title || "").trim();
           if ((/(hidden|clip)/.test(s.overflow + s.overflowX) && el.scrollWidth > el.clientWidth + 1 && !(s.textOverflow === "ellipsis" && (el.title || "").trim()))
               || (/(hidden|clip)/.test(s.overflow + s.overflowY) && !/(auto|scroll)/.test(s.overflowY) && el.scrollHeight > el.clientHeight + 2 && !clamp)
-              || hiddenCut(el) || (!behind(el) && covered(el))) out.clipped.push({ el: name(el), text: txt(el) });
+              || hiddenCut(el)) out.clipped.push({ el: name(el), text: txt(el) });
+          else {
+            const cv = covered(el);
+            if (cv === LATER) later.push({ kind: "cover", el });
+            else if (cv) out.clipped.push({ el: name(el), text: txt(el) });
+          }
           // 한두 글자씩 줄이 바뀜 (칸이 좁아 '꽃다/발'처럼 낱말이 쪼개짐) — 글 줄 상자를 실제로 센다
           for (const n of el.childNodes) {
             if (n.nodeType !== 3) continue;
@@ -416,9 +534,12 @@ AUDIT_JS = r"""(() => {
             const sz = { el: name(el), text: txt(el), w: Math.round(r.width), h: Math.round(r.height) };
             if (r.width < 24 || r.height < 24) out.tiny_targets.push(sz);
             else if (mobile && (r.width < 44 || r.height < 44)) out.small_targets.push(sz);
-            if (hits.length < 150) hits.push([el, shownRect(el, r) || r]);  // 겹침은 보이는 부분끼리 — 스크롤로 반쯤 가려진 단추
+            // 겹침은 보이는 부분끼리 — 스크롤로 반쯤 가려진 단추. One scrolled out of a box is compared, whole, only with the
+            // others in that same box (they move together); against the rest of the screen its place depends on the scroll
+            if (hits.length < 150) hits.push([el, rc.scrolled ? null : shownRect(el, r) || r, r, scrollerOf(el)]);
+            else unseen.targets_unchecked++;
           }
-          if (ctrls.length < 200) ctrls.push(el);
+          ctrls.push(el);  // names and focus cues are cheap per control (focus is read once per kind of control)
           // A button or link with nothing to read — an icon alone: a screen reader says only "button" (WCAG 4.1.2 / 2.4.4). Its name
           // comes from its words, a <label>, aria-label(ledby), title, or the alt / <title> of a picture inside. Fields are checked below.
           if (!el.matches("input,select,textarea")) {
@@ -457,7 +578,7 @@ AUDIT_JS = r"""(() => {
           const label = (el.getAttribute("aria-label") || "").trim(), shown = (el.innerText || "").trim().replace(/\s+/g, " ");
           // a glyph standing for an icon (x, ×, +) is not a word anyone says — only words of two letters or more
           if (!label || (shown.match(/\p{L}/gu) || []).length < 2 || norm(label).includes(norm(shown))) continue;
-          if (out.name_mismatch.length < 40) out.name_mismatch.push({ el: name(el), text: shown.slice(0, 30), label: label.slice(0, 60) });
+          out.name_mismatch.push({ el: name(el), text: shown.slice(0, 30), label: label.slice(0, 60) });
         }
       }
       out.focus_hidden = rings(ctrls);
@@ -474,27 +595,62 @@ AUDIT_JS = r"""(() => {
         return null;
       };
       for (let i = 0; i < hits.length; i++) for (let j = i + 1; j < hits.length; j++) {
-        const [a, ra] = hits[i], [b, rb] = hits[j];
+        const [a, sa, wa, ka] = hits[i], [b, sb, wb, kb] = hits[j];
         if (a.contains(b) || b.contains(a)) continue;
+        const both = sa && sb, ra = both ? sa : wa, rb = both ? sb : wb;
+        if (!both && !(ka && ka === kb)) continue;
         const w = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left), h = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
         if (!(w > 4 && h > 4)) continue;
-        const top = document.elementFromPoint(Math.max(ra.left, rb.left) + w / 2, Math.max(ra.top, rb.top) + h / 2);
+        const top = both ? document.elementFromPoint(Math.max(ra.left, rb.left) + w / 2, Math.max(ra.top, rb.top) + h / 2) : null;
         const L = top && floatPanel(top);
         if (L && L.contains(a) !== L.contains(b)) continue;
         out.overlap.push({ a: name(a), b: name(b) });
       }
+      // The put-off on-screen checks: scroll each element into view (the window and any box it sits in, at once — no smooth
+      // scrolling), read the point, and put every scroll back as it was. Elements come in page order and land mid-screen, so
+      // the ones after them are mostly in view already: about one scroll per half screen. A time limit keeps a huge page
+      // from stalling the check; what it did not reach is counted (unseen.points), and its contrast falls back to the
+      // background of its own boxes as before.
+      if (later.length) {
+        const saved = [], keep = (e) => { if (e && !saved.some((x) => x[0] === e)) saved.push([e, e.scrollLeft, e.scrollTop]); };
+        const jump = (e, left, top) => { try { e.scrollTo({ left, top, behavior: "instant" }); } catch (x) { e.scrollLeft = left; e.scrollTop = top; } };
+        keep(document.scrollingElement || document.documentElement);
+        const t1 = performance.now();
+        const run = (job) => job.kind === "cover" ? covered(job.el) : paintedUnder(job.el);
+        for (let i = 0; i < later.length; i++) {
+          const job = later[i];
+          if (performance.now() - t1 > 2500) { unseen.points += later.length - i; for (const j of later.slice(i)) if (j.kind === "contrast") contrastOf(j.el, j.s, j.fs, j.fw, null); break; }
+          let res = run(job);
+          if (res === LATER) {
+            for (let a = job.el.parentElement; a && a !== document.body; a = a.parentElement) { const c = clipOf(a); if (c && (c.x === "scroll" || c.y === "scroll")) keep(a); }
+            const tall = job.el.getBoundingClientRect().height > innerHeight * 0.6;
+            try { job.el.scrollIntoView({ block: tall ? "start" : "center", inline: "nearest", behavior: "instant" }); }
+            catch (x) { job.el.scrollIntoView(tall); }
+            clipBox.clear();  // every box moved
+            res = run(job);
+          }
+          if (res === LATER) { unseen.points++; res = job.kind === "cover" ? false : null; }
+          if (job.kind === "cover") { if (res) out.clipped.push({ el: name(job.el), text: txt(job.el) }); }
+          else contrastOf(job.el, job.s, job.fs, job.fw, res);
+        }
+        for (const [e, left, top] of saved.reverse()) jump(e, left, top);
+        clipBox.clear();
+      }
       const sw = document.documentElement.scrollWidth;
       if (sw > vw + 1) {
-        const wide = [...document.body.querySelectorAll("*")].filter((e) => vis(e) && e.getBoundingClientRect().right > vw + 1).slice(0, 5).map(name);
-        out.overflow = { page: sw, viewport: vw, wide };
+        const past = [...document.body.querySelectorAll("*")].filter((e) => vis(e) && e.getBoundingClientRect().right > vw + 1);
+        out.overflow = { page: sw, viewport: vw, wide: past.slice(0, 5).map(name), ...(past.length > 5 ? { wide_total: past.length } : {}) };
       }
       // 'AI 티' — 모델이 기본값으로 만드는 모습 (여러 디자인 도구의 금지 목록이 겹치는 것만): 제목 위 작은 라벨, 둥근 상자 한쪽의 색 띠,
       // 그라데이션 글자, 이모지 아이콘, 카드 안 카드, 같은 모양 카드 나열, 장식 유리·빛 번짐, 굵은 오프셋 그림자, 튀는 움직임, 시스템
       // 글꼴 제목, 가운데 정렬 남발. 취향이라 '고칠 것'과 따로 알린다.
       const tells = [], seenT = new Set();
+      const tellCount = {};  // places found per kind — only three of each are listed
       const tell = (kind, el, detail) => {
         const k = kind + "|" + (el ? name(el) : "");
-        if (seenT.has(k) || tells.filter((t) => t.kind === kind).length >= 3) return;
+        if (seenT.has(k)) return;
+        seenT.add(k); tellCount[kind] = (tellCount[kind] || 0) + 1;
+        if (tells.filter((t) => t.kind === kind).length >= 3) return;
         seenT.add(k); tells.push({ kind, el: el ? name(el) : "", text: el ? txt(el) : "", detail: detail || "" }); };
       const everyEl = [...(document.body ? document.body.querySelectorAll("*") : [])]
         .filter((e) => vis(e) && !behind(e) && !["SCRIPT", "STYLE", "NOSCRIPT"].includes(e.tagName.toUpperCase()));
@@ -716,7 +872,17 @@ AUDIT_JS = r"""(() => {
           if (st.fontStyle === "italic") hangul.italic++;
           if (fs < 20 && parseFloat(st.letterSpacing) / fs < -0.03) hangul.tight++;  // 한글 본문의 -0.01~-0.02em 은 흔한 조판이다
         } }
-      for (const k of Object.keys(out)) if (Array.isArray(out[k])) out[k] = cap(out[k]);
+      // Every list is cut to its first 15 — _totals keeps how many were found in each list that was cut (and per kind of
+      // 'AI tell', tells.<kind>), so a reader can say how many more there are instead of reading the 15 as all of them
+      const totals = {};
+      const counted = { nameless: out.nameless_total || 0, unlabeled: out.unlabeled_total || 0 };  // listed fewer than found
+      for (const k of Object.keys(out)) if (Array.isArray(out[k])) {
+        const n = Math.max(out[k].length, counted[k] || 0);
+        out[k] = cap(out[k]);
+        if (n > out[k].length) totals[k] = n;
+      }
+      for (const [kind, n] of Object.entries(tellCount)) if (n > out.tells.filter((t) => t.kind === kind).length) totals["tells." + kind] = n;
+      out._totals = totals;
       // 첫 화면에서 그림(사진·이미지·그림 판·큰 SVG)이 차지한 면적 — 실제 제품은 내용에 딸린 그림이 화면의 큰 몫을 채운다 (잰 사실로 견준다)
       let picShare = 0;
       { let area = 0; const vh = innerHeight;
@@ -743,6 +909,7 @@ AUDIT_JS = r"""(() => {
         }
         if (n) { bgLight = Math.round(L / n); bgWarm = Math.round(W / n * 100); bgChroma = Math.round(S / n * 100); } }
       if (pe) pe.remove();
+      unseen.frames = [...document.querySelectorAll("iframe,frame,object,embed")].filter(vis).length;  // their pages are not measured
       return JSON.stringify({ issues: out, variety: { fonts: [...fonts], sizes: [...sizes].sort((a, b) => a - b), text_colors: colors.size,
                                                        radii: [...radii].slice(0, 20), lines: [...lines].slice(0, 20), shadows: shadows.size, buttons: buttonLooks.size,
                                                        mixed_slots: mixedSlots, boxed, image_area: Math.round(picShare * 100),
@@ -769,7 +936,7 @@ AUDIT_JS = r"""(() => {
                                    ["-webkit-slider-thumb", "-webkit-slider-runnable-track", "-webkit-progress-value", "-webkit-meter-optimum-value"], "accent"]];
                                 const NAMES = new Set(PARTS.flatMap((x) => x[2])), STATE = /:(hover|focus-visible|focus-within|focus|active)\b/g;
                                 const LOOK = /^(border|background|box-shadow|appearance|-webkit-appearance)/;
-                                const bases = {}, look = []; let unread = false;
+                                const bases = {}, look = [];
                                 const walk = (r) => {
                                   if (r.selectorText) for (const one of r.selectorText.split(",")) {
                                     const m = one.match(/::([-\w]+)/);
@@ -777,8 +944,9 @@ AUDIT_JS = r"""(() => {
                                     else if (!one.includes("::") && r.style && [...r.style].some((x) => LOOK.test(x))) look.push(one.replace(STATE, "").trim() || "*");
                                   }
                                   if (r.cssRules) [...r.cssRules].forEach(walk); };
-                                for (const sh of document.styleSheets) { try { [...sh.cssRules].forEach(walk); } catch (e) { unread = true; } }
-                                if (unread) return [];  // a sheet we may not read could style it: no advice on a guess
+                                for (const rules of sheetRules) [...rules].forEach(walk);
+                                // a sheet we may not read could style it: no advice on a guess (said in unseen.sheets_unread)
+                                if (unseen.sheets_unread) return [];
                                 const seen = (e) => e.getClientRects().length && getComputedStyle(e).visibility !== "hidden";
                                 const hits = (e, sels, onError) => sels.some((b) => { try { return e.matches(b); } catch (x) { return onError; } });
                                 // the page draws its own controls: a rule giving a border, background or shadow reaches one of its fields or
@@ -796,6 +964,7 @@ AUDIT_JS = r"""(() => {
                                     + (e.type && e.tagName === "INPUT" ? `[type=${e.type}]` : "")).join(", ") + (left.length > 3 ? ` 외 ${left.length - 3}곳` : "") });
                                 }
                                 return out; })(),
+                              unseen: Object.fromEntries(Object.entries(unseen).filter(([, n]) => n > 0)),
                               ms: Math.round(performance.now() - t0) });
     })()"""
 
@@ -810,6 +979,37 @@ NOW_JS = """(() => {
   Object.defineProperty(D, "name", { value: "Date" });
   window.Date = D;
 })();"""
+
+
+def partial(cur: dict, why: list[str]) -> None:
+    """Mark a page result as not covering the whole page: partial=True and partial_why, one Korean line per part left out.
+    A caller shows these lines — a clean result from part of a page must not read as the whole page being fine."""
+    why = [w for w in why if w]
+    if not why:
+        return
+    cur["partial"] = True
+    have = cur.setdefault("partial_why", [])
+    have.extend(w for w in why if w not in have)
+
+
+def scroller_note(scrollers: list[dict], total: int | None = None) -> str:
+    """One line for the boxes scrolled inside the page whose content the picture does not hold."""
+    if not scrollers:
+        return ""
+    shown = ", ".join(f"{s['el']} 보이는 {s['shown']}px / 내용 {s['content']}px" for s in scrollers[:3])
+    more = max(int(total or 0), len(scrollers)) - min(3, len(scrollers))
+    return (f"스크롤 상자 안의 내용이 그림에 다 담기지 않음 — {shown}" + (f" 외 {more}개" if more > 0 else "")
+            + " (그림은 상자가 지금 보여 주는 부분만 담는다)")
+
+
+def finish_marks(cur: dict, full: int, real: int) -> None:
+    """What a finished capture did not cover, from what it measured on the way."""
+    if cur.get("cut_at") and not cur.get("parts"):
+        partial(cur, [f"그림이 페이지 {real}px 중 {cur['cut_at']}px 까지만 담음 (조각 그림 없음)"])
+    if cur.get("scrollers"):
+        partial(cur, [scroller_note(cur["scrollers"], cur.get("scrollers_total"))])
+    if cur.get("between_sheets_unread"):
+        partial(cur, [f"스타일시트 {cur['between_sheets_unread']}개를 읽지 못해 (다른 곳의 파일 등) 그 안의 중간 폭은 재지 못함"])
 
 
 def main() -> int:
@@ -991,7 +1191,7 @@ def main() -> int:
         view.resize(int(p.get("width") or 1280), int(p.get("height") or 800))
         guard = QTimer()
         guard.setSingleShot(True)
-        guard.timeout.connect(lambda: (state["cur"]["errors"].append("시간 초과"), next_page()))
+        guard.timeout.connect(timed_out)
         guard.start(int(p.get("timeout_ms") or 30000))
         state["timer"] = guard
         url = p["url"]
@@ -1030,6 +1230,24 @@ def main() -> int:
             view.load(QUrl("about:blank"))  # 측정을 켤 빈 페이지 — 켜고 나서 대상으로 간다 (loaded 에서)
         else:
             view.load(target)
+
+    def timed_out():
+        """The page's time ran out part-way. Whatever was done stays in the result, marked as partial with what was left
+        undone — before, the picture's slices or the in-between widths stopped where the timer fired and read as complete."""
+        cur, p = state["cur"], pages[state["i"]]
+        cur["errors"].append("시간 초과")
+        why = []
+        if cur.get("_checked"):  # the page opened and its check ran; the stages after it did not all finish
+            if p.get("audit") and not cur.get("audit"):
+                why.append("화면 점검(audit)이 끝나기 전에 시간이 다 됨")
+            if "between" in cur and not cur.get("_between_done"):
+                why.append(f"중간 폭 점검이 {len(cur['between'])}/{len(cur.get('_between_ws') or [])}개 폭에서 멈춤")
+            if p.get("out") and not cur.get("_shot"):
+                why.append("그림을 찍기 전에 시간이 다 됨")
+            elif cur.get("parts") is not None and not cur.get("_parts_done"):
+                why.append(f"조각 그림이 {len(cur['parts'])}장에서 멈춤 — 페이지 끝까지 이어 찍지 못함")
+        partial(cur, why)
+        next_page()
 
     def checked(raw, idx):
         if idx != state["i"]:  # 늦게 온 결과 (시간 초과로 이미 다음 페이지) — 버린다
@@ -1099,14 +1317,33 @@ def main() -> int:
                         cur["audit"] = json.loads(r) if isinstance(r, str) else None
                     except ValueError:
                         cur["audit"] = None
+                    if cur["audit"] is None:
+                        partial(cur, ["화면 점검(audit) 결과를 읽지 못함 (페이지가 이동 중이었을 수 있음)"])
                     shoot()
                 view.page().runJavaScript(AUDIT_JS, 0, audited)
                 return
             if p.get("audit") and p.get("audit_from") and "between" not in cur:
                 return between(shoot)
+            if p.get("out") and "_scrollers" not in cur:  # at the size the picture is taken
+                def scrollers(raw):
+                    if idx != state["i"]:
+                        return
+                    cur["_scrollers"] = True
+                    try:
+                        got = json.loads(raw) if isinstance(raw, str) else None
+                    except ValueError:
+                        got = None
+                    if isinstance(got, dict) and got.get("list"):
+                        cur["scrollers"] = got["list"]
+                        if int(got.get("total") or 0) > len(got["list"]):
+                            cur["scrollers_total"] = int(got["total"])
+                    shoot()
+                view.page().runJavaScript(SCROLLERS_JS, 0, scrollers)
+                return
             if p.get("out"):
                 img = snap()
                 img.save(p["out"])
+                cur["_shot"] = True
                 if full < real:
                     cur["cut_at"] = full  # 한 장은 창 높이 상한까지 — 나머지는 조각 그림(parts)에 이어 찍는다
                 # scroll: 한 장이 첫 화면뿐이라 그보다 조금만 길어도 조각으로 이어 찍는다 — 아니면 그 아래가 어디에도 남지 않는다
@@ -1128,8 +1365,11 @@ def main() -> int:
                         if idx != state["i"]:
                             return
                         if top >= real:
+                            cur["_parts_done"] = True
                             return finish()
-                        view.page().runJavaScript(f"window.scrollTo(0, {top}); window.scrollY", 0,
+                        # at once — a page with scroll-behavior: smooth would still be moving when the slab is read
+                        view.page().runJavaScript("(() => { try { window.scrollTo({ left: 0, top: %d, behavior: 'instant' }); } catch (e) { window.scrollTo(0, %d); } "
+                                                  "return window.scrollY; })()" % (top, top), 0,
                                                   lambda at: QTimer.singleShot(200, lambda: grab_slab(top, int(at or 0))))
 
                     def grab_slab(top, at):
@@ -1143,12 +1383,14 @@ def main() -> int:
                     slice_slab(img, 0)
                     if real > full:
                         return next_slab(full)
+                    cur["_parts_done"] = True
             finish()
 
         def finish():
             cur["height"] = real if cur.get("parts") else full
             if cur.get("cut_at") and not cur.get("parts"):
                 cur["height_total"] = real  # 한 장이 끝까지 담지 못했다 — 부른 쪽이 알린다
+            finish_marks(cur, full, real)
             if state["timer"]:
                 state["timer"].stop()
             cov_take(idx, next_page)
@@ -1164,15 +1406,22 @@ def main() -> int:
                 if idx != state["i"]:
                     return
                 try:
-                    ws = [int(x) for x in json.loads(raw)] if isinstance(raw, str) else []
-                except (ValueError, TypeError):
-                    ws = []
+                    got = json.loads(raw) if isinstance(raw, str) else {}
+                    ws = [int(x) for x in got.get("widths") or []]
+                    unread = int(got.get("unread") or 0)
+                except (ValueError, TypeError, AttributeError):
+                    ws, unread = [], 0
+                    partial(cur, ["중간 폭을 고르는 스타일 읽기에 실패해 중간 폭을 재지 못함"])
+                if unread:
+                    cur["between_sheets_unread"] = unread
+                cur["_between_ws"] = ws
                 step(ws)
 
             def step(ws):
                 if idx != state["i"]:
                     return
                 if not ws:
+                    cur["_between_done"] = True
                     view.resize(w + cur.get("_sb", 0), full)
                     QTimer.singleShot(200, done)
                     return
@@ -1200,8 +1449,12 @@ def main() -> int:
                     a = None
                 iss = (a or {}).get("issues") or {}
                 row = {"width": n, "issues": {k: iss[k] for k in BETWEEN_KEYS if iss.get(k)}}
+                tot = {k: v for k, v in (iss.get("_totals") or {}).items() if k in row["issues"]}
+                if tot:
+                    row["totals"] = tot  # how many were found in a list cut to its first 15
                 if a is None:
                     row["unread"] = True
+                    partial(cur, [f"중간 폭 {n}px 의 점검 결과를 읽지 못함"])
                 if row["issues"] and stem:
                     row["out"] = f"{stem}-w{n}.png"
                     view.grab().copy(0, 0, n, min(full, SLAB)).save(row["out"])
@@ -1218,6 +1471,7 @@ def main() -> int:
                 k = f"{p.get('between_group') or ''}|{key}"
                 if k in state["between_seen"]:
                     cur["between_same"] = True
+                    cur["_between_done"] = True
                     done()
                     return
                 state["between_seen"].add(k)

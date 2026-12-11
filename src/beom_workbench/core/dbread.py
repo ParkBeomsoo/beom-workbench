@@ -148,22 +148,38 @@ def _profile(doc: dict, fname: str) -> str:
     return m.group(2) if m else "default"
 
 
-def _config_files(roots: list[Path]) -> list[Path]:
+class Found(list):
+    """discover's connections, plus where the config search stopped early (`partial`, Korean lines; empty = searched all).
+    'No dev DB in the project config' may only be said when `partial` is empty — otherwise the search did not see everything."""
+
+    def __init__(self, items=(), partial: list[str] | None = None):
+        super().__init__(items)
+        self.partial = list(partial or [])
+
+
+def _config_files(roots: list[Path], partial: list[str] | None = None) -> list[Path]:
+    """Config files under the roots (depth and count bounded). Where the bounds cut the search is appended to `partial`."""
     out: list[Path] = []
+    deep: list[str] = []
     for root in roots:
         root = Path(root)
         if not root.is_dir():
             continue
         base_depth = len(root.parts)
         for dirpath, dirs, names in os.walk(root):
-            if len(Path(dirpath).parts) - base_depth >= DEPTH_MAX:
-                dirs[:] = []
             dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
+            if len(Path(dirpath).parts) - base_depth >= DEPTH_MAX:
+                deep += [(Path(dirpath) / d).as_posix() for d in dirs]
+                dirs[:] = []
             for n in sorted(names):
                 if CONFIG_RX.match(n):
                     out.append(Path(dirpath) / n)
                     if len(out) >= FILES_MAX:
+                        if partial is not None:
+                            partial.append(f"설정 파일을 {FILES_MAX}개까지만 봤다 — {Path(dirpath).as_posix()} 다음 폴더부터는 찾지 않았다")
                         return out
+    if deep and partial is not None:
+        partial.append(f"{DEPTH_MAX}단계보다 깊은 폴더 {len(deep)}곳은 찾지 않았다 (예: {', '.join(deep[:3])})")
     return out
 
 
@@ -238,13 +254,14 @@ def _imports(doc: dict, envf: dict[str, str]) -> dict[str, str]:
     return got
 
 
-def discover(roots: list[Path]) -> list[dict]:
+def discover(roots: list[Path]) -> Found:
     """프로젝트 설정의 DB 접속 — [{id, kind, profile, host, port, database, schema, user, at, has_password, prod?, unsupported?,
     _secret}]. 같은 접속(종류·호스트·포트·DB·사용자)은 하나로 — 처음 나온 자리를 at 에. _secret 는 툴킷만 쓴다 (에이전트에 주지 않는다)."""
     import yaml
 
     seen: dict[str, dict] = {}
-    files = _config_files(roots)
+    partial: list[str] = []
+    files = _config_files(roots, partial)
     tops = [Path(r) for r in roots]
     for f in files:
         try:
@@ -319,7 +336,7 @@ def discover(roots: list[Path]) -> list[dict]:
                 if c.get("unsupported") or c.get("kind") not in ("postgresql", "mysql", "sqlite"):
                     item["unsupported"] = True
                 seen[cid] = item
-    return list(seen.values())
+    return Found(seen.values(), partial)
 
 
 def public(c: dict) -> dict:

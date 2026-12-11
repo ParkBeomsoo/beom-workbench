@@ -243,10 +243,13 @@ def rank_blind(settings, run_: dict, task: str, items: list[dict], bench: list[d
     cost = sum(c for _, c in results)
     runs = [g for g, _ in results if isinstance(g, dict)]
     dropped = sum(1 for g, _ in results if g == "unreliable")
-    # 버린 판정이 절반을 넘으면 남은 것도 믿지 않는다 — 판정자가 기준 화면을 못 가려내는 상태다
-    if not runs or dropped * 2 > len(results):
-        return {"ok": False, "error": ("판정자가 덜 끝난 기준 화면을 실제 제품보다 위에 두어 순위를 믿을 수 없음" if dropped else "순위 결과를 읽지 못함"),
-                "dropped": dropped, "cost_usd": cost}
+    # 버린 판정이 절반을 넘으면 남은 것도 믿지 않는다 — 판정자가 기준 화면을 못 가려내는 상태다. Usable orderings must be a majority too:
+    # a judge that timed out or ranked only some screens twice left one ordering, and one ordering carries the position bias the
+    # shuffles are there to cancel (its spread read 0 — as if the judge had agreed with itself)
+    if not runs or dropped * 2 > len(results) or len(runs) * 2 <= len(results):
+        why = ("판정자가 덜 끝난 기준 화면을 실제 제품보다 위에 두어 순위를 믿을 수 없음" if dropped * 2 > len(results) else
+               f"순위 {len(results)}번 중 {len(runs)}번만 읽을 수 있어 믿을 수 없음" if runs else "순위 결과를 읽지 못함")
+        return {"ok": False, "error": why, "dropped": dropped, "runs": len(runs), "cost_usd": cost}
     standing, spread = {}, {}
     for label in {x["label"] for x in ours}:
         vals = [g[label] for g in runs if label in g]
@@ -334,7 +337,8 @@ def build_prompt(request: str, looks: list[dict], refs: list[dict], kind: str = 
                                    + (f", {'같은 과업을 푸는 제품' if b.get('role') == 'task' else '과업은 달라도 마감으로 인정받은 제품'}" if b.get("role") else "")
                                    + f"): {b['shot']}"
                                    + (f" — 리서처가 본 구성: {b['composition']}" if b.get("composition") else "")
-                                   + (f"\n  툴킷이 같은 방법으로 잰 것 — {measured(b['variety'])}" if b.get("variety") else "")
+                                   + (f"\n  툴킷이 같은 방법으로 잰 것 — {measured(b['variety'])}" if b.get("variety") else
+                                      f"\n  툴킷이 재지 못함 ({b['variety_error']}) — 이 제품은 그림으로만 견준다" if b.get("variety_error") else "")
                                    + (_held_line(held[f'bench-{i + 1}']) if f"bench-{i + 1}" in held else "")
                                    for i, b in enumerate(bench))
                        + "\n</benchmarks>\n")

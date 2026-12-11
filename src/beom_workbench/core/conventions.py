@@ -20,8 +20,68 @@ import re
 from collections import Counter
 from pathlib import Path
 
+from beom_workbench.common.listing import upto as _upto
 from beom_workbench.core.checkpoints import hidden  # 툴킷이 만든 파일 — 변경 탭·커밋과 같은 판단
 from beom_workbench.core import layout
+
+
+class _Cut(list):
+    """A list cut to its first items that remembers how many there were (`total`; None = more exist, count not taken).
+    scan()/inventory() report every such list under `more` so a short list never reads as 'that is all there is'."""
+
+    def __init__(self, items, total):
+        super().__init__(items)
+        self.total = total
+
+
+class _CutMap(dict):
+    """The dict form of _Cut (catalog entries)."""
+
+    def __init__(self, items, total):
+        super().__init__(items)
+        self.total = total
+
+
+def _top(items, n: int, total: int | None = -1):
+    """The first n of items. When more exist, a _Cut/_CutMap carrying the total (pass `total` when items is already cut;
+    None when only 'more exist' is known)."""
+    if isinstance(items, dict):
+        pairs = list(items.items())
+        total = len(pairs) if total == -1 else total
+        shown = dict(pairs[:n])
+        return _CutMap(shown, total) if total is None or total > len(shown) else shown
+    items = list(items)
+    total = len(items) if total == -1 else total
+    shown = items[:n]
+    return _Cut(shown, total) if total is None or total > len(shown) else shown
+
+
+MORE_NOTE = ("목록마다 앞부분만 실었다 (more 에 '전체 중 실은 수'). 여기 없다고 '없다'로 판단하지 않는다 — root 로 폴더를 좁혀 다시 부르거나 "
+             "그 이름·값을 파일에서 직접 찾는다")
+
+
+def _cuts(node, path: str = "") -> dict[str, str]:
+    """Every cut list in a result, by its path ('constants.named', 'data_helpers[2].functions') → '전체 N개 중 앞 M개'."""
+    out: dict[str, str] = {}
+    if isinstance(node, (_Cut, _CutMap)):
+        out[path] = f"전체 {node.total}개 중 앞 {len(node)}개" if node.total is not None else f"앞 {len(node)}개 — 더 있다"
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if isinstance(v, (dict, list)):
+                out.update(_cuts(v, f"{path}.{k}" if path else str(k)))
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            if isinstance(v, (dict, list)):
+                out.update(_cuts(v, f"{path}[{i}]"))
+    return out
+
+
+def _with_more(res: dict, files_seen: int | None = None) -> dict:
+    """res plus `more` (what each capped list left out) — and whether the file walk itself stopped at its limit."""
+    more = _cuts(res)
+    if files_seen is not None and files_seen >= COUNT_MAX * 2:
+        more["files"] = f"재사용 목록은 앞 {COUNT_MAX * 2}개 파일에서만 뽑았다 — 그 뒤 파일의 것은 없다 (root 로 좁혀 다시 부른다)"
+    return {**res, "more": {**more, "note": MORE_NOTE}} if more else res
 
 UI_EXTS = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".html", ".htm", ".jsp", ".ejs", ".hbs",
            ".njk", ".twig", ".erb", ".cshtml", ".razor", ".php", ".ftl", ".vm", ".j2", ".jinja", ".jinja2", ".mustache", ".liquid")
@@ -1046,7 +1106,7 @@ def field_actions(files: dict[str, str], limit: int = 30) -> list[dict]:
             kind = "더블클릭" if (evs[-1].group(1) or evs[-1].group(2)) else "클릭"
             add(m.group(1) or m.group(2), kind, _target(text[m.end():m.end() + 500]), rel, line(m.start()))
     rows = sorted(found.values(), key=lambda e: (-len(e["files"]), e["field"]))
-    return [{**{k: v for k, v in e.items() if k != "files"}, "files": len(e["files"])} for e in rows[:limit]]
+    return _top([{**{k: v for k, v in e.items() if k != "files"}, "files": len(e["files"])} for e in rows[:limit]], limit, len(rows))
 
 
 _SCAN_CACHE: dict[str, tuple] = {}
@@ -1082,14 +1142,15 @@ def scan(target: Path, near: list[str] | None = None, like: str = "") -> dict:
         _SCAN_CACHE[str(t)] = (sig, whole)
     out = {k: v for k, v in whole["result"].items()}
     out["similar"] = similar(t, whole["parsed"], whole["shared"], near or [], like, part_names=whole["part_names"])
-    return out
+    return _with_more(out, whole.get("files_seen"))
 
 
 def _scan_whole(t: Path) -> dict:
     base, parsed = collect(t)
     shared = _shared(parsed)
     items = []
-    for name, ent in sorted(shared.items(), key=lambda kv: (-len(kv[1]["files"]), kv[0]))[:20]:
+    ranked = sorted(shared.items(), key=lambda kv: (-len(kv[1]["files"]), kv[0]))
+    for name, ent in ranked[:20]:
         ctx = {}
         for label, sel in (("화면", [u for u in ent["uses"] if not u["popup"]]), ("팝업 안", [u for u in ent["uses"] if u["popup"]])):
             if not sel:
@@ -1103,6 +1164,7 @@ def _scan_whole(t: Path) -> dict:
             }
         items.append({"name": name, "kind": ent["kind"], "files": len(ent["files"]), **({"source": ent["source"]} if ent["source"] else {}),
                       "how": ctx})
+    items = _top(items, 20, len(ranked))
     evs: Counter = Counter()
     ev_files: Counter = Counter()
     ev_ex: dict[str, str] = {}
@@ -1113,7 +1175,7 @@ def _scan_whole(t: Path) -> dict:
             if e not in ev_ex and e in p["event_ex"]:
                 ln, code = p["event_ex"][e]
                 ev_ex[e] = f"{rel}:{ln} {code}"
-    events = [{"event": e, "files": ev_files[e], "example": ev_ex.get(e, "")} for e, _ in ev_files.most_common(15)]
+    events = _top([{"event": e, "files": ev_files[e], "example": ev_ex.get(e, "")} for e, _ in ev_files.most_common(15)], 15, len(ev_files))
     # 재사용 목록 — 번역 키·CSS 클래스·여러 파일의 상수·데이터 쪽 함수·서버 서비스 (화면 부품만 보여 주면 나머지는 새로 만들었다)
     part_list = parts(parsed, _file_users(t, parsed))
     lib = library(parsed)
@@ -1125,7 +1187,7 @@ def _scan_whole(t: Path) -> dict:
               "shared": items, "events": events, "library": lib,
               **({"field_actions": acts} if acts else {}),
               **({"parts": part_list} if part_list else {}), **({"unstyled": uns} if uns else {}), **_inventory(files)}
-    return {"result": result, "parsed": parsed, "shared": shared, "part_names": _part_names(parsed, part_list)}
+    return {"result": result, "parsed": parsed, "shared": shared, "part_names": _part_names(parsed, part_list), "files_seen": len(files)}
 
 
 def _option(a: str, c: int, pr: dict) -> str:
@@ -1149,7 +1211,8 @@ def library(parsed: dict[str, dict], top_files: int = 6, top_names: int = 40) ->
         return (bool(PART_DIR_RX.search("/" + rel)) and bool(p["defs"]) and not _data_module(rel) and not _is_catalog(rel)
                 and rel.lower().endswith((".js", ".mjs", ".cjs", ".ts") + TEMPLATE_EXTS))
     out = []
-    for rel, p in sorted(parsed.items(), key=lambda kv: (-len(kv[1].get("lib_shared") or ()), kv[0])):
+    ranked = sorted(parsed.items(), key=lambda kv: (-len(kv[1].get("lib_shared") or ()), kv[0]))
+    for i, (rel, p) in enumerate(ranked):
         shared = p.get("lib_shared") or set()
         if not shared and not common_file(rel, p):
             continue
@@ -1168,9 +1231,11 @@ def library(parsed: dict[str, dict], top_files: int = 6, top_names: int = 40) ->
                     example = f"{r2}:{ln} {q['lines'][ln - 1].strip()[:100] if 0 < ln <= len(q['lines']) else ''}".rstrip()
             others.append({"name": d, "files": users, **({"example": example} if example else {})})
         if others:
-            out.append({"file": rel, "shared": sorted(shared), "others": others[:top_names]})
+            out.append({"file": rel, "shared": sorted(shared), "others": _top(others, top_names)})
         if len(out) >= top_files:
-            break
+            # the rest are only counted as candidate files (listing their functions is the costly part)
+            rest = sum(1 for r2, q in ranked[i + 1:] if q.get("lib_shared") or common_file(r2, q))
+            return _top(out, top_files, len(out) + rest)
     return out
 
 
@@ -1332,7 +1397,7 @@ def parts(parsed: dict[str, dict], users: dict[str, set[str]], top: int = 20) ->
             continue
         out.append({"file": rel, "users": len(us), **({"used_by": sorted(us)[:4]} if us else {}), **_options(rel, p["text"])})
     out.sort(key=lambda x: (-x["users"], x["file"]))
-    return out[:top]
+    return _top(out, top)
 
 
 def _part_names(parsed: dict[str, dict], part_list: list[dict]) -> set[str]:
@@ -1470,7 +1535,7 @@ def _function_options(text: str, top: int = 12) -> list[str]:
                 got.append(f"{nm}({_short_params(im.group(1))})" if im else nm)
             sig += f" → {{ {', '.join(got)} }}" if got else ""
         out.append(sig + (f" — 기본값 {', '.join(dict.fromkeys(opts))}" if opts else ""))
-    return out[:top]
+    return _top(out, top)
 
 
 def _options(rel: str, text: str) -> dict:
@@ -1482,7 +1547,7 @@ def _options(rel: str, text: str) -> dict:
     if low.endswith(TEMPLATE_EXTS) or "{%" in text:
         fns = [f"{m.group(1)}({_short(m.group(2), 80)}) :{_lineno(text, m.start())}"
                for m in re.finditer(r"\{%-?\s*macro\s+(\w+)\s*\(([^)]*)\)", text)]
-        return {"functions": fns[:12]} if fns else {}
+        return {"functions": _top(fns, 12)} if fns else {}
     fns = _function_options(text) if low.endswith((".js", ".mjs", ".cjs", ".ts")) else []
     return {"functions": fns} if fns else {}
 
@@ -1533,7 +1598,7 @@ def unstyled(files: dict[str, str], shared: set[str], top: int = 20, per_file: i
                 continue  # 고르는 데 쓰는 표지
             seen.add(c)
             out.append({"class": c, "at": f"{rel}:{_lineno(text, pos)}", **({"shared": True} if rel in shared else {})})
-    return out[:top]
+    return _top(out, top)
 
 
 # ---------------------------------------------------------------- 만든 뒤: 다른 화면들과 다른 곳
@@ -2257,8 +2322,8 @@ def _namespaces(files: dict[str, str]) -> list[dict]:
         for m in NS_RX.finditer(text):
             fns = sorted({a or b for a, b in DEF_RX.findall(text)})
             if fns:
-                out.append({"rule": m.group(1) + ".*", "at": f"{rel}:{_lineno(text, m.start())}", "for": fns[:8]})
-    return out[:10]
+                out.append({"rule": m.group(1) + ".*", "at": f"{rel}:{_lineno(text, m.start())}", "for": _top(fns, 8)})
+    return _top(out, 10)
 
 
 def _catalog_lookups(files: dict[str, str], names: set[str]) -> dict[str, list[str]]:
@@ -2308,9 +2373,9 @@ def catalog(files: dict[str, str], top: int = 150) -> dict | None:
     main = max(cats, key=lambda r: len(cats[r]))
     pri = re.compile(r"^(?:common|msg|message|messages|label|labels|button|btn|status|code|codes|validation|error|errors)\b", re.I)
     entries = sorted(cats[main], key=lambda e: (not pri.match(e[0]), e[2]))[:top]
-    out: dict = {"files": [f"{r} ({len(v)})" for r, v in sorted(cats.items(), key=lambda kv: -len(kv[1]))][:10],
+    out: dict = {"files": _top([f"{r} ({len(v)})" for r, v in sorted(cats.items(), key=lambda kv: -len(kv[1]))], 10),
                  "keys": sum(len(v) for v in cats.values()), "from": main,
-                 "entries": {k: v[:60] for k, v, _ in sorted(entries, key=lambda e: e[2])}}
+                 "entries": _top({k: v[:60] for k, v, _ in sorted(entries, key=lambda e: e[2])}, top, len(cats[main]))}
     groups = _catalog_groups(files, [k for k, _, _ in cats[main]], pri)
     if groups:
         out["groups"] = groups
@@ -2389,7 +2454,7 @@ def styles(files: dict[str, str], top_files: int = 20, top_classes: int = 80) ->
                 out.append({"file": rel, "scope": scope, "classes": sorted(cls)[:top_classes],
                             **({"more": len(cls) - top_classes} if len(cls) > top_classes else {}), **({"rules": rules} if rules else {})})
     out.sort(key=lambda x: (x["scope"] != "global", -len(x["classes"]), x["file"]))
-    return out[:top_files]
+    return _top(out, top_files)
 
 
 def style_repeats(files: dict[str, str], top: int = 15) -> list[dict]:
@@ -2405,7 +2470,7 @@ def style_repeats(files: dict[str, str], top: int = 15) -> list[dict]:
                     by.setdefault(c, {}).setdefault(rel, _short(f"{sel} {{{body}}}", 100))
     out = [{"class": c, "files": sorted(v)[:6], "rule": v[sorted(v)[0]]} for c, v in by.items() if len(v) >= 2]
     out.sort(key=lambda x: (-len(x["files"]), x["class"]))
-    return out[:top]
+    return _top(out, top)
 
 
 # ---- 상수·값 목록
@@ -2474,8 +2539,9 @@ def constants(files: dict[str, str], top: int = 30, top_single: int = 15) -> dic
     single = [{"values": list(v[0][2])[:12], "at": [f"{v[0][0]}:{v[0][1]}"]} for v in seen.values()
               if len(v) == 1 and v[0][0].lower().endswith(SCREEN_EXTS)
               and not re.search(r"\b(?:defineEmits|defineProps|emits|props|inject)\b", _code_at(files[v[0][0]], v[0][1]))]
+    total = len(lists) + len(single)
     lists = lists[:top] + single[:top_single]
-    return {**({"named": named[:top]} if named else {}), **({"lists": lists} if lists else {})}
+    return {**({"named": _top(named, top)} if named else {}), **({"lists": _top(lists, len(lists), total)} if lists else {})}
 
 
 # ---- 데이터 쪽 함수 (api·mock·service·store) · 서버 서비스와 쿼리
@@ -2508,9 +2574,9 @@ def data_helpers(files: dict[str, str], top_files: int = 12, top_names: int = 30
             exported = bool(re.search(r"\bexport\s+(?:default\s+)?(?:async\s+)?$", text[max(0, m.start() - 30):m.start()]))
             fns.append(f"{name}({_short_params(params)}) :{_lineno(text, m.start())}" + ("" if exported else " (내보내지 않음)"))
         if fns:
-            out.append({"file": rel, "functions": fns[:top_names]})
+            out.append({"file": rel, "functions": _top(fns, top_names)})
     out.sort(key=lambda x: (not re.search(r"mock|util|helper|common", x["file"], re.I), x["file"]))
-    return out[:top_files]
+    return _top(out, top_files)
 
 
 SERVER_CLASS_RX = re.compile(r"(?:^|/)([A-Z]\w*?)(Service|ServiceImpl|Mapper|Dao|DAO|Repository|Repo|Store|Query|Queries)\.(?:java|kt|cs)$")
@@ -2574,7 +2640,7 @@ def server_services(files: dict[str, str], top: int = 25, per: int = 14) -> list
                 by.setdefault(_entity(ent), []).extend(items)
     out = [{"entity": k, "items": v[:per], **({"more": len(v) - per} if len(v) > per else {})} for k, v in by.items() if v]
     out.sort(key=lambda x: (-len(x["items"]), x["entity"]))
-    return out[:top]
+    return _top(out, top)
 
 
 MSG_FN_RX = re.compile(r"alert|confirm|toast|flash|notif|message|msg", re.I)
@@ -2600,10 +2666,10 @@ def messages(files: dict[str, str], top: int = 30) -> list[dict]:
                         if HUMAN_RX.search(s.strip())), None)
             if not lit or lit in seen:
                 continue
+            if len(out) >= top:
+                return _top(out, top, None)  # one more exists — the rest are not counted (that would read every file)
             seen.add(lit)
             out.append({"text": lit[:80], "at": f"{rel}:{_lineno(text, m.start())}", "via": name})
-            if len(out) >= top:
-                return out
     return out
 
 
@@ -2627,13 +2693,14 @@ def template_filters(files: dict[str, str], top: int = 30) -> list[dict]:
                 d = re.search(r"^[ \t]*def\s+" + re.escape(fn) + r"\s*\(", text, re.M)
                 out.append({"name": m.group(ng) or fn, "at": f"{rel}:{_lineno(text, m.start())}",
                             **({"def": f"{rel}:{_lineno(text, d.start())} {_code_at(text, _lineno(text, d.start()))}"} if d else {})})
-    return out[:top]
+    return _top(out, top)
 
 
 def inventory(target: Path) -> dict:
     """재사용 목록 — 번역 키(catalog), CSS 클래스(styles), 여러 파일의 상수·값 목록(constants), 데이터 쪽 함수(data_helpers),
     서버 서비스·쿼리(server). 비어 있는 것은 뺀다."""
-    return _inventory({rel: _read(p) for rel, p in src_files(target).items()})
+    files = {rel: _read(p) for rel, p in src_files(target).items()}
+    return _with_more(_inventory(files), len(files))
 
 
 def _inventory(files: dict[str, str]) -> dict:
@@ -3044,16 +3111,23 @@ def _template_classes(text: str) -> list[tuple[str, int]]:
     return out
 
 
-def _hook_text(t: Path) -> str:
-    """테스트·화면 케이스가 고르는 데 쓰는 이름 — 스타일이 없어도 되는 클래스 (.f-name 같은 표지)."""
-    parts = []
-    for f in list(layout.test_files(t))[:200]:
-        parts.append(_read(Path(f))[:100_000])
+def _hooked(t: Path, names: set[str]) -> set[str]:
+    """테스트·화면 케이스가 고르는 데 쓰는 이름 — 스타일이 없어도 되는 클래스 (.f-name 같은 표지). Returns the ones of `names`
+    that a test file or a .beom/*.json case uses. Reads every such file whole until all names are found — a capped read
+    (200 of an unordered set, 100k chars each) made classes used only in unread tests look unstyled. Called only for candidates."""
+    left, found = set(names), set()
+    files = [Path(f) for f in sorted(layout.test_files(t))]
     d = t / ".beom"
     if d.is_dir():
-        for f in sorted(d.glob("*.json"))[:20]:
-            parts.append(_read(f)[:400_000])
-    return "\n".join(parts)
+        files += sorted(d.glob("*.json"))
+    for f in files:
+        if not left:
+            break
+        text = _read(f)
+        for c in [c for c in left if re.search(r"(?<![\w-])" + re.escape(c) + r"(?![\w-])", text)]:
+            found.add(c)
+            left.discard(c)
+    return found
 
 
 def _dup_classes(t: Path, now: dict, before: dict, touched: set) -> list[dict]:
@@ -3076,9 +3150,8 @@ def _dup_classes(t: Path, now: dict, before: dict, touched: set) -> list[dict]:
             used += 1
             defined += c in glob or c in local.get(rel, ())
     own_rules = used >= 5 and defined / used >= 0.7
-    hooks = _hook_text(t) if own_rules else ""
     globals_files = sorted(r for r, tx in now.items() if any(s == "global" for s, _, _ in style_sources(r, tx)) and r.lower().endswith(STYLE_EXTS))
-    out = []
+    out, bare_at = [], []
     for rel in sorted(touched):
         low = rel.lower()
         script = low.endswith(UI_EXTS) and not low.endswith(SCREEN_EXTS)  # 화면을 그리는 스크립트 — classList.add·className 으로 붙이는 클래스
@@ -3100,10 +3173,15 @@ def _dup_classes(t: Path, now: dict, before: dict, touched: set) -> list[dict]:
             if others:
                 out.append(_f(f"{rel}:{ln}", f"클래스 {c} 는 {others[0]} 의 scoped 스타일에만 있어 여기서는 걸리지 않는다 — 공통 스타일의 "
                                              "클래스를 쓰거나, 이 화면 스타일에 둔다", [f"{others[0]} .{c}"]))
-            elif own_rules and not re.search(r"(?<![\w-])" + re.escape(c) + r"(?![\w-])", hooks):
+            elif own_rules:
                 bare.append((c, ln))
         if bare:
-            out.append(_f(f"{rel}:{bare[0][1]}", f"스타일 규칙이 닿지 않는 클래스 {', '.join(c for c, _ in bare[:8])} — 공통 스타일"
+            bare_at.append((rel, text, bare))
+    hooks = _hooked(t, {c for _, _, bare in bare_at for c, _ in bare}) if bare_at else set()
+    for rel, text, bare in bare_at:
+        bare = [(c, ln) for c, ln in bare if c not in hooks]
+        if bare:
+            out.append(_f(f"{rel}:{bare[0][1]}", f"스타일 규칙이 닿지 않는 클래스 {', '.join(_upto([c for c, _ in bare], 8))} — 공통 스타일"
                                                  f"({', '.join(globals_files[:2]) or '없음'})에 같은 일을 하는 클래스가 있으면 그것을 쓴다",
                           [f"{rel}:{ln} {_code_at(text, ln)}" for _, ln in bare[:3]]))
     return out

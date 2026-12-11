@@ -1375,6 +1375,8 @@ def naming_doc(stem: str, path: Path | None = None) -> bool:
     return not _RECORD_NO.match(stem)
 NAMING_EXTS = DOC_EXTS + (".xlsx", ".csv", ".tsv")
 GUIDE_DEPTH = 3
+REPO_STACK_MAX = 40
+DECLARED_MAX = 60  # documents the project says to read, listed as 'read all' — past this the rest are counted and pointed to
 # 규칙 문서 밖의 프로젝트 문서 — 기능 설명·API 명세·데이터 정의·화면 설계·운영 안내. 이름으로 규칙인지 가릴 수 없는 것이 대부분이라
 # 목록(과 제목)만 싣고, 에이전트가 요청과 관련된 것을 골라 연다 (에이전트 혼자일 때처럼 둘러보게 — 규칙 문서만 보게 좁히지 않는다)
 REF_EXTS = DOC_EXTS + (".xlsx", ".pptx", ".hwpx")
@@ -1440,7 +1442,7 @@ def guides(target_root: str | Path) -> dict | None:
                 elif any(x.glob("*.md")) or any(x.glob("*.pdf")) or any(x.glob("*.docx")):
                     add(docs, x, "/")
                     covered.append(x)
-                for f in sorted(x.rglob("*"))[:400]:  # 규칙 폴더 안에 둔 이름 사전도 찾는다 (폴더 하나로 묶어 두면 놓쳤다)
+                for f in sorted(x.rglob("*")):  # 규칙 폴더 안에 둔 이름 사전도 찾는다 (폴더 하나로 묶어 두면 놓쳤다) — 폴더 전체를
                     if f.is_file() and f.suffix.lower() in NAMING_EXTS and naming_doc(f.stem, f):
                         add(naming, f)
             scan(x, depth - 1, level + 1)
@@ -1456,9 +1458,11 @@ def guides(target_root: str | Path) -> dict | None:
         scan(root, GUIDE_DEPTH, 0)
     repos = []
     if not top:
-        for r in workbranch.child_repos(root)[:40]:
+        # every repo — the agent picks the ones the task touches in wb_scope from this list (a cut list hid repos it could not pick).
+        # The stack is looked up for the first REPO_STACK_MAX only (stat/glob per marker); the rest go by name.
+        for i, r in enumerate(workbranch.child_repos(root)):
             st = sorted({name for marker, name in STACK_MARKERS.items()
-                         if (r / marker).is_file() or (marker.startswith("*") and any(r.glob(marker)))})
+                         if (r / marker).is_file() or (marker.startswith("*") and any(r.glob(marker)))}) if i < REPO_STACK_MAX else None
             repos.append({"name": rel(r), "stack": st})
     # 에이전트 지시는 그 폴더 안을 고칠 때 적용된다 — 대상 폴더와 그 위·아래의 것과, 옆 폴더(모노레포의 다른 앱)의 것을 가른다.
     # 옆 앱의 지시('목업 서버는 res.json 으로 바로')를 이번 대상에 따르면 대상의 규칙과 부딪친다.
@@ -1471,15 +1475,22 @@ def guides(target_root: str | Path) -> dict | None:
     # 이름의 낱말(rules·guide·규칙…)로 찾은 문서는 짐작이라 후보로만 둔다: 그 낱말이 없는 '개발하기 전에.md' 는 못 찾고, 'guide' 가 든
     # 사용 설명서는 규칙으로 셌다. README 의 링크는 넣지 않는다 — 번역본·라이선스·기여 안내까지 모두 '반드시 읽기'가 됐다
     applies = [a for a in near if (root / a).resolve().parent in {root, *root.parents}]
-    declared = []
+    declared, past, past_from = [], [], []
     for src in [*applies, *hubs]:
         for d in _linked_docs(root, (root / src).resolve(), top):
             v = rel(d)
-            if v not in declared and v not in near and v not in hubs and len(declared) < 60:
+            if v in declared or v in past or v in near or v in hubs:
+                continue
+            if len(declared) < DECLARED_MAX:
                 declared.append(v)
+            else:
+                past.append(v)
+                if src not in past_from:
+                    past_from.append(src)
     docs = [*declared, *[d for d in docs if d not in declared]]
     out = {"hubs": hubs, "agents": near, "agents_other": other, "docs": docs, "repos": repos,
-           **({"declared": declared} if declared else {}), **({"naming": naming} if naming else {})}
+           **({"declared": declared} if declared else {}), **({"naming": naming} if naming else {}),
+           **({"declared_more": {"count": len(past), "from": past_from}} if past else {})}
     listed = {(root / x.rstrip("/")).resolve() for k in ("hubs", "agents", "agents_other", "docs", "naming") for x in out.get(k) or []}
     listed |= {c.resolve() for c in covered}  # 허브로 실은 규칙 폴더 — 그 안의 정책 문서는 허브의 읽기 순서로
     refs =_project_docs(root, top, listed)
@@ -1494,7 +1505,7 @@ _LINK = re.compile(r"\]\(([^)\s#?]+)[^)]*\)|`([^`\r\n]+\.(?:md|mdx|txt|pdf|docx|
 def _linked_docs(root: Path, src: Path, top: Path | None) -> list[Path]:
     """src 문서가 이어 둔 문서 (마크다운 링크·백틱으로 적은 경로) 중 실제로 있는 저장소 안의 문서 — 그 문서가 '읽으라'고 한 사실."""
     try:
-        text = src.read_text(encoding="utf-8", errors="replace")[:200_000]
+        text = src.read_text(encoding="utf-8", errors="replace")  # whole — a link past a cut would not count as declared
     except OSError:
         return []
     bound = (top or root).resolve()
@@ -1513,7 +1524,7 @@ def _linked_docs(root: Path, src: Path, top: Path | None) -> list[Path]:
             continue
         if ok and p != src and p not in out:
             out.append(p)
-    return out[:60]
+    return out  # the caller caps the 'read all' list and says how many it left out
 
 
 def _doc_title(p: Path) -> str:
@@ -1587,16 +1598,19 @@ def doc_texts(target_root: str | Path, g: dict | None, base: str | Path | None =
         n = n.split("「")[0].split(" (")[0]
         p = origin / n
         if n.endswith("/") and p.is_dir():  # 규칙 폴더 — 그 안의 오피스 문서
-            names += [os.path.relpath(f, origin).replace("\\", "/") for f in sorted(p.rglob("*"))[:400]
+            names += [os.path.relpath(f, origin).replace("\\", "/") for f in sorted(p.rglob("*"))
                       if f.is_file() and f.suffix.lower() in docs_mod.CONVERTIBLE]
         else:
             names.append(n)
+    left = []  # office documents past the conversion cap — listed so the prompt can say they exist and were not converted
     for n in names:
         src = (origin / n).resolve()
         if src.suffix.lower() not in docs_mod.CONVERTIBLE or n in text or not src.is_file():
             continue
         if len(text) >= TEXT_DOCS_MAX:
-            break
+            if n not in left:
+                left.append(n)
+            continue
         try:
             body = docs_mod.to_text(src)
         except Exception:  # noqa: BLE001 — 바꾸지 못하면 원본 경로만 싣는다
@@ -1608,7 +1622,8 @@ def doc_texts(target_root: str | Path, g: dict | None, base: str | Path | None =
                 dst = out / f"{src.parent.name}-{src.name}.md"  # 다른 폴더의 같은 이름
             dst.write_text(f"# {src.name}\n\n원본: {src}\n\n{body}", encoding="utf-8")
             text[n] = os.path.relpath(dst, Path(target_root)).replace("\\", "/")
-    return {**g, **({"texts": text} if text else {})}
+    g = {k: v for k, v in g.items() if k != "texts_left"}
+    return {**g, **({"texts": text} if text else {}), **({"texts_left": left} if left else {})}
 
 
 def _guides_lines(g: dict | None) -> list[str]:
@@ -1633,7 +1648,10 @@ def _guides_lines(g: dict | None) -> list[str]:
 
     declared = g.get("declared") or []
     if declared:
-        parts.append("에이전트 지시·규칙 허브가 읽으라고 이어 둔 문서(모두 읽는다): " + ", ".join(map(shown, declared)))
+        more = g.get("declared_more") or {}
+        parts.append("에이전트 지시·규칙 허브가 읽으라고 이어 둔 문서(모두 읽는다): " + ", ".join(map(shown, declared))
+                     + (f" — 이 밖에도 {more['count']}개가 더 이어져 있다 (여기 다 싣지 않았다): {', '.join(more.get('from') or [])} 의 링크를 열어 "
+                        "이번 작업에 닿는 것을 읽는다" if more.get("count") else ""))
     guessed = [d for d in g.get("docs") or [] if d not in declared]
     if guessed:
         parts.append("이름으로 보아 정책·가이드·화면 설계일 수 있는 문서 (열어 보고 규칙이면 따른다): " + ", ".join(map(shown, guessed)))
@@ -1648,13 +1666,19 @@ def _guides_lines(g: dict | None) -> list[str]:
         lines.append("[작업 규칙·정책 — 대화창에 붙이지 않았어도 이 저장소에 있으니 시작 전에 직접 읽고 따른다] " + " · ".join(parts))
     folder_texts = [f"{k} → {v}" for k, v in text.items() if not any(k == x.split("「")[0] for x in [*(g.get("docs") or []), *(g.get("naming") or []), *(g.get("refs") or [])])]
     if folder_texts:
-        lines.append("[글로 바꿔 둔 문서 — 규칙 폴더 안의 오피스 문서] " + ", ".join(_upto(folder_texts, 12)))
+        lines.append("[글로 바꿔 둔 문서 — 규칙 폴더 안의 오피스 문서] " + ", ".join(_upto(folder_texts, 12))
+                     + (" (나머지도 .beom/refs/docs/ 에 있다)" if len(folder_texts) > 12 else ""))
+    if g.get("texts_left"):
+        lines.append(f"[글로 바꾸지 않은 오피스 문서 {len(g['texts_left'])}개 — 툴킷은 한 번에 {TEXT_DOCS_MAX}개까지만 글로 바꾼다] "
+                     + ", ".join(_upto(g["texts_left"], 12)) + " — 이번 작업에 닿는 문서면 원본을 직접 연다 (docx·xlsx·pptx·hwpx 는 "
+                     "압축된 XML 이다). 읽지 않은 문서의 내용을 '없다'로 판단하지 않는다")
     if g.get("refs"):
         lines.append("[프로젝트 문서 — 규칙 밖의 설명·명세·자료] " + ", ".join(
             r + (f" (글로 바꾼 것: {text[r.split('「')[0]]})" if text.get(r.split("「")[0]) else "") for r in g["refs"])
             + " — 요청과 닿는 것(같은 기능·도메인·API·데이터·화면·운영)은 이름과 제목으로 골라 열어 보고 근거로 쓴다. 모두 읽을 필요는 없다")
     if g.get("repos"):
-        lines.append("[작업 공간의 저장소] " + ", ".join(f"{r['name']}({'/'.join(r['stack']) or '?'})" for r in g["repos"])
+        lines.append("[작업 공간의 저장소] " + ", ".join(r["name"] + (f"({'/'.join(r['stack']) or '?'})" if r.get("stack") is not None else "")
+                                                     for r in g["repos"])
                      + " — 이번 작업이 닿는 저장소(또는 새 프로그램의 새 폴더)는 요청을 보고 판단해 wb_scope 로 알린다")
     return lines
 
@@ -1968,11 +1992,11 @@ def _brief(run: dict, st: dict | None, settings: Settings | None = None) -> str:
     found = list(plan.get("research") or [])
     if found:  # 앞서 조사한 것 — 계획을 고칠 때 처음부터 다시 찾지 않게 (바뀐 부분만 다시 찾는다)
         lines.append("[앞서 조사한 것 — 계획이 바뀌면 바뀐 부분만 다시 찾고 나머지는 이것을 쓴다] " + " / ".join(
-            f"{r.get('area')}: {str(r.get('finding') or '')[:160]}" + (f" ({r['source']})" if r.get("source") else "") for r in found))
+            f"{r.get('area')}: {str(r.get('finding') or '')}" + (f" ({r['source']})" if r.get("source") else "") for r in found))
     locked = shared_locked(run)
     if locked:
         lines.append("[고치지 않을 공통 부품 — 다른 화면들이 쓴다. 꼭 바꿔야 하면 계획의 shared_changes 로 신고하고 승인을 받는다] "
-                     + ", ".join(f"{k}({v}곳)" for k, v in list(locked.items())[:25]) + (" …" if len(locked) > 25 else ""))
+                     + ", ".join(_upto([f"{k}({v}곳)" for k, v in locked.items()], 25)))
     lines += _guides_lines(run.get("guides"))
     if run.get("base_dir") and run["mode"] != "plan":  # 기획 모드는 라운드 지시에 따로 싣는다
         # 사용자가 정한 기준 폴더 — 규칙 문서·정책·공통 코드가 대상 폴더 밖에 있을 때. 읽기는 묻지 않는다(내용에 비밀 값이 보이는 파일만 묻는다)
@@ -2059,19 +2083,25 @@ def restored_line(run: dict, answers: list[str] | None = None) -> str:
         how = ("계획 카드의 decisions 에 지난 답을 고른 채로 싣는다 — 사용자가 카드에서 다시 고른다 (같은 것을 따로 또 묻지 않는다)" if waits else
                "이 실행은 계획 카드가 없으니 그 결정에 다시 닿으면 같은 질문을 다시 한다 (wb_person_ask must: true — 툴킷이 카드에 지난 답을 미리 골라 둔다)")
         parts.append("그 시점 뒤에 받은 답(되돌렸으니 아직 정하지 않은 상태다 — 사용자가 바꾸려고 되돌렸을 수 있으니 그대로 정했다고 보지 않는다): "
-                     + " / ".join(_upto(answers, 8)) + " — " + how + ". 되돌린 까닭이 그 답을 정하면 묻지 않고 따른다.")
+                     + " / ".join(answers) + " — " + how + ". 되돌린 까닭이 그 답을 정하면 묻지 않고 따른다.")
     msgs = list(r.get("messages") or [])
     if msgs:
         parts.append("그 시점 뒤에 사용자가 보낸 말(지금은 반영되지 않은 상태다 — 되돌린 까닭이 다시 하라고 하지 않으면 다시 반영하지 않는다): "
-                     + " / ".join(f"'{str(m)[:120]}'" for m in msgs[:6]) + ".")
+                     + " / ".join(f"'{_clip(m, 300)}'" for m in msgs) + ".")
     gone, changed = list(r.get("reqs_gone") or []), list(r.get("reqs_changed") or [])
     if gone or changed:
-        bits = [f"{x.get('id')} '{str(x.get('text') or '')[:80]}'" for x in gone[:8]]
-        bits += [f"{x.get('id')} (그때 글: '{str(x.get('then') or '')[:80]}')" for x in changed[:8]]
+        bits = [f"{x.get('id')} '{_clip(x.get('text'), 120)}'" for x in gone]
+        bits += [f"{x.get('id')} (그때 글: '{_clip(x.get('then'), 120)}')" for x in changed]
         parts.append("요구사항(만들 것)은 되돌리지 않고 그대로 둔다 — 그 시점 뒤에 생기거나 바뀐 것: " + ", ".join(bits) + ". 되돌린 까닭이 그것을 "
                      "빼거나 바꾸라는 뜻일 때만 고친다 (wb_make_requirements).")
     parts.append(reason)
     return " ".join(parts)
+
+
+def _clip(s, n: int) -> str:
+    """s up to n characters — a longer one ends with a visible mark and its full length (never a silent cut)."""
+    s = str(s or "")
+    return s if len(s) <= n else s[:n] + f"…(전체 {len(s)}자 중 앞 {n}자)"
 
 
 def _after(at: str | None, since: str | None) -> bool:
@@ -2107,8 +2137,9 @@ def answered_items(settings: Settings, run_id: str, since: str | None = None) ->
 
 
 def answered_questions(settings: Settings, run_id: str, since: str | None = None) -> list[str]:
-    """이 실행에서 사용자가 답한 질문 카드 — '질문 → 답' 한 줄씩 (since 뒤에 답한 것만)."""
-    return [f"{x['head']} → {x['text'][:160]}" for x in answered_items(settings, run_id, since)][-8:]
+    """이 실행에서 사용자가 답한 질문 카드 — '질문 → 답' 한 줄씩 (since 뒤에 답한 것만). All of them: after a restore every one is
+    an undone decision the agent must know about (a last-8 cut dropped the earlier ones without a word)."""
+    return [f"{x['head']} → {_clip(x['text'], 300)}" for x in answered_items(settings, run_id, since)]
 
 
 def cp_state_file(settings: Settings, run_id: str, cid: str) -> Path:
@@ -4269,7 +4300,7 @@ class Runner:
             except Exception:  # noqa: BLE001
                 changed = []
             from beom_workbench.core import tasks
-            touched = {fp for fp, e in fails.items() if tasks.mentions(e.get("tail") or "", changed)}
+            touched = {fp for fp, e in fails.items() if tasks.mentions(tasks.output_text(e), changed)}
             if touched and touched <= fails_seen:
                 return "이번에 바꾼 파일에서 난 실패가 앞 라운드와 똑같습니다 (앞서 실패한 검사 중 새로 통과한 것도 없음)"
         return None

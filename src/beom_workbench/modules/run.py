@@ -1609,7 +1609,7 @@ def _user_texts(run: dict) -> list[str]:
               for ln in str(block).splitlines() if ln.startswith("- ")]
     brief = Path(run["target_root"]) / ".beom" / "brief"
     if brief.is_dir():
-        texts += [f.read_text(encoding="utf-8", errors="replace")[:200_000] for f in brief.rglob("*") if f.suffix.lower() in (".md", ".txt")]
+        texts += [f.read_text(encoding="utf-8", errors="replace") for f in brief.rglob("*") if f.suffix.lower() in (".md", ".txt")]  # whole: a quote past a cut read as "not the user's words"
         # 첨부 원문 그 자체 — 앱이 뽑아 둔 사본만 보면 변환이 빠뜨린 곳(스크립트가 그리는 화면 목업 등)에서 옮긴 요구사항이 '사용자의 말에
         # 없다'로 돌아간다. 원문에 있는 말이면 사용자의 말이다
         texts += [_doc_text(f) for f in brief.rglob("*") if f.suffix.lower() in _DOC_SRC]
@@ -1876,16 +1876,16 @@ def _origin_text(run: dict, f: str) -> str:
             for k, v in (g.get("texts") or {}).items():
                 if _same_file(_rel(k), _rel(f)) or Path(k).name == p.name:
                     try:
-                        return (Path(run["target_root"]) / v).read_text(encoding="utf-8")[:400_000]
+                        return (Path(run["target_root"]) / v).read_text(encoding="utf-8")
                     except OSError:
                         pass
         try:
             from beom_workbench.core import docs
-            return (docs.to_text(p) or "")[:400_000]
+            return docs.to_text(p) or ""
         except Exception:  # noqa: BLE001
             return ""
     try:
-        return p.read_text(encoding="utf-8", errors="replace")[:400_000]
+        return p.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
 
@@ -3518,7 +3518,9 @@ def wb_handoff(summary: str, how_to_run: str | list[str], risks: str | list[str]
         said = " ".join(str(x) for x in _as_list(data.get("risks") or [])).lower()
         # 지적마다 반영했는지 — 툴킷이 본 사실(리뷰 뒤에 그 파일이 바뀌었나·까닭을 남겼나)을 카드에 함께 보인다
         fs = [{**f, "state": _finding_state(run, f, at, said, rv.get("files"))} for f in list(rv.get("findings") or [])]
-        data["review"] = {"findings": fs, "error": rv.get("error") or "", "langs": rv.get("langs") or []}
+        data["review"] = {"findings": fs, "error": rv.get("error") or "", "langs": rv.get("langs") or [],
+                          # what the reviewers did not see goes on the card with the findings — "no clear defects" is not about these
+                          **{k: rv[k] for k in ("unreviewed", "partly_reviewed", "screen_error", "screens_unreviewed") if rv.get(k)}}
     if run is not None and run.get("mode") in ("request", "reference"):
         from beom_workbench.core import deps as _deps
         since = _cycle_since(run)
@@ -3589,7 +3591,9 @@ def _code_diff_parts(run: dict) -> tuple[str, list[str], list[str]]:
     if not base:
         return "", [], []
     try:
-        ch = Checkpoints(inbox.run_dir(settings, run["id"]), run["target_root"]).changes(base)
+        # the whole diff — the review picks the code files and splits long diffs itself (a capped diff dropped code files after a
+        # large lockfile without a word, and the review read as "nothing to review")
+        ch = Checkpoints(inbox.run_dir(settings, run["id"]), run["target_root"]).changes(base, limit=None)
     except Exception:  # noqa: BLE001
         return "", [], []
     files = [f["path"] for f in ch.get("files") or [] if not _NOT_PRODUCT.search(f["path"]) and not f["path"].startswith(".beom/")
@@ -3600,7 +3604,12 @@ def _code_diff_parts(run: dict) -> tuple[str, list[str], list[str]]:
     # 코드가 아니라 diff 에 넣지 않은 바뀐 파일 — 리뷰어가 '계획의 README 단계를 안 했다'고 잘못 짚었다 (실험 189). 있다는 사실만 알린다
     others = [f["path"] for f in ch.get("files") or [] if f["path"] not in keep and not f["path"].startswith(".beom/")
               and not _NOT_PRODUCT.search(f["path"])]
-    return diff, files, others[:30]  # 지문(sig)에는 넣지 않는다 — 문서만 고쳐도 리뷰를 다시 받게 되지 않게
+    if len(others) > OTHERS_SHOWN:  # the count stays with the names — a 31st README left out read as "the README step was not done"
+        others = others[:OTHERS_SHOWN] + [f"(외 {len(others) - OTHERS_SHOWN}개 더)"]
+    return diff, files, others  # 지문(sig)에는 넣지 않는다 — 문서만 고쳐도 리뷰를 다시 받게 되지 않게
+
+
+OTHERS_SHOWN = 200
 
 
 @mcp.tool()
@@ -3659,14 +3668,19 @@ def wb_review() -> dict:
               **({"unreviewed": res["unreviewed"]} if res.get("unreviewed") else {}),
               **({"partly_reviewed": res["partly_reviewed"]} if res.get("partly_reviewed") else {}),
               **({"screens": res["screens"]} if res.get("screens") else {}),
-              **({"screen_error": res["screen_error"]} if res.get("screen_error") else {}))
+              **({"screen_error": res["screen_error"]} if res.get("screen_error") else {}),
+              **({"screens_unreviewed": res["screens_unreviewed"]} if res.get("screens_unreviewed") else {}))
     if not res.get("ok"):
         return {"ok": True, "findings": [], "note": f"리뷰어를 돌리지 못함 ({res.get('error')}) — 리뷰 없이 이어 간다 (인계 카드에 그렇게 보인다)"}
     high = [f for f in res["findings"] if f["severity"] == "high"]
     # 리뷰어가 못 본 파일 — '결함 지적 없음'이 모든 파일에 대한 말이 아니다. 인계 risks 에 적게 해 사용자가 인계 카드에서 본다
     gap = [*(res.get("unreviewed") or []), *(f"{f}(앞부분만)" for f in res.get("partly_reviewed") or [])]
+    # screens no screen reviewer saw — the same as files: "no findings" is not about them (a failed screen reviewer read as clean)
+    sgap = list(res.get("screens_unreviewed") or [])
+    if res.get("screen_error") and not sgap:
+        sgap = [f"화면 리뷰 전체 ({res['screen_error'][:80]})"]
     return {"ok": True, "findings": res["findings"], "langs": res.get("langs"),
-            **({"unreviewed": gap} if gap else {}),
+            **({"unreviewed": gap} if gap else {}), **({"screens_unreviewed": sgap} if sgap else {}),
             "next": (f"리뷰어가 보지 못한 파일 {len(gap)}개 — 이 파일들은 '지적 없음'이 아니라 리뷰하지 못한 것이다: {', '.join(gap[:12])}"
                      f"{' …' if len(gap) > 12 else ''}. 인계 risks 에 파일 이름과 '리뷰하지 못함'을 적는다. " if gap else "")
                     + (f"high {len(high)}개는 고치고 테스트를 다시 돌린다 (지적이 틀렸으면 고치지 않고 인계 risks 에 파일과 까닭). " if high else "")
@@ -3677,25 +3691,29 @@ def wb_review() -> dict:
                     + ("레퍼런스 작업 — 원본과 결과가 다르다는 지적은 risks 로만 남기지 않는다: 원본처럼 고치거나, 대상 언어식으로 일부러 다르게 둘 "
                        "것이면 그 입력의 케이스를 expect 로 더해(wb_port_capture) 사용자 승인을 받는다. "
                        if run.get("mode") == "reference" and res["findings"] else "")
-                    + ("결함 지적 없음. " if not res["findings"] else "")
+                    + (f"화면 리뷰어가 보지 못한 화면 {len(sgap)}개 — '지적 없음'이 아니라 리뷰하지 못한 것이다: {', '.join(map(str, sgap[:12]))}"
+                       f"{' …' if len(sgap) > 12 else ''}. 인계 risks 에 '화면 리뷰하지 못함'과 그 화면을 적는다. " if sgap else "")
+                    + ("결함 지적 없음. " if not res["findings"] and not gap and not sgap else "")
                     + "고친 뒤 리뷰를 다시 부르지 않는다 — 테스트로 확인하고 인계한다."
                     + _progress_left(run)}
 
 
-SCREEN_REVIEW_MAX = 8  # 화면 리뷰어가 보는 서로 다른 화면 수 (PC·휴대폰 한 쌍씩) — 그림이 많으면 한 번에 다 읽지 못한다
 
 
 def _review_screens(run: dict) -> tuple[list[dict], dict | None]:
     """화면 리뷰어에게 줄 것 — 마지막 디자인 점검이 찍은 만든 화면(서로 다른 화면마다 PC·휴대폰 한 쌍)과 사용자가 고른 시안. 같은 화면은
     점검이 찍은 그 순간의 화면(주소의 숫자를 접고 열린 대화 상자까지 — app/shot.py SCREEN_JS)으로 가른다: 시작 주소로 가르면 메뉴를 눌러
     연 다른 화면은 한 화면으로, 같은 화면은 여러 화면으로 세었다 (request5: 반 화면이 빠지고 첫 화면이 세 번). 처음 연 화면을 눌러 연
-    화면보다 먼저 고른다. 화면을 점검하지 않은 실행은 ([], None)."""
-    last = _last_design_check(run)
-    if not last:
+    화면보다 먼저 고른다. 화면을 점검하지 않은 실행은 ([], None).
+    Every check of the screen files as they are now counts, not only the last one — the check tells the agent to add the screens it has
+    not checked yet in another call, and the screen reviewer then saw only that second call's screens. All distinct screens go back; the
+    review splits them over reviewers (core/review.py) instead of dropping the ones past a cap."""
+    pages = _design_check_pages(run)
+    if not pages:
         return [], None
     root = Path(run["target_root"])
     states: dict[str, dict] = {}  # 점검한 상태(라벨)마다 PC·휴대폰 그림과 그린 화면
-    for x in last.get("pages") or []:
+    for x in pages:
         shot, size, label = x.get("shot"), str(x.get("size") or ""), str(x.get("page") or "")
         if not shot or not Path(shot).is_file() or size.startswith(BETWEEN):
             continue
@@ -3706,7 +3724,7 @@ def _review_screens(run: dict) -> tuple[list[dict], dict | None]:
     by: dict[str, dict] = {}
     for s in sorted(states.values(), key=lambda s: "(" in s["label"]):
         key = s.pop("_screen", None) or re.sub(r"\d+", "#", s["label"])
-        if key not in by and len(by) < SCREEN_REVIEW_MAX:
+        if key not in by:
             by[key] = s
     look = None
     design = _design_pick(((run.get("plan") or {}).get("decisions")) or [])
@@ -4279,8 +4297,10 @@ def _open_screen_rules(run: dict, said: str) -> list[str]:
     return out
 
 
-CODE_EXTS = (".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte", ".go", ".rs", ".java", ".kt", ".cs", ".css", ".scss",
-             ".html")
+# What counts as code comes from the one language table (classify) plus markup and styles — a short list of its own here left PHP, Ruby,
+# C/C++, Swift, Dart and shell out of the code review, and a PHP project's handoff went through with no review at all
+from beom_workbench.core.classify import LANGUAGE_BY_EXT as _LANGS  # noqa: E402
+CODE_EXTS = tuple(sorted({e.lower() for e in _LANGS} | {".css", ".scss", ".sass", ".less", ".html", ".htm"}))
 CHECKS = (("lint", "린트"), ("format", "형식 검사"), ("typecheck", "타입 검사"))
 
 
@@ -4319,7 +4339,7 @@ def _checks_not_run(run: dict, root: Path, product: list[str]) -> list[str]:
         last = runs[-1]
         if last.get("exit_code") in (0, None):
             continue
-        hit = tasks.mentions(str(last.get("tail") or ""), code)
+        hit = tasks.mentions(tasks.output_text(last), code)  # the whole output — a tail can leave the changed files out
         if not hit:
             continue  # 바꾸지 않은 파일에서만 실패 — 원래 있던 문제다
         import hashlib
@@ -4779,6 +4799,21 @@ def _design_coverage(run: dict, fp: str | None) -> tuple[set, int]:
     return seen, min(4, max(1, screens_n))
 
 
+def _design_check_pages(run: dict) -> list[dict]:
+    """The pages of every design check of the screen files as they are now (same fingerprint), oldest first; a page checked again
+    replaces its earlier row (same page and size)."""
+    fp = _ui_changes(run)[1]
+    if not fp:
+        return []
+    rows: dict[tuple, dict] = {}
+    for c in inbox.events(settings, run["id"])[0]:
+        if c.get("kind") == "design_check" and c.get("ui_fp") == fp:
+            for x in c.get("pages") or []:
+                rows.pop((x.get("page"), x.get("size")), None)
+                rows[(x.get("page"), x.get("size"))] = x
+    return list(rows.values())
+
+
 def _last_design_check(run: dict, fp: str | None = None) -> dict | None:
     """지금 화면 파일 그대로(지문이 같은) 마지막 디자인 점검 — 없으면 None."""
     fp = fp or _ui_changes(run)[1]
@@ -5041,12 +5076,13 @@ def wb_screen_shot(files: list[str] | None = None, mobile: bool = False, width: 
     shots = [{"file": p.relative_to(root).as_posix(), **({"mobile": True} if mob else {}), "ok": bool(r.get("ok")),
               "shot": r.get("out") if r.get("ok") else None,
               **({"parts": r["parts"]} if r.get("ok") and r.get("parts") else {}),
+              **({"coverage": cov} if r.get("ok") and (cov := screens.coverage_notes(r)) else {}),
               **({"note": f"페이지 높이 {r.get('height')}px — 한 장(shot)은 {r['cut_at']}px 까지, 그 아래는 parts 의 뒤쪽 조각 그림에 있다"}
                  if r.get("ok") and r.get("cut_at") else {}),
               **({"measured": _measured_facts(p, r["audit"])} if r.get("audit") else {}),
               "errors": (r.get("errors") or [])[:3]} for (p, mob), r in zip(meta, got)]
     inbox.log(settings, run["id"], "screen_shots", shots=[s["shot"] for s in shots if s["shot"]])
-    return {"ok": True, "shots": shots}
+    return {"ok": True, "shots": shots, **({"not_shot": [str(x) for x in files[12:]]} if len(files) > 12 else {})}  # 12 per call — the rest named
 
 
 def _measured_facts(html: Path, audit: dict) -> list[str]:
@@ -5460,6 +5496,8 @@ def wb_design_check(files: list | None = None, url: str | None = None, paths: li
         row = {"page": label, "size": "모바일 390px" if mobile else "PC 1280px", "shot": r.get("out") if r.get("ok") else None,
                "fix": fix, "advice": advice, **({"layout_kept": layout} if layout else {}),
                **({"screen": r["screen"]} if r.get("screen") else {}),
+               # what the check did not see on this page (cut picture, scroll boxes, frames, unread stylesheets, lists cut to 15)
+               **({"coverage": cov} if (cov := screens.coverage_notes(r)) else {}),
                **({"errors": r["errors"][:3]} if r.get("errors") else {})}
         (cmp_report if is_cmp else report).append(row)
         (cmp_report if is_cmp else report).extend(_between_rows(label, r, keep_layout=scope == "restyle" and not is_cmp))
@@ -5470,8 +5508,16 @@ def wb_design_check(files: list | None = None, url: str | None = None, paths: li
     # 무엇을 봤고 무엇이 나왔는지 남긴다 — 인계 때 '마지막 수정 뒤에 점검했나'를 이 지문으로 견준다
     from beom_workbench.core import runner as runner_core
     existing = runner_core.screens_at_start(run)  # 견줄 기존 화면이 있었나
-    if not total:
-        nxt = "고칠 것 없음 — advice 를 보고 다듬는다."
+    # a screen the check could not read is not a clean screen — "nothing to fix" is said only when every screen was read
+    unread = list(dict.fromkeys(f"{x['page']} {x['size']}" for x in report if any(str(f).startswith(UNREAD) for f in x["fix"])))
+    partly = list(dict.fromkeys(f"{x['page']} {x['size']}" for x in report if x.get("coverage")))
+    if unread:
+        nxt = (f"점검 결과를 읽지 못한 화면 {len(unread)}개 ({', '.join(_upto(unread, 6))}) — 이 화면들은 '문제 없음'이 아니라 재지 못한 것이다. "
+               "페이지가 다 뜬 상태(wait_ms 를 늘리거나 actions 로 기다림)에서 다시 점검한다." + (" 읽은 화면의 fix 도 고친다." if total else ""))
+    elif not total:
+        nxt = ("고칠 것 없음 — advice 를 보고 다듬는다." if not partly else
+               f"읽은 부분에서는 고칠 것 없음 — 다만 점검이 다 보지 못한 화면 {len(partly)}개 ({', '.join(_upto(partly, 4))}) 는 pages 의 coverage 를 "
+               "본다 (자동 점검이 재지 못한 곳은 그림을 열어 직접 확인한다).")
     elif not existing or scope in ("restyle", "redesign"):
         nxt = ("fix 를 모두 고친 뒤 다시 점검한다 — 대비는 토큰의 색을, 크기는 패딩·최소 높이를 고친다"
                + (" (디자인을 바꾸는 작업이라 공통 스타일에서 오는 것도 고친다 — 계획의 shared_changes 로 승인받은 파일에서)" if existing else "") + ".")
@@ -5507,7 +5553,7 @@ def wb_design_check(files: list | None = None, url: str | None = None, paths: li
         nxt += (f" 같은 배치 문제가 세 번째 점검에도 남았다 ({again[0][:80]}) — 같은 방식으로 다시 고치지 않는다. 원인이 공통 부품·공통 스타일이면 "
                 "shared_changes 로 공통 수정을 묻고, 지켜야 할 결정(기존 디자인 그대로 등)과 부딪치면 무엇과 무엇이 부딪치는지와 방법들을 골라 "
                 "사용자에게 묻는다 (wb_person_ask must: true).")
-    out = {"ok": True, "fix_count": total, "pages": _pages_once(report), "next": nxt + same +
+    out = {"ok": True, "fix_count": total, **({"unread": unread} if unread else {}), "pages": _pages_once(report), "next": nxt + same +
            " 목록·표가 비어 있으면 actions 로 기간·검색을 채워 데이터가 보이는 상태도 점검한다. 그림(shot)을 열어 직접 본다."}
     drift = _design_system_drift(run)
     if drift:  # found while the screens are being built, not first at handoff when the whole implementation has to be redone
@@ -6116,12 +6162,18 @@ def wb_db_query(sql: str = "", conn: str = "", limit: int = 100) -> dict:
         return {"ok": False, "error": "자동 실행 밖"}
     conns = _db_connections(run)
     usable = [c for c in conns if not c.get("prod") and not c.get("unsupported")]
+    # where the config search stopped before the end — "no connection" from a search that did not finish is "not known", not "none"
+    partial = list(getattr(conns, "partial", None) or [])
+    unknown = (" 단, 설정 찾기가 중간에 멈춰 다 보지 못했다 (scan_partial) — '없다'가 아니라 '확인 못 함 — 설정을 다 보지 못함'으로 남긴다"
+               if partial else "")
     if not sql.strip():
         return {"ok": True, "connections": [{**dbread.public(c), "label": dbread.label(c)} for c in usable],
                 **({"refused": [{"id": c["id"], "label": dbread.label(c), "why": "운영으로 보이는 접속 — 열지 않는다" if c.get("prod")
                                  else f"{c.get('kind')} 는 아직 읽지 못한다"} for c in conns if c not in usable][:20]} if len(usable) < len(conns) else {}),
+                **({"scan_partial": partial} if partial else {}),
                 "next": ("conn 에 id 를, sql 에 조회문 하나를 주어 다시 부른다" if usable else
-                         "읽을 수 있는 개발 DB 접속이 프로젝트 설정에 없다 — DB 에 있는 사실은 '확인 못 함 — DB 접속 없음'으로 남기고 질문·가정으로 둔다")}
+                         "읽을 수 있는 개발 DB 접속이 프로젝트 설정에 없다 — DB 에 있는 사실은 '확인 못 함 — DB 접속 없음'으로 남기고 질문·가정으로 둔다"
+                         + unknown)}
     # conn 을 비우면: 접속이 하나뿐이면 그것, 아니면 이 실행에서 바로 앞에 성공한 접속 — 에이전트가 같은 DB 를 잇달아 읽으며 conn 을
     # 빼먹을 때마다 거절당해 한 번씩 되묻던 것 (실험: 같은 실행에서 세 번). 처음 고르는 것은 그대로 에이전트가 정한다 (짐작해 고르지 않는다)
     last = [c for c in usable if c["id"] == run.get("db_last")]
@@ -6129,7 +6181,7 @@ def wb_db_query(sql: str = "", conn: str = "", limit: int = 100) -> dict:
     if not pick:
         if conn.strip() and any(c["id"] == conn.strip() for c in conns):
             return {"ok": False, "error": "그 접속은 열지 않는다 (운영으로 보이거나 아직 읽지 못하는 종류)"}
-        return {"ok": False, "error": ("conn 을 고른다" if usable else "읽을 수 있는 개발 DB 접속이 없다"),
+        return {"ok": False, "error": ("conn 을 고른다" if usable else "읽을 수 있는 개발 DB 접속이 없다" + unknown),
                 "connections": [{"id": c["id"], "label": dbread.label(c)} for c in usable]}
     c = pick[0]
     bad = dbread.check_sql(sql)
@@ -6804,7 +6856,9 @@ def _url_shot(run: dict, url: str, paths: list[str], cmd: str | None, mobile: bo
         spec = {"path": pth, "mobile": mobile, "wait_ms": 700, "actions": list(actions or [])}
         if width and height:
             spec.update(width=int(width), height=int(height))
-        pages.append((pth, screens.page_spec(spec, url, root, str(out_dir / f"{name or 'url'}.png"))))
+        pg = screens.page_spec(spec, url, root, str(out_dir / f"{name or 'url'}.png"))
+        pg["parts"] = True  # a long server page in screen-high pieces too, as the file mode does — one picture stopped at 6000px
+        pages.append((pth, pg))
     before = port._files(root)
     server = None
     try:
@@ -6815,7 +6869,9 @@ def _url_shot(run: dict, url: str, paths: list[str], cmd: str | None, mobile: bo
         if server:
             server.close()
         port._drop_new(root, before, keep=set())
-    shots = [{"path": pth, "ok": bool(r.get("ok")), "shot": r.get("out") if r.get("ok") else None, "errors": (r.get("errors") or [])[:3]}
-             for (pth, _), r in zip(pages, got)]
+    shots = [{"path": pth, "ok": bool(r.get("ok")), "shot": r.get("out") if r.get("ok") else None,
+              **({"parts": r["parts"]} if r.get("ok") and r.get("parts") else {}),
+              **({"coverage": cov} if r.get("ok") and (cov := screens.coverage_notes(r)) else {}),
+              "errors": (r.get("errors") or [])[:3]} for (pth, _), r in zip(pages, got)]
     inbox.log(settings, run["id"], "screen_shots", shots=[x["shot"] for x in shots if x["shot"]])
-    return {"ok": True, "shots": shots}
+    return {"ok": True, "shots": shots, **({"not_shot": paths[12:]} if len(paths) > 12 else {})}  # 12 per call — the rest named, not dropped
