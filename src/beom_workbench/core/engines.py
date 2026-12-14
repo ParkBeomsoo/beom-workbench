@@ -10,7 +10,6 @@ from beom_workbench.common.response import ToolError
 from beom_workbench.config import Settings
 from beom_workbench.core import evidence, ledger
 
-MAX_LOCATIONS = 200
 
 
 def _language(conn, path: str) -> str:
@@ -53,15 +52,11 @@ def _to_evidence(conn, project: dict, operation: str, params: dict, raw_locs: li
             locs.append(evidence.validate_location(conn, project, {"path": path, "start_line": start, "end_line": end}))
         except ToolError:
             rejected += 1
-        if len(locs) >= MAX_LOCATIONS:
-            break
     limitations = []
     if outside:
         limitations.append(f"저장소 밖 위치 {outside}개 제외 (외부 경계)")
     if rejected:
         limitations.append(f"검증 실패 위치 {rejected}개 제외 (비밀 파일·범위 오류)")
-    if len(raw_locs) > MAX_LOCATIONS:
-        limitations.append(f"결과 {len(raw_locs)}개 중 {MAX_LOCATIONS}개만 기록")
     if not locs:
         return {"evidence_id": None, "count": 0, "locations": [], "limitations": limitations}
     with ledger.tx(conn):
@@ -105,8 +100,8 @@ def lsp_call_hierarchy(conn, pool: LspPool, project: dict, path: str, line: int,
         peers.append({"name": peer.get("name"), "detail": peer.get("detail"), "uri": peer["uri"],
                       "line": (peer.get("selectionRange") or peer["range"])["start"]["line"] + 1})
     out = _to_evidence(conn, project, f"call_hierarchy:{direction}", {"path": path, "line": line, "column": column},
-                       raw_locs, {"peers": [p["name"] for p in peers][:MAX_LOCATIONS]})
-    out["peers"] = peers[:MAX_LOCATIONS]
+                       raw_locs, {"peers": [p["name"] for p in peers]})
+    out["peers"] = peers  # every caller the server returned — a cut at 200 recorded only part of them
     return out
 
 

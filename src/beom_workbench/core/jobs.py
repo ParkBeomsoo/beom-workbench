@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 NAME_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,40}$")
+QUIET_MIN = 30  # fallback for status() callers without the person's round rule (round_idle_min)
 MAX_WAIT = 540  # 한 번에 기다리는 최대 초 — 도구 호출 하나가 너무 오래 붙잡지 않게 (다시 부르면 더 기다린다)
 
 
@@ -122,7 +123,9 @@ def tail(path: str | Path, n: int = 1500) -> str:
     return "\n".join(lines)[-n:]
 
 
-def status(job: dict) -> dict:
+def status(job: dict, idle_min: float | None = None) -> dict:
+    """idle_min: minutes of no activity after which the job is reported as possibly stuck — the person's own round rule
+    (round_idle_min, the same one that judges a silent agent); QUIET_MIN only when the caller has no settings."""
     ex = Path(str(job.get("log", ""))).with_suffix(".exit")
     code = None
     try:
@@ -134,10 +137,47 @@ def status(job: dict) -> dict:
     out = {"state": state, "exit_code": code, "minutes": round((time.time() - float(job.get("started") or time.time())) / 60, 1),
            "tail": tail(job.get("log", ""))}
     if running:  # 도는 동안의 이 PC 부하 — 상한 안에서 도는지 사실로 본다
+        idle = _idle_minutes(job)
+        if idle is not None:
+            out["idle_minutes"] = idle
+            if idle >= (idle_min or QUIET_MIN):
+                # not a time limit on the job: it has used no CPU, moved no data and written no output for this long — it may be
+                # stuck or waiting on something. The person decides (the agent asks), the toolkit does not stop it
+                out["stuck"] = (f"{idle:g}분째 CPU·디스크 사용과 출력이 모두 없다 — 멈췄거나 무언가를 기다리는 중일 수 있다. 계속 기다리지 말고 "
+                                "마지막 출력을 보고 사용자에게 묻는다 (wb_person_ask) — 멈출지는 사용자가 정한다")
         from beom_workbench.core import machine
         out["load"] = machine.load()
         out["cap_percent"] = job.get("cap")
     return out
+
+
+def _idle_minutes(job: dict) -> float | None:
+    """Minutes since the job's process tree last did anything (CPU, I/O, or new output in its log). The last sample sits next to
+    the log, so every status call — from any process — compares with the one before. None when it cannot be measured."""
+    import json as _json
+    from beom_workbench.common import liveness
+    log = Path(str(job.get("log", "")))
+    side = log.with_suffix(".activity")
+    now = time.time()
+    act = liveness.sample(int(job["pid"])) if job.get("pid") else None
+    if act is None:
+        return None
+    try:
+        act["log"] = log.stat().st_size
+    except OSError:
+        act["log"] = None
+    try:
+        prev = _json.loads(side.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        prev = {}
+    last, since = prev.get("act"), float(prev.get("since") or now)
+    if not last or liveness.moved(last, act) or act.get("log") != last.get("log"):
+        since = now
+    try:
+        side.write_text(_json.dumps({"act": act, "since": since}), encoding="utf-8")
+    except OSError:
+        pass
+    return round((now - since) / 60, 1)
 
 
 def stop(job: dict) -> None:

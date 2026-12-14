@@ -78,7 +78,7 @@ def validate_location(conn, project: dict, loc: dict) -> dict:
         raise ToolError("evidence_rejected", f"{path} 줄 범위 {start}-{end} 가 파일 길이 {len(lines)} 를 벗어남")
     digest = snippet_hash(lines[start - 1:end])
     if loc.get("snippet_hash") and loc["snippet_hash"] != digest:
-        raise ToolError("evidence_rejected", f"{path}:{start}-{end} 스니펫 해시 불일치 — 코드가 다르거나 줄 번호가 틀림")
+        raise ToolError("evidence_rejected", f"{path}:{start}-{end} 스니펫 해시 불일치, 코드가 다르거나 줄 번호가 틀림")
     return {
         "kind": "file-line-range", "path": path, "start_line": start, "end_line": end,
         "commit": project["commit_sha"], "snippet_hash": digest,

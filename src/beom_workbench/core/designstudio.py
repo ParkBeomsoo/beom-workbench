@@ -26,6 +26,7 @@ AI 티와 흔한 모습은 스킬의 기준과 외부 검출기·리뷰가 잡�
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -46,11 +47,10 @@ RANK_MIN = 6       # 블라인드 순위를 매길 실제 제품 수의 하한 �
                    # 4~5개 묶음의 몫은 흔들림이라 통과·나아짐을 가르지 못했고, 실제 제품 3~4개(같은 제품 둘 포함)로 매긴 일곱 번의
                    # 스튜디오에서는 판마다 1달러 남짓 들여 몫이 거의 늘 0 이었다 (실험)
 LIBRARY_MAX = 60   # PC 전체 모음에 두는 실제 제품 화면 수 — 넘으면 오래된 것부터 뺀다
-REFINE_ROUNDS = 2  # 화면을 만든 뒤 고치는 최대 횟수
 REFINE_SCORE = True  # 기준(견줄 실제 제품)을 못 넘은 시안도 점수를 올리려 다듬는다. False 면 툴킷 점검(AI 티·깨짐·안 읽히는 색)에 걸린 것만
                     # 고친다 — 점수 쫓기 다듬기가 값을 하는지 견주는 자리 (실험: 16번의 스튜디오에서 가장 좋은 시안을 평균 0.21점 올렸다)
-TIMEOUT = 3600     # 디자이너 한 명이 한 가지 일을 하는 시간의 상한 (일한 시간만) — 폭주를 막는 것. 멈춤은 출력으로 본다 (IDLE)
-IDLE = 180         # 출력(부분 메시지 포함)이 이만큼 없으면 멈춘 것으로 보고 끊어 한 번 더 시도한다 — 느리게 일하는 디자이너는 끊지 않는다
+# 디자이너는 시간으로 끊지 않는다: 출력(부분 메시지 포함)도 프로세스 트리의 CPU·디스크 사용도 사용자의 무응답 규칙(round_idle_min) 동안
+# 없을 때만 멈춘 것으로 보고 끊어 한 번 더 시도한다 — 같은 멈춤이 다시 나면 같은 실패로 보고 알린다 (폭주는 사용자의 비용 상한이 막는다)
 
 TOOLS = ["Read", "Glob", "Grep", "Write", "Edit", "MultiEdit", "WebSearch",
          "mcp__beom-workbench__wb_screen_shot", "mcp__beom-workbench__wb_design_skill", "mcp__beom-workbench__wb_design_refs",
@@ -442,7 +442,7 @@ def _read_gate(settings, run: dict, tmp: Path) -> list[str]:
 
 def _run_designer(settings, run: dict, cwd: Path, prompt: str, tools: list[str] | None = None) -> dict:
     """디자이너 에이전트를 한 번 돌린다 — {ok, text, cost_usd, error}."""
-    from beom_workbench.core import agenthome, agents
+    from beom_workbench.core import agenthome, agents, rounds
     agent_id = run.get("agent") or "claude"
     if agent_id != "claude":
         return {"ok": False, "error": f"'{agent_id}' 에이전트는 디자인 스튜디오를 아직 돌리지 못한다 — 시안을 직접 만든다", "cost_usd": 0}
@@ -456,7 +456,9 @@ def _run_designer(settings, run: dict, cwd: Path, prompt: str, tools: list[str] 
     mcp_file.write_text(json.dumps({"mcpServers": {agents.MCP_NAME: server}}, ensure_ascii=False), encoding="utf-8")
     root = Path(run["target_root"]).resolve()
     # 결과만이 아니라 차례마다의 도구 호출을 받는다 (stream-json) — 디자이너가 무엇을 되풀이하느라 오래 걸리는지 기록으로 남긴다
-    argv = [*agent.base(), "-p", "표준 입력의 디자인 요청을 따른다.", "--output-format", "stream-json", "--verbose", "--max-turns", "60",
+    argv = [*agent.base(), "-p", "표준 입력의 디자인 요청을 따른다.", "--output-format", "stream-json", "--verbose",
+            # bounded by the person's cost cap, not a turn count of ours (one refine took 55 turns and was cut at 60)
+            *rounds.helper_limit_flags(settings, run, agents._claude_flags(agent.exe)),
             "--mcp-config", str(mcp_file), "--strict-mcp-config", "--allowedTools", ",".join(tools or TOOLS),
             "--add-dir", str(root / ".beom"), "--no-session-persistence",
             # 셸은 주지 않는다 — 시안은 파일과 툴킷 도구로 만든다 (실험: 디자이너가 셸로 글꼴을 내려받아 조각 내고, 긴 화면을 잘라 찍을
@@ -480,10 +482,13 @@ def _run_designer(settings, run: dict, cwd: Path, prompt: str, tools: list[str] 
     from beom_workbench.core import meter
     first = (0, 0.0)
     try:
-        out, err, timed_out = _run_timed(settings, run, argv, prompt, cwd, env, idle=IDLE if streams else None)
+        # without partial messages the stream is quiet while the designer thinks — the person's idle rule, with CPU/I-O, decides then
+        from beom_workbench.core import procjob
+        idle = procjob.idle_seconds(settings)
+        out, err, timed_out = _run_timed(settings, run, argv, prompt, cwd, env, idle=idle)
         if timed_out == "stalled":  # the cut try spent tokens too — counted, not dropped
             first = meter.from_stream(settings, out)
-            out, err, timed_out = _run_timed(settings, run, argv, prompt, cwd, env, idle=IDLE)
+            out, err, timed_out = _run_timed(settings, run, argv, prompt, cwd, env, idle=idle)
     except OSError as e:
         return {"ok": False, "error": str(e), "cost_usd": 0}
     finally:
@@ -509,8 +514,7 @@ def _run_designer(settings, run: dict, cwd: Path, prompt: str, tools: list[str] 
     from beom_workbench.core.runner import add_helper_tokens
     add_helper_tokens(settings, run, j)
     if j is None:
-        error = (f"디자이너의 출력이 {IDLE}초 동안 멈춤 (두 번)" if timed_out == "stalled" else
-                 f"디자이너가 {TIMEOUT}초(사람 답을 기다린 시간은 빼고) 안에 끝내지 못함" if timed_out else (err or out or "")[-300:])
+        error = ("디자이너가 출력도 CPU·디스크 사용도 없이 멈춤 (두 번)" if timed_out else (err or out or "")[-300:])
         cut = meter.from_stream(settings, out)
         return {"ok": False, "error": error, "cost_usd": round(first[1] + cut[1], 4), "estimated": True, "calls": calls,
                 "timed_out": timed_out}
@@ -520,9 +524,9 @@ def _run_designer(settings, run: dict, cwd: Path, prompt: str, tools: list[str] 
 
 
 def _run_timed(settings, run: dict, argv: list[str], prompt: str, cwd: Path, env: dict, idle: float | None = None) -> tuple[str, str, bool | str]:
-    """디자이너 프로세스를 돌린다 — 시간 제한은 일한 시간만 센다. 디자이너의 도구 호출이 사용자 카드(웹 접속 허락 등)를 띄우면 그 답을
-    기다리는 동안 시계를 멈춘다 (실험: 리서처가 웹 접속 카드의 답을 기다리는 동안 1800초가 지나 끊기고, 6분이면 끝난 다른 디자이너들까지
-    그 30분을 함께 기다렸다 — 실행기 라운드의 감시와 같은 규칙이다). 끊기면 그때까지의 출력을 돌려준다 (어디까지 했는지 기록에 남는다).
+    """디자이너 프로세스를 돌린다 — 시간 제한은 없다. 출력(부분 메시지)이나 프로세스 트리의 CPU·디스크 사용이 있으면 일하는 것이고,
+    도구 호출이 사용자 카드(웹 접속 허락 등)를 띄워 답을 기다리는 동안도 멈춤이 아니다 (실험: 리서처가 웹 접속 카드의 답을 기다리는
+    동안 시계에 끊겼다 — 실행기 라운드의 감시와 같은 규칙이다). 끊기면 그때까지의 출력을 돌려준다 (어디까지 했는지 기록에 남는다).
     idle: 출력이 이만큼(사람 답을 기다린 시간은 빼고) 없으면 멈춤으로 끊는다 — 그때 세 번째 값은 "stalled". 부분 메시지 줄은 시계만
     움직이고 쌓지 않는다 (결과를 읽는 데 쓰지 않고, 쌓으면 수십 MB 가 된다)."""
     import threading
@@ -550,21 +554,24 @@ def _run_timed(settings, run: dict, argv: list[str], prompt: str, cwd: Path, env
         proc.stdin.close()
     except OSError:
         pass
-    worked, tick, timed_out = 0.0, time.monotonic(), False
-    while proc.poll() is None:
+    from beom_workbench.common import liveness
+    timed_out, act, sampled_at = False, liveness.sample(proc.pid), time.monotonic()
+    while proc.poll() is None:  # bound: ends when the designer exits or stalls (no output, no CPU/I-O, no card) for `idle`
         time.sleep(2)
         now = time.monotonic()
         try:
             waiting = bool(inbox.pending(settings, run["id"]))
-        except Exception:  # noqa: BLE001 — 기록을 못 읽으면 일한 시간으로 센다
+        except Exception:  # noqa: BLE001 — unreadable: judged by output and activity alone
             waiting = False
-        if not waiting:
-            worked += now - tick
-        else:
+        if waiting:
             heard[0] = now  # waiting on a person is not a stall
-        tick = now
-        if worked > TIMEOUT or (idle and now - heard[0] > idle):
-            timed_out = "stalled" if worked <= TIMEOUT else True
+        if now - sampled_at >= 5:  # a long tool call (a screenshot, a build) prints nothing but works — its CPU/I-O counts
+            nxt = liveness.sample(proc.pid)
+            if liveness.moved(act, nxt):
+                heard[0] = now
+            act, sampled_at = nxt, now
+        if idle and now - heard[0] > idle:
+            timed_out = "stalled"
             kill_tree(proc)
             break
     proc.wait()
@@ -741,7 +748,10 @@ def _color_defects(fix: list[str]) -> list[str]:
         else:
             continue
         groups.setdefault(key, []).append(f)
-    return [items[0] + (f" 외 {len(items) - 1}곳" if len(items) > 1 else "") for items in groups.values()][:6]
+    # Every cause, uncut: these lines are the look's blocking defects, and the pass gate and the 'fewer defects than before'
+    # check count them — a cap at six hid causes past it and made 10 → 7 read as no progress. Repeats of one cause are already
+    # folded into one line ('외 N곳'), so the list stays as long as the number of distinct causes.
+    return [items[0] + (f" 외 {len(items) - 1}곳" if len(items) > 1 else "") for items in groups.values()]
 
 
 def _blocking(lint: list[str] | None) -> list[str]:
@@ -785,7 +795,7 @@ def _off_system(html: Path) -> list[str]:
     except OSError:
         return []
     sheets = [re.sub(r"/\*.*?\*/", "", s, flags=re.S) for s in re.findall(r"<style[^>]*>(.*?)</style>", text, re.S | re.I)]
-    chunks = [b for s in sheets for b in re.findall(r"\{([^{}]*)\}", s)] + re.findall(r"\sstyle\s*=\s*\"([^\"]*)\"", text, re.I)
+    chunks = [b for s in sheets for b in re.findall(r"\{([^{}]*)\}", s)] + [a or b for a, b in re.findall(r"\sstyle\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", text, re.I)]  # both quote styles
     out = []
     for ch in chunks:
         for prop, val in _DECL.findall(ch):
@@ -829,26 +839,33 @@ def _measure_bench(work: Path, bench: list[dict]) -> None:
 _HEX = re.compile(r"#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{3}\b")
 
 
-def _shoot(root: Path, files: list[Path], prefix: str, settings=None, screen: bool = True, out_dir: Path | None = None) -> list[dict]:
+def _shoot(root: Path, files: list[Path], prefix: str, settings=None, screen: bool = True, out_dir: Path | None = None,
+           mobile: bool = True) -> list[dict]:
     """리뷰어가 볼 그림 — PC·휴대폰. pc·mobile 은 첫 화면(실제 제품 화면과 같은 틀 — 블라인드 순위가 이것으로 견준다), pc_parts·mobile_parts 는
     페이지 끝까지 화면 높이씩 이어 찍은 조각 (첫 화면보다 긴 페이지만). 첫 화면만 넘기던 때는 리뷰어가 보드의 위쪽 2할만 받아, 나머지를 보려고
     폴더를 뒤져 디자이너가 작업 중에 찍은 옛 판 조각을 열었다 (실험: 브랜드 리뷰가 그림 36장을 열다 턴 한도에 걸려 스튜디오가 멈췄다).
-    Every design review takes its pictures here, so no review path can hand a reviewer only the top of a look (out_dir: where they go)."""
+    Every design review takes its pictures here, so no review path can hand a reviewer only the top of a look (out_dir: where they go).
+    mobile=False: the PC picture only (a caller that uses no phone picture, such as the rank anchor) — 'mobile' is then None."""
     from beom_workbench.core import screens
     out_dir = out_dir or root / ".beom" / "design" / "shots"
     out_dir.mkdir(parents=True, exist_ok=True)
     with screens.serve_folder(root) as srv:
         pages = []
+        views = (False, True) if mobile else (False,)
         for f in files:
-            for mobile in (False, True):
-                out = out_dir / f"{prefix}-{f.stem}{'-m' if mobile else ''}.png"
+            for phone in views:
+                out = out_dir / f"{prefix}-{f.stem}{'-m' if phone else ''}.png"
                 for old in out_dir.glob(f"{out.stem}-part*.png"):  # 앞 판의 조각 — 이번 판이 더 짧으면 뒤쪽 조각이 옛 판으로 남는다
                     old.unlink(missing_ok=True)
-                spec = {"file": f.relative_to(root).as_posix(), "mobile": mobile, "wait_ms": 800, **({"audit": True} if screen and not mobile else {})}
+                spec = {"file": f.relative_to(root).as_posix(), "mobile": phone, "wait_ms": 800, **({"audit": True} if screen and not phone else {})}
                 pg = screens.page_spec(spec, None, root, str(out), file_base=srv.base)
                 pg.update(parts=True, scroll=True)
                 pages.append(pg)
         got = screens.capture(pages)
+    n = len(views)
+    # per look: its PC result and its phone result (None when the phone was not shot)
+    pc_of = [got[n * i] for i in range(len(files))]
+    m_of = [got[n * i + 1] if n > 1 else None for i in range(len(files))]
     det, det_failed = _detect(settings, files)
 
     def parts(r: dict | None) -> list[str]:
@@ -858,18 +875,18 @@ def _shoot(root: Path, files: list[Path], prefix: str, settings=None, screen: bo
         # what the pictures and the screen check of this look did not cover (a timer that fired part-way, a box whose content
         # the picture does not hold, sheets the check could not read) — the reviewer and the designer read it in the look's note
         lines = []
-        for r, view in ((got[2 * i], "PC"), (got[2 * i + 1], "휴대폰")):
+        for r, view in ((pc_of[i], "PC"), (m_of[i], "휴대폰")):
             lines += [f"{view}: {x}" for x in screens.coverage_notes(r or {})]
         return " / ".join(dict.fromkeys(lines))
 
     def why(r: dict | None) -> str:
         return "; ".join((r or {}).get("errors") or [])[:160]
     items = [{"label": f.stem, "pc": (out_dir / f"{prefix}-{f.stem}.png").relative_to(root).as_posix(),
-              "mobile": (out_dir / f"{prefix}-{f.stem}-m.png").relative_to(root).as_posix(),
-              "pc_parts": parts(got[2 * i]), "mobile_parts": parts(got[2 * i + 1]),
-              "lint": _lint((got[2 * i] or {}).get("audit"), det.get(f.stem), audited=screen, why=why(got[2 * i]),
+              "mobile": (out_dir / f"{prefix}-{f.stem}-m.png").relative_to(root).as_posix() if n > 1 else None,
+              "pc_parts": parts(pc_of[i]), "mobile_parts": parts(m_of[i]),
+              "lint": _lint((pc_of[i] or {}).get("audit"), det.get(f.stem), audited=screen, why=why(pc_of[i]),
                             det_error=det_failed.get(f.stem, "")),
-              "variety": ((got[2 * i] or {}).get("audit") or {}).get("variety") if screen else None,
+              "variety": ((pc_of[i] or {}).get("audit") or {}).get("variety") if screen else None,
               "off_system": _off_system(f) if screen else []} for i, f in enumerate(files)]
     for i, it in enumerate(items):
         cov = coverage(i)
@@ -882,6 +899,18 @@ def _shoot(root: Path, files: list[Path], prefix: str, settings=None, screen: bo
     return items
 
 
+def _look_sig(work: Path, stem: str) -> str:
+    """Fingerprint of a look's own files (screen and its system css) — to tell whether a refine call changed anything."""
+    import hashlib
+    h = hashlib.sha1()
+    for name in (f"{stem}.html", f"{stem}-system.css"):
+        try:
+            h.update(name.encode() + b"|" + (work / name).read_bytes() + b"|")
+        except OSError:
+            h.update(name.encode() + b"|-|")
+    return h.hexdigest()
+
+
 def _unstyled_shot(root: Path, look: Path) -> str | None:
     """시안에서 스타일(<style>·스타일시트 링크·style 속성)을 걷어 낸 판을 찍는다 — 블라인드 순위의 '덜 끝난 화면' 기준."""
     try:
@@ -892,14 +921,61 @@ def _unstyled_shot(root: Path, look: Path) -> str | None:
     bare = re.sub(r"<link\b[^>]*\bstylesheet\b[^>]*>", "", bare, flags=re.I)
     bare = re.sub(r"\sstyle\s*=\s*(\"[^\"]*\"|'[^']*')", "", bare, flags=re.I)
     tmp = look.with_name(f"{look.stem}-unstyled.html")
+    # Each rank round used to start the screen engine for this picture although the unstyled page is often the same as last
+    # round's. The picture is kept with a stamp of what it was taken from: the stripped HTML, the stat of the local files it
+    # loads (images, scripts) and where it is served from. Same stamp and the picture untouched since -> reuse it.
+    sig = _anchor_sig(root, tmp, bare)
+    shots_dir = root / ".beom" / "design" / "shots"
+    png, stamp = shots_dir / f"anchor-{tmp.stem}.png", shots_dir / f"anchor-{tmp.stem}.sig"
+    try:
+        if stamp.read_text(encoding="utf-8") == f"{sig}|{_file_stamp(png)}" and png.is_file():
+            return png.relative_to(root).as_posix()
+    except OSError:
+        pass
     try:
         tmp.write_text(bare, encoding="utf-8")
-        shots = _shoot(root, [tmp], "anchor", None, screen=False)
-        return shots[0]["pc"] if shots else None
+        shots = _shoot(root, [tmp], "anchor", None, screen=False, mobile=False)  # rank_blind uses the PC picture only
+        if not shots:
+            return None
+        if (root / shots[0]["pc"]).resolve() == png.resolve():
+            part = stamp.with_name(f"{stamp.name}.{os.getpid()}.tmp")
+            part.write_text(f"{sig}|{_file_stamp(png)}", encoding="utf-8")
+            os.replace(part, stamp)  # one step — a concurrent reader sees the old stamp or the new one, never half
+        return shots[0]["pc"]
     except (OSError, RuntimeError):
         return None
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def _file_stamp(p: Path) -> str:
+    try:
+        st = p.stat()
+    except OSError:
+        return "-"
+    return f"{st.st_size}:{st.st_mtime_ns}"
+
+
+_ANCHOR_VERSION = "1"  # bump when the anchor picture's capture settings change
+
+
+def _anchor_sig(root: Path, page: Path, html: str) -> str:
+    """Stamp of everything the unstyled anchor picture is drawn from — the page text, the local files it references (by size
+    and modification time) and its place under the served folder."""
+    import hashlib
+    from urllib.parse import unquote
+    h = hashlib.sha1(f"{_ANCHOR_VERSION}|{page.resolve().as_posix()}|{root.resolve().as_posix()}|".encode("utf-8"))
+    h.update(html.encode("utf-8", "replace"))
+    refs = set()
+    for m in re.finditer(r"""\b(?:src|href|poster|data|srcset)\s*=\s*(?:"([^"]*)"|'([^']*)')""", html, re.I):
+        for ref in re.split(r",\s*", m.group(1) if m.group(1) is not None else m.group(2)):
+            ref = ref.strip().split(" ", 1)[0].split("#", 1)[0].split("?", 1)[0]
+            if ref and not re.match(r"^(?:[a-z][a-z0-9+.-]*:|//)", ref, re.I):
+                refs.add(unquote(ref))
+    for ref in sorted(refs):
+        p = (root / ref.lstrip("/")) if ref.startswith("/") else (page.parent / ref)
+        h.update(f"|{ref}={_file_stamp(p)}".encode("utf-8", "replace"))
+    return h.hexdigest()
 
 
 def _have_block(root: Path, refs: list[dict]) -> str:
@@ -1378,7 +1454,11 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
     def back_to_best(c: dict) -> bool:
         return _back_to_best(c, work, hist, done)
 
-    for rnd in range(1, REFINE_ROUNDS + 1):
+    # no count of refine rounds: refining goes on while a round makes a look clearly better (or clears toolkit checks), and stops
+    # when one does not (refine_stalled), when nothing is left to fix, or at the person's cost cap
+    rnd = 0
+    while True:  # bound: every round must measurably improve on the best so far (_progressed) or the loop ends
+        rnd += 1
         if budget is not None and cost >= budget:  # the run's cost cap is spent — deliver the best version so far instead of refining more
             note("refine_budget", round=rnd, spent=round(cost, 2), left=round(budget, 2))
             break
@@ -1416,16 +1496,22 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
                      f" (같은 잣대로 매긴 견줄 실제 제품의 가운데 점수 {c['bar']:g} — 이것을 넘어야 한다)" if c.get("bar") else "")))
         before = {c["stem"]: len(_blocking(c.get("lint"))) for c in todo}
         prior = {c["stem"]: c.get("best") or {k: c.get(k) for k in ("overall", "scores", "standing", "spread", "bench_n")} for c in todo}
+        sig0 = {c["stem"]: _look_sig(work, c["stem"]) for c in todo}
         outs = _parallel([refine(c) for c in todo])
         cost += sum(o.get("cost_usd", 0) for o in outs)
+        # a look the designer did not change (no edit, or the call failed) is not shot, reviewed or ranked again — the same files
+        # give the same checks, and a second judge pass only adds noise and cost
+        same = {c["stem"] for c in todo if _look_sig(work, c["stem"]) == sig0[c["stem"]]}
+        if same:
+            note("refine_no_change", round=rnd, looks=sorted(same))
         for c, o in zip(todo, outs):  # 디자이너가 고치지 않은 고칠 점과 까닭 — 다음 리뷰가 그 까닭을 보고 같은 지적을 되풀이할지 정한다
             got = _last_json(o.get("text") or "", "declined")
             c["declined"] = [{"fix": str(d.get("fix") or "")[:200], "why": str(d.get("why") or "")[:200]}
                              for d in (got if isinstance(got, list) else []) if isinstance(d, dict) and d.get("fix")][:6]
         note("refine", round=rnd, looks=[c["stem"] for c in todo], took=_took(outs), **({"checks_only": sorted(checks_only)} if checks_only else {}))
-        recheck(rnd, [c for c in todo if c["stem"] in checks_only])
-        if any(c["stem"] not in checks_only for c in todo):
-            review(rnd, [c for c in todo if c["stem"] not in checks_only])
+        recheck(rnd, [c for c in todo if c["stem"] in checks_only and c["stem"] not in same])
+        if any(c["stem"] not in checks_only and c["stem"] not in same for c in todo):
+            review(rnd, [c for c in todo if c["stem"] not in checks_only and c["stem"] not in same])
         # 지적 목록대로 고쳐도 나아지지 않으면 한 번 더 돌려도 같다 (실험: 실제 제품과 견주자 두 번 다듬는 동안 점수가 그대로였다 —
         # 모자란 것이 마감이 아니라 구성·내용이었다). 나아진 시안이 없으면 멈춘다 — 나아짐 = 앞의 가장 좋은 판(같은 순위에서 다시 잰 값)보다
         # 분명히 낫다(designreview.better: 계획 관문과 같은 잣대) 또는 툴킷 점검이 줄었다. '가장 좋은 판이 이번 판이다'로 보면 순위 몫이
@@ -1433,8 +1519,6 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
         if not any(_progressed(c, prior[c["stem"]], before[c["stem"]]) for c in todo):
             note("refine_stalled", round=rnd)
             break
-    else:
-        note("refine_settled", round=REFINE_ROUNDS, why="rounds")
 
     # 가장 좋았던 판으로 되돌린다 — 마지막 판이 더 나빴으면
     for c in chosen:

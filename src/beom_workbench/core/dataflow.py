@@ -19,7 +19,6 @@ from beom_workbench.core import evidence, ledger
 from beom_workbench.core.levels import DATAFLOW_LANGUAGES, EXPERIMENTAL_DATAFLOW
 from beom_workbench.core.project import workspace
 
-MAX_LOCS = 60
 
 
 def _primary_language(conn, language: str | None) -> str:
@@ -103,8 +102,6 @@ def query(conn, settings: Settings, project: dict, queries: list[dict], language
                     locs.append(evidence.validate_location(conn, project, {"path": path, "start_line": step["line"], "end_line": step["line"]}))
                 except ToolError:
                     continue
-                if len(locs) >= MAX_LOCS:
-                    break
         limitations = ["정적 데이터 흐름은 동적 디스패치·리플렉션·외부 라이브러리 내부를 따라가지 못할 수 있음"]
         if lang in EXPERIMENTAL_DATAFLOW:
             limitations.append(f"{lang} 데이터 흐름 프론트엔드는 실험적 — 결과를 코드로 재확인 필요")

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import subprocess
 import threading
 from datetime import datetime, timezone
@@ -41,8 +42,10 @@ def _forget() -> None:
 MANUAL_TAG = "프로그램 설명서"
 MANUAL_GLOBS = (f"*{MANUAL_TAG}.html", f"*{MANUAL_TAG}.pdf")
 # 스냅샷에 넣지 않는 것 — 빌드 결과·의존성·캐시, 그리고 툴킷의 임시 폴더(명령 스크립트·내보내기). 라운드마다 쌓여 숨은 저장소가 불지 않게.
+# The owner files an office app keeps beside a document while it is open (Word/Excel "~$name", LibreOffice ".~lock.name#") are not the work:
+# they come and go with the window and are held open, so they are left out like other temporary files.
 EXCLUDE = [".git/", ".beom-workbench/", "node_modules/", "target/", "__pycache__/", ".venv/", "venv/", "dist/", "build/",
-           ".beom/tmp/", ".next/", ".nuxt/", ".turbo/", ".gradle/", ".pytest_cache/", "coverage/", ".cache/", *MANUAL_GLOBS]
+           ".beom/tmp/", ".next/", ".nuxt/", ".turbo/", ".gradle/", ".pytest_cache/", "coverage/", ".cache/", "~$*", ".~lock.*#", *MANUAL_GLOBS]
 # 변경 탭·파일 되돌리기에서 빼는 것 — 프로그램이 아닌 툴킷 작업 파일(.beom/: 합격 케이스·첨부)과 검증이 남기는 커버리지 데이터.
 # 작업 브랜치 커밋과 같은 기준이다 (프로그램만). 예전 실행의 숨은 저장소가 이미 추적하는 파일도 여기서 걸러진다.
 HIDDEN = [":(exclude).beom", ":(exclude,glob)**/.beom/**", ":(exclude,glob)**/.coverage", ":(exclude,glob)**/.coverage.*", ":(exclude,glob)**/htmlcov/**",
@@ -69,23 +72,74 @@ def _git(shadow: Path, root: Path, *args: str, check: bool = True, text: bool = 
                **({"GIT_INDEX_FILE": str(index)} if index else {}),
                GIT_AUTHOR_NAME="beom-workbench", GIT_AUTHOR_EMAIL="checkpoint@beom-workbench.local",
                GIT_COMMITTER_NAME="beom-workbench", GIT_COMMITTER_EMAIL="checkpoint@beom-workbench.local")
-    proc = subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.quotepath=false", *args], cwd=root, env=env,
-                          capture_output=True, text=text, encoding="utf-8" if text else None, errors="replace" if text else None,
-                          timeout=300)
+    from beom_workbench.core import procjob
+    # no clock: a checkpoint of a big tree can take long — it runs while git works, ended only when nothing moves (idle rule)
+    argv = ["git", "-c", "core.autocrlf=false", "-c", "core.quotepath=false", *args]
+    proc = (procjob.run_live_text if text else procjob.run_live)(argv, cwd=root, env=env)
     if check and proc.returncode != 0:
         raise ToolError("internal", f"git {' '.join(args[:2])} 실패: {(proc.stderr or '')[-400:]}")
     return proc
+
+
+_UNREADABLE = re.compile(r"^error: unable to index file '(.*)'$")
+
+
+def _add_all(shadow: Path, root: Path, index: Path | None = None) -> list[str]:
+    """Stage the whole folder. A file another program holds open with no sharing (a document open in Word on Windows) cannot be read;
+    plain `git add -A` then fails the whole folder, so one open document broke every checkpoint and left the changes tab empty.
+    --ignore-errors stages everything else and keeps that file as it was last read; the paths it could not read are returned so the
+    caller can say so. Any other failure still raises."""
+    proc = _git(shadow, root, "add", "-A", "--ignore-errors", ".", check=False, index=index)
+    skipped = unreadable(proc)
+    if skipped is None:
+        raise ToolError("internal", f"git add 실패: {(proc.stderr or '')[-400:]}")  # cut: display only, git ends its error with the cause (same as _git)
+    return skipped
+
+
+def unreadable(proc: subprocess.CompletedProcess) -> list[str] | None:
+    """For a `git add --ignore-errors` result: the paths git could not read ([] when it all went in), or None when it failed for any
+    other reason (that failure is real and is reported as it is)."""
+    if proc.returncode == 0:
+        return []
+    lines = (proc.stderr or "").splitlines()
+    skipped = [m.group(1) for m in map(_UNREADABLE.match, lines) if m]
+    other = [ln for ln in lines if ln.startswith(("fatal:", "error:")) and not _UNREADABLE.match(ln) and not ln.startswith("error: open(")]
+    return skipped if skipped and not other else None
+
+
+def _split_diff(out: str) -> tuple[dict[str, str], str, str]:
+    """Split `git diff --raw --numstat -p` into ({path: status letter}, numstat text, patch text). git prints the raw lines
+    (":<modes> <ids> <status>\\t<path>"), then the numstat lines, then one empty line, then the patch — the same paths, quoting and
+    patch bytes as the separate --name-status, --numstat and plain diff calls. Paths never hold a raw newline (git quotes them),
+    so the first empty line is the separator."""
+    head, sep, patch = out.partition("\n\n")
+    if not sep:
+        head, patch = out, ""
+    status: dict[str, str] = {}
+    stat = []
+    for line in head.splitlines():
+        if line.startswith(":"):
+            parts = line.split("\t")
+            if len(parts) >= 2 and parts[0].split():
+                status[parts[-1]] = parts[0].split()[-1][:1]
+        elif line:
+            stat.append(line)
+    return status, "\n".join(stat), patch
 
 
 class Checkpoints:
     def __init__(self, run_dir: Path, target_root: str | Path):
         self.shadow = Path(run_dir) / "shadow.git"
         self.root = Path(target_root)
+        self.skipped: list[str] = []  # files the last snapshot could not read (held open by another program) — kept as before
 
     def _init(self) -> None:
         if not (self.shadow / "HEAD").exists():
             self.shadow.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["git", "init", "--bare", "-q", str(self.shadow)], check=True, capture_output=True, timeout=60)
+            from beom_workbench.core import procjob
+            cp = procjob.run_live(["git", "init", "--bare", "-q", str(self.shadow)])
+            if cp.returncode != 0:
+                raise subprocess.CalledProcessError(cp.returncode, cp.args, cp.stdout, cp.stderr)
         info = self.shadow / "info"
         info.mkdir(exist_ok=True)
         want = "\n".join(EXCLUDE) + "\n"
@@ -102,7 +156,7 @@ class Checkpoints:
         self.root.mkdir(parents=True, exist_ok=True)
         _forget()  # 폴더 상태를 새로 기록한다 — 이 도구 호출에서 구해 둔 변경 계산은 낡았다
         self._init()
-        _git(self.shadow, self.root, "add", "-A", ".")
+        self.skipped = _add_all(self.shadow, self.root)
         head = _git(self.shadow, self.root, "rev-parse", "-q", "--verify", "HEAD", check=False).stdout.strip()
         if head and not _git(self.shadow, self.root, "diff", "--cached", "--quiet", check=False).returncode:
             return head
@@ -169,16 +223,25 @@ class Checkpoints:
         self._init()
         # 화면용 비교는 따로 둔 인덱스로 — 라운드 스냅샷(실행기)과 같은 인덱스를 동시에 잠그지 않게
         idx = self.shadow / "index.view"
-        _git(self.shadow, self.root, "add", "-A", ".", index=idx)
+        skipped = [p for p in _add_all(self.shadow, self.root, index=idx) if not hidden(p)]
         spec = ["--", ".", *HIDDEN]
-        stat = _git(self.shadow, self.root, "diff", "--cached", "--numstat", "--no-renames", base, *spec, check=False, index=idx).stdout if detail else ""
-        names = _git(self.shadow, self.root, "diff", "--cached", "--name-status", "--no-renames", base, *spec, check=False,
-                     index=idx).stdout
-        status = {}
-        for line in names.splitlines():
-            parts = line.split("\t")
-            if len(parts) >= 2:
-                status[parts[-1]] = parts[0][0]
+        if detail:  # statuses, line counts and the patch from one git diff (--raw --numstat -p) instead of three
+            status, stat, diff = _split_diff(_git(self.shadow, self.root, "diff", "--cached", "--no-renames", "--raw", "--numstat",
+                                                  "-p", base, *spec, check=False, index=idx).stdout)
+        else:
+            names = _git(self.shadow, self.root, "diff", "--cached", "--name-status", "--no-renames", base, *spec, check=False,
+                         index=idx).stdout
+            stat, diff, status = "", "", {}
+            for line in names.splitlines():
+                parts = line.split("\t")
+                if len(parts) >= 2:
+                    status[parts[-1]] = parts[0][0]
+        if skipped:  # a file that could not be read is not "deleted" or "unchanged" — it is reported apart, not guessed
+            gone = set(skipped)
+            status = {k: v for k, v in status.items() if k not in gone}
+            stat = "\n".join(ln for ln in stat.splitlines() if ln.split("\t")[-1] not in gone)
+            diff = "".join(part for part in re.split(r"(?m)^(?=diff --git )", diff)
+                           if not any(part.startswith(f"diff --git a/{g} b/{g}\n") for g in gone))
         nested = self._nested(base)
         files = []
         if detail:
@@ -193,7 +256,6 @@ class Checkpoints:
                                   "status": status.get(path, "M")})
         else:
             files = [{"path": p, "added": None, "removed": None, "status": st} for p, st in status.items() if p not in nested]
-        diff = _git(self.shadow, self.root, "diff", "--cached", "--no-renames", base, *spec, check=False, index=idx).stdout if detail else ""
         # 안의 저장소는 서로 독립이라 함께 돌려도 된다 (git 호출이 대부분 기다림 — 여덟 개를 차례로 돌리면 8배) — 결과 순서는 그대로
         items = list(nested.items())
         if len(items) > 1:
@@ -207,8 +269,8 @@ class Checkpoints:
             if limit is None or len(diff) < limit:
                 diff += d
         if limit is None:
-            return {"files": files, "diff": diff, "truncated": False, "base": base}
-        return {"files": files, "diff": diff[:limit], "truncated": len(diff) > limit, "base": base}
+            return {"files": files, "diff": diff, "truncated": False, "base": base, "skipped": skipped}
+        return {"files": files, "diff": diff[:limit], "truncated": len(diff) > limit, "base": base, "skipped": skipped}
 
     def _nested(self, base: str) -> dict[str, str | None]:
         """대상 폴더 안의 다른 git 저장소(여러 저장소 작업 공간·별도 작업 폴더) — {상대 경로: 비교할 시작 커밋}.
@@ -240,10 +302,14 @@ class Checkpoints:
         files: list[dict] = []
         if not start:
             return files, ""
-        names = workbranch._git(repo, "diff", "--name-status", "--no-renames", start, "--", timeout=300).stdout
-        status = {ln.split("\t")[-1]: ln.split("\t")[0][:1] for ln in names.splitlines() if "\t" in ln}
+        diff = ""
+        if detail:  # statuses, line counts and the patch from one git diff (--raw --numstat -p) instead of three
+            status, stat, diff = _split_diff(workbranch._git(repo, "diff", "--no-renames", "--raw", "--numstat", "-p",
+                                                             f"--src-prefix=a/{rel}/", f"--dst-prefix=b/{rel}/", start, "--").stdout)
+        else:
+            names = workbranch._git(repo, "diff", "--name-status", "--no-renames", start, "--").stdout
+            status = {ln.split("\t")[-1]: ln.split("\t")[0][:1] for ln in names.splitlines() if "\t" in ln}
         if detail:
-            stat = workbranch._git(repo, "diff", "--numstat", "--no-renames", start, "--", timeout=300).stdout
             for ln in stat.splitlines():
                 parts = ln.split("\t")
                 if len(parts) == 3:
@@ -252,23 +318,31 @@ class Checkpoints:
                                   "removed": None if rem == "-" else int(rem), "status": status.get(path, "M")})
         else:
             files += [{"path": f"{rel}/{p}", "added": None, "removed": None, "status": st} for p, st in status.items()]
-        for path in workbranch._git(repo, "ls-files", "--others", "--exclude-standard", timeout=300).stdout.splitlines():
+        for path in workbranch._git(repo, "ls-files", "--others", "--exclude-standard").stdout.splitlines():
             if path.strip():
                 files.append({"path": f"{rel}/{path.strip()}", "added": None, "removed": 0, "status": "A"})
-        diff = workbranch._git(repo, "diff", "--no-renames", f"--src-prefix=a/{rel}/", f"--dst-prefix=b/{rel}/", start, "--",
-                               timeout=300).stdout if detail else ""
         return files, diff
 
     def found_at(self, base: str, needles: list[str]) -> set[str]:
         """그 체크포인트의 파일들에 있던 글자 — 찾는 글 중 어느 것이 그때 이미 있었나 (git grep 한 번)."""
-        needles = [n for n in dict.fromkeys(needles) if n]
+        # Every needle is looked for (a cap left values past it reported as new). git grep reads all of them from a pattern file
+        # in one call and prints the lines holding any of them; each needle is then checked against those lines — not with -o,
+        # which prints one of two overlapping matches and so missed a needle inside a longer one. A needle with a line break can
+        # never match a single line, so it is not passed to git.
+        needles = [n for n in dict.fromkeys(needles) if n and "\n" not in n and "\r" not in n]
         if not needles or not (self.shadow / "HEAD").exists():
             return set()
-        args = ["grep", "-h", "-o", "-F", "-I"]
-        for n in needles[:200]:
-            args += ["-e", n]
-        out = _git(self.shadow, self.root, *args, base, "--", ".", *HIDDEN, check=False).stdout
-        return {ln.split(":", 1)[-1] if ln.startswith(base + ":") else ln for ln in out.splitlines()} & set(needles)
+        import tempfile
+        fd, pat = tempfile.mkstemp(prefix="grep-", suffix=".txt", dir=str(self.shadow))
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(("\n".join(needles) + "\n").encode("utf-8"))
+            out = _git(self.shadow, self.root, "grep", "-h", "-F", "-I", "-f", pat, base, "--", ".", *HIDDEN, check=False).stdout
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(pat)
+        text = "\n".join(ln[len(base) + 1:] if ln.startswith(base + ":") else ln for ln in out.splitlines())
+        return {n for n in needles if n in text}
 
     def revert_paths(self, base: str, paths: list[str]) -> list[str]:
         """파일 몇 개만 그 체크포인트 상태로 — 그때 없던 파일은 지운다. 툴킷 작업 파일(.beom)은 건드리지 않는다."""

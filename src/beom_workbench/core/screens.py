@@ -57,13 +57,11 @@ def page_spec(spec: dict, url: str | None, root, out: str, file_base: str | None
                 for a in acts]
     if not isinstance(acts, list) or any(not isinstance(a, dict) or not (set(a) & {"fill", "click", "dblclick", "press", "wait_ms", "dialog", "reload"})
                                          or set(a) - {"fill", "value", "click", "dblclick", "press", "on", "wait_ms", "dialog", "reload"} for a in acts):
-        raise ToolError("invalid_request", "웹 화면의 actions 는 [{fill, value} (선택 칸도 — {select, value} 도 된다) | {click} | {dblclick} | {press, on?} | {wait_ms} | "
-                                           "{dialog: accept·dismiss·prompt 에 넣을 글} | {reload: true} (같은 브라우저 저장소를 둔 채 페이지를 다시 연다 — "
+        raise ToolError("invalid_request", "웹 화면의 actions 는 [{fill, value} (선택 칸도, {select, value} 도 된다) | {click} | {dblclick} | {press, on?} | {wait_ms} | "
+                                           "{dialog: accept·dismiss·prompt 에 넣을 글} | {reload: true} (같은 브라우저 저장소를 둔 채 페이지를 다시 연다. "
                                            "새로고침 뒤에도 남는지)] 목록")
-    # 동작을 말없이 잘라 내지 않는다 — 뒤쪽 동작이 빠진 채 기대값을 보면 케이스가 엉뚱한 화면을 확인했다
-    if len(acts) > ACTIONS_MAX:
-        raise ToolError("invalid_request", f"동작이 {len(acts)}개다 — 케이스 하나는 {ACTIONS_MAX}개까지 (화면 하나를 찍는 데 쓰는 시간 상한). "
-                                           "확인하려는 흐름을 둘 이상의 케이스로 나눈다")
+    # every action is kept — no count limit (it came from a whole-capture clock that is gone); the case's own waits are part of
+    # its page time (see the page's progress window in app/shot.py)
     now = _now_of(spec.get("now"))
     return {"url": target, "out": out, "width": int(spec.get("width") or w), "height": int(spec.get("height") or h),
             "wait_ms": int(spec.get("wait_ms") or 800), "actions": acts, **({"audit": True} if spec.get("audit") else {}),
@@ -82,11 +80,8 @@ def _now_of(v) -> str:
     try:
         datetime.fromisoformat(str(v))
     except ValueError:
-        raise ToolError("invalid_request", f"screen.now 는 ISO 날짜·시각이어야 함 (예: \"2026-12-07T09:00\" — 시간대 없이 쓰면 그 PC 의 현지 시각): {v}")
+        raise ToolError("invalid_request", f"screen.now 는 ISO 날짜·시각이어야 함 (예: \"2026-12-07T09:00\", 시간대 없이 쓰면 그 PC 의 현지 시각): {v}")
     return str(v)
-
-
-ACTIONS_MAX = 30
 
 
 class serve_folder:
@@ -175,18 +170,21 @@ def capture(pages: list[dict], timeout: float | None = None, coverage_dir: Path 
     else:
         env.pop("BEOM_SHOT_COVERAGE", None)
         env.pop("QTWEBENGINE_REMOTE_DEBUGGING", None)
-    if timeout is None:  # 엔진 시작 + 페이지마다 (페이지 한도 30초 + 측정 연결·기록)
-        timeout = 90 + 50 * len(pages)
     try:
         # 명세는 표준 입력으로 — 명령줄로 주면 케이스가 많을 때 Windows 명령줄 한도(32K)를 넘어 실행이 안 된다 (WinError 206)
         # The engine's helper processes (QtWebEngineProcess) end with the call: left holding subprocess.run's pipes after a
         # timeout, they would keep the call waiting with no limit
         from beom_workbench.core import procjob
-        proc = procjob.run([sys.executable, "-m", "beom_workbench.app.shot"], input=json.dumps({"pages": pages}).encode("utf-8"),
-                           timeout=timeout, env=env)
-    except subprocess.TimeoutExpired:
-        raise ToolError("timeout", f"화면 확인이 {int(timeout)}초 안에 끝나지 않음 (페이지 {len(pages)}개)",
-                        recovery="화면 케이스의 wait_ms·동작을 줄이거나 케이스를 나눈다") from None
+        # no whole-capture clock: each page has its own progress window inside the engine; the engine itself is ended only when it
+        # does nothing at all (timeout: a caller's own limit, none by default)
+        if timeout is None:
+            proc = procjob.run_live([sys.executable, "-m", "beom_workbench.app.shot"], input=json.dumps({"pages": pages}).encode("utf-8"),
+                                    env=env)
+        else:
+            proc = procjob.run([sys.executable, "-m", "beom_workbench.app.shot"], input=json.dumps({"pages": pages}).encode("utf-8"),
+                               timeout=timeout, env=env)
+    except subprocess.TimeoutExpired as e:
+        raise ToolError("timeout", f"화면 확인 엔진이 {procjob.stalled_text(e)} (페이지 {len(pages)}개)") from None
     for line in reversed(jsonlines.split(proc.stdout.decode("utf-8", "replace"))):
         line = line.strip()
         if line.startswith("{"):

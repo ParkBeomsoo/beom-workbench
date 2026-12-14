@@ -37,7 +37,9 @@ def summary(settings: Settings, now: datetime | None = None) -> dict:
         a["subscription"] += 1 if (r.get("auth") or "subscription") == "subscription" else 0
         rows.append({"id": r["id"], "name": r.get("name") or "", "agent": r.get("agent") or "claude", "cost_usd": cost,
                      "tokens": tokens, "rounds": rounds, "created_at": r.get("created_at"), "archived": bool(r.get("archived"))})
-    rows.sort(key=lambda x: (x["cost_usd"], x["tokens"]), reverse=True)
+    # ranked by what the app shows (tokens); cost only breaks ties. Ranked by cost, runs that reported a cost but no tokens
+    # topped "most used" while reading "not reported"
+    rows.sort(key=lambda x: (x["tokens"], x["cost_usd"]), reverse=True)
     for b in (total, this_month):
         b["cost_usd"] = round(b["cost_usd"], 4)
     for a in agents.values():

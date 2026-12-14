@@ -22,6 +22,38 @@ SETTLE_NS = 3_000_000_000
 KEEP_MAX = 20_000  # a listing with more files than this is not kept (memory) — such a tree is walked as before, stopping where the caller stops
 
 
+_REPARSE = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT — NTFS junctions and symlinks
+
+
+def is_link(e: os.DirEntry) -> bool:
+    """A directory entry that points elsewhere (symlink, or an NTFS junction — which Python 3.11 does not count as a symlink, so
+    os.walk and rglob walk into it). A junction to a parent folder, or pnpm's linked node_modules, made walks run until the path
+    got too long."""
+    try:
+        if e.is_symlink():
+            return True
+        return bool(getattr(e.stat(follow_symlinks=False), "st_file_attributes", 0) & _REPARSE)
+    except OSError:
+        return False
+
+
+def os_walk(top: str | Path, topdown: bool = True):
+    """os.walk that never walks into a symlink or junction (they stay listed in dirs so callers still see them by name)."""
+    for d, dirs, files in os.walk(top, topdown=True):
+        if dirs:
+            try:
+                with os.scandir(d) as it:
+                    links = {e.name for e in it if e.name in dirs and is_link(e)}
+            except OSError:
+                links = set()
+            if links:
+                keep = [x for x in dirs if x not in links]
+                yield d, dirs, files
+                dirs[:] = [x for x in dirs if x in keep]  # the caller may have pruned dirs too — keep its choice, minus links
+                continue
+        yield d, dirs, files
+
+
 def _mtime(p: str) -> int:
     try:
         return os.stat(p).st_mtime_ns
@@ -45,15 +77,20 @@ def walk(top: str | Path, skip: frozenset[str] = frozenset(), hidden: bool = Tru
     stamps, rows, seen, keep = [], [], 0, True
     taken = time.time_ns()
     todo = [top]
-    while todo:
+    while todo:  # bound: every directory is entered once — links are not followed, so the tree is finite
         d = todo.pop()
         m = _mtime(d)
-        dirs, files = [], []
+        dirs, files, links = [], [], set()
         try:
             with os.scandir(d) as it:
                 for e in it:
                     try:
-                        (dirs if e.is_dir(follow_symlinks=False) else files).append(e.name)
+                        if e.is_dir(follow_symlinks=False):
+                            dirs.append(e.name)
+                            if is_link(e):
+                                links.add(e.name)  # listed, never walked into (junctions looped back to parents)
+                        else:
+                            files.append(e.name)
                     except OSError:
                         continue
         except OSError:
@@ -66,10 +103,22 @@ def walk(top: str | Path, skip: frozenset[str] = frozenset(), hidden: bool = Tru
         seen += len(files)
         if limit and seen > limit:
             break
-        todo.extend(os.path.join(d, x) for x in reversed(dirs) if x not in skip and (hidden or not x.startswith(".")))
+        todo.extend(os.path.join(d, x) for x in reversed(dirs) if x not in skip and x not in links and (hidden or not x.startswith(".")))
     if not keep or any(m >= taken - SETTLE_NS for _d, m in stamps):
         return
     with _LOCK:
         if len(_CACHE) > 64:
             _CACHE.clear()
         _CACHE[key] = (stamps, rows)
+
+
+def rglob(top: str | Path, pattern: str = "*", skip: frozenset[str] = frozenset()):
+    """Path.rglob without walking into symlinks / junctions, and without entering directories named in `skip`
+    (node_modules, .git ...) — rglob walked every one of them before callers filtered the results out."""
+    import fnmatch
+    for d, dirs, files in os_walk(top):
+        if skip:
+            dirs[:] = [x for x in dirs if x not in skip]
+        for name in [*dirs, *files]:
+            if fnmatch.fnmatch(name, pattern):
+                yield Path(d) / name

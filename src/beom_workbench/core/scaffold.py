@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
+from beom_workbench.common import fswalk
 
 # (스택 이름, 정석 구조) — 지시에 그대로 싣는다
 STANDARDS: list[tuple[str, str]] = [
@@ -63,7 +64,7 @@ def files_now(root: Path, limit: int = 3000) -> set[str]:
     root = Path(root)
     if not root.is_dir():
         return out
-    for d, dirs, names in os.walk(root):
+    for d, dirs, names in fswalk.os_walk(root):
         dirs[:] = [x for x in dirs if x not in SKIP and not x.startswith(".")]
         for n in names:
             out.add(Path(d, n).relative_to(root).as_posix())

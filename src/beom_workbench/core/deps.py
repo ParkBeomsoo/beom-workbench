@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 from beom_workbench.common.response import ToolError
+from beom_workbench.core import procjob  # long or cold commands: no clock, judged by activity
 
 REQ_FILES = ("requirements.txt", "requirements-dev.txt", "requirements-test.txt", "dev-requirements.txt", "test-requirements.txt")
 VERIFY_TOOLS = ("pytest", "coverage")
@@ -200,16 +201,18 @@ def _base_python() -> str:
     return sys.executable
 
 
-def _run(argv: list[str], root: Path, timeout: float) -> tuple[int, str]:
+def _run(argv: list[str], root: Path) -> tuple[int, str]:
     from beom_workbench.core import port, runtime
     # PYTHONUTF8: pip 가 requirements.txt 를 UTF-8 로 읽게 — Windows 기본(cp949)으로 읽다가 한글 주석 한 줄에 설치가 통째로 깨졌다
     from beom_workbench.core import execenv, toolchains
     env = execenv.strip_isolation(runtime.safe_env({"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", "PIP_DISABLE_PIP_VERSION_CHECK": "1"}))
     env.update(toolchains.env_for(root, env))  # 프로젝트가 정한 Node 버전으로 설치 (그 버전에 맞는 네이티브 모듈)
     try:
-        cp = port.run_tree(argv, cwd=str(root), timeout=timeout, env=env)
+        # an install downloading a large tree for many minutes is working — no clock; it ends only when nothing moves at all
+        cp = port.run_tree(argv, cwd=str(root), env=env, live=True)
     except subprocess.TimeoutExpired as e:
-        return 124, ((e.output or b"") + (e.stderr or b"")).decode("utf-8", "replace")[-2000:] + f"\n({timeout:.0f}초 안에 끝나지 않음)"
+        from beom_workbench.core import procjob
+        return 124, ((e.output or b"") + (e.stderr or b"")).decode("utf-8", "replace")[-2000:] + f"\n({procjob.stalled_text(e)})"
     return cp.returncode, (cp.stdout + cp.stderr).decode("utf-8", "replace")[-3000:]
 
 
@@ -224,12 +227,12 @@ def transient(code: int, out: str) -> bool:
     return code == 124 or bool(_TRANSIENT.search(out or ""))
 
 
-def _install(item: dict, root: Path, timeout: float) -> dict:
+def _install(item: dict, root: Path) -> dict:
     if item["kind"] == "node":
         pm = node_manager(root)
         args = pm_command(root) + (["install", "--no-audit", "--no-fund"] if pm == "npm" else ["install"])
         argv = ["cmd", "/d", "/c", *args] if os.name == "nt" else args
-        code, out = _run(argv, root, timeout)
+        code, out = _run(argv, root)
     else:
         py = venv_python(root)
         user = user_venv(root)
@@ -256,14 +259,34 @@ def _install(item: dict, root: Path, timeout: float) -> dict:
             if f != "pyproject.toml":
                 args += ["-r", f]
         args += [*item.get("pkgs", []), *_extra_tools(item.get("pkgs", []))]
-        code, out = _run(args, root, timeout)
+        code, out = _run(args, root)
     ok = code == 0
+    sf = _stamp_file(root, item["kind"])
+    sf.parent.mkdir(parents=True, exist_ok=True)
+    failed = _failed_file(root, item["kind"])
+    res = {"kind": item["kind"], "ok": ok, "exit_code": code,
+           **({} if ok else {"output_tail": out, **({"transient": True} if transient(code, out) else {})})}
     if ok:
-        sf = _stamp_file(root, item["kind"])
-        sf.parent.mkdir(parents=True, exist_ok=True)
         sf.write_text(item["sig"], encoding="utf-8")
-    return {"kind": item["kind"], "ok": ok, "exit_code": code,
-            **({} if ok else {"output_tail": out, **({"transient": True} if transient(code, out) else {})})}
+        failed.unlink(missing_ok=True)
+    elif not res.get("transient"):
+        # the same inputs will fail the same way — remembered so wb_task / verify / each round do not run the install again
+        failed.write_text(json.dumps({"sig": item["sig"], "exit_code": code, "output_tail": out[-3000:]}, ensure_ascii=False),
+                          encoding="utf-8")
+    return res
+
+
+def _failed_file(root: Path, kind: str) -> Path:
+    return Path(root) / ".beom" / "deps" / f"{kind}.failed.json"
+
+
+def _failed_before(root: Path, item: dict) -> dict | None:
+    """The last non-transient failure of this exact install (same dependency files, same tools), if any."""
+    try:
+        got = json.loads(_failed_file(root, item["kind"]).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return got if got.get("sig") == item["sig"] else None
 
 
 def _permit(settings, run: dict | None, item: dict) -> None:
@@ -318,8 +341,7 @@ _PMV: dict[str, int | None] = {}
 def _installed_major(exe: str) -> int | None:
     if exe not in _PMV:
         try:
-            out = subprocess.run(["cmd", "/d", "/c", exe, "--version"] if os.name == "nt" else [exe, "--version"],
-                                 capture_output=True, timeout=30).stdout.decode("utf-8", "replace")
+            out = procjob.run_live(['cmd', '/d', '/c', exe, '--version'] if os.name == 'nt' else [exe, '--version']).stdout.decode("utf-8", "replace")
             m = re.search(r"(\d+)\.\d+", out)
             _PMV[exe] = int(m.group(1)) if m else None
         except (OSError, subprocess.SubprocessError):
@@ -418,7 +440,7 @@ def sub_projects(root: Path, run: dict | None, paths: list | None = None) -> lis
     return list(dict.fromkeys(out))
 
 
-def ensure(settings, run: dict | None, root: Path, timeout: float = 900, paths: list | None = None) -> dict:
+def ensure(settings, run: dict | None, root: Path, paths: list | None = None, retry_failed: bool = False) -> dict:
     """필요한 설치를 하고 결과를 돌려준다. 설치할 것이 없으면 바로 끝난다. root 는 대상 폴더 — 설치는 각 언어 프로젝트의 자리에서
     (저장소의 하위 폴더가 대상이고 package.json·requirements 가 저장소 쪽에 있으면 거기, 대상 폴더가 프로젝트 여럿을 담은 저장소면
     이번 작업이 닿는 하위 프로젝트에서). 예전에는 대상 폴더만 보아 설치를 건너뛰었다."""
@@ -440,14 +462,23 @@ def ensure(settings, run: dict | None, root: Path, timeout: float = 900, paths: 
                     from beom_workbench.core import inbox
                     inbox.log(settings, run["id"], "deps", dep=item["kind"], ok=False, files=item["files"], place=str(at), refused=True)
                 raise
+            prev = None if retry_failed else _failed_before(at, item)
+            if prev is not None:  # same inputs failed before (not a network blip) — report it instead of installing again
+                done.append({"kind": item["kind"], "ok": False, "exit_code": prev.get("exit_code"), "output_tail": prev.get("output_tail"),
+                             "skipped": "같은 의존성 파일로 전에 설치가 실패해 다시 돌리지 않았다 — 의존성 파일을 고치면 다시 설치하고, "
+                                        "그 밖의 원인(도구·권한)을 고쳤으면 wb_deps 로 다시 시도한다"})
+                continue
             lock = _npm_lockfile(at) if item["kind"] == "node" else None
             lock_before = lock.stat().st_mtime if lock is not None and lock.is_file() else None
-            r = _install(item, at, timeout)
+            r = _install(item, at)
             done.append(r)
             if run is not None:
                 from beom_workbench.core import inbox
                 inbox.log(settings, run["id"], "deps", dep=item["kind"], ok=r["ok"], files=item["files"], place=str(at),
-                          **({"transient": True} if r.get("transient") else {}))
+                          **({"transient": True} if r.get("transient") else {}),
+                          # what the failure said, digits folded — the same network error twice means it is still down
+                          **({"fail_sig": re.sub(r"[0-9]+", "#", str(r.get("output_tail") or "").strip()[-300:])}  # cut: a signature, not data
+                             if not r["ok"] else {}))
                 # 대상 폴더 밖(모노레포 맨 위)에 설치하며 npm 이 만들거나 고친 잠금 파일 — 라운드 커밋은 대상 폴더만 담아서
                 # 끝난 뒤 저장소에 커밋 안 된 package-lock.json 이 남았다. 대상 밖에서 고친 파일처럼 함께 커밋되게 적어 둔다.
                 if (r["ok"] and lock is not None and not lock.resolve().is_relative_to(root.resolve()) and lock.is_file()
@@ -515,14 +546,17 @@ def status(root: Path) -> dict:
     return out
 
 
-def _pending(settings, run: dict, max_tries: int | None = None, since: float = 0.0) -> list[dict]:
+def _pending(settings, run: dict, max_tries: int | None = None, since: float = 0.0, stop_on_same: bool = False) -> list[dict]:
     """다시 하면 될 설치 실패가 아직 풀리지 않은 자리 — 언어·설치 자리(하위 프로젝트)마다 마지막 설치 기록이 일시적 실패다 (사실).
-    max_tries 를 주면 잇달아 그만큼 실패한 자리는 뺀다 — 네트워크가 오래 끊겼을 때 라운드마다 기다리지 않고 인계의 '다시 시도'로 넘긴다.
+    stop_on_same: 잇단 두 실패가 같은 말(같은 네트워크 오류)이면 뺀다 — 아직 끊겨 있다는 사실이라 라운드마다 다시 기다리지 않고 인계의
+    '다시 시도'로 넘긴다 (횟수가 아니라 실패가 바뀌었는지로). max_tries: 예전 방식(잇단 실패 수) — 쓰는 곳이 없으면 None.
     since 앞의 기록은 지난 요청 주기의 것이다. 사람이 거절한 설치(refused)는 다시 하지 않는다."""
     from datetime import datetime as _dt
     from beom_workbench.core import inbox
     last: dict[tuple, dict] = {}
     tries: dict[tuple, int] = {}
+    prev_sig: dict[tuple, str | None] = {}
+    repeated: dict[tuple, bool] = {}
     for e in inbox.events(settings, run["id"])[0]:
         if e.get("kind") != "deps" or not e.get("dep"):
             continue
@@ -534,19 +568,23 @@ def _pending(settings, run: dict, max_tries: int | None = None, since: float = 0
         k = (e["dep"], str(e.get("place") or ""))
         last[k] = e
         tries[k] = tries.get(k, 0) + 1 if not e.get("ok") and e.get("transient") else 0
+        sig = e.get("fail_sig") if not e.get("ok") and e.get("transient") else None
+        repeated[k] = bool(sig) and prev_sig.get(k) == sig
+        prev_sig[k] = sig
     return [{"kind": k[0], "at": k[1]} for k, e in sorted(last.items())
-            if not e.get("ok") and e.get("transient") and not e.get("refused") and (max_tries is None or tries.get(k, 0) < max_tries)]
+            if not e.get("ok") and e.get("transient") and not e.get("refused") and (max_tries is None or tries.get(k, 0) < max_tries)
+            and not (stop_on_same and repeated.get(k))]
 
 
-def pending_retry(settings, run: dict, max_tries: int | None = None, since: float = 0.0) -> list[str]:
+def pending_retry(settings, run: dict, max_tries: int | None = None, since: float = 0.0, stop_on_same: bool = False) -> list[str]:
     """다시 시도할 설치 — 사람이 읽는 이름 (언어, 하위 프로젝트면 그 폴더 이름과 함께)."""
-    return [p["kind"] + (f" ({Path(p['at']).name})" if p["at"] else "") for p in _pending(settings, run, max_tries, since)]
+    return [p["kind"] + (f" ({Path(p['at']).name})" if p["at"] else "") for p in _pending(settings, run, max_tries, since, stop_on_same)]
 
 
-def retry_paths(settings, run: dict, root: Path, max_tries: int | None = None) -> list[str]:
+def retry_paths(settings, run: dict, root: Path, max_tries: int | None = None, stop_on_same: bool = False) -> list[str]:
     """다시 시도할 설치의 하위 프로젝트 폴더 (대상 폴더 기준) — ensure(paths=…) 로 그 자리에서 다시 설치한다."""
     out = []
-    for p in _pending(settings, run, max_tries):
+    for p in _pending(settings, run, max_tries, stop_on_same=stop_on_same):
         if p["at"]:
             try:
                 rel = Path(p["at"]).resolve().relative_to(Path(root).resolve()).as_posix()

@@ -17,9 +17,6 @@ from pathlib import Path
 from beom_workbench.core import inbox
 from beom_workbench.core.checkpoints import MANUAL_TAG
 
-MAX_SHOTS = 12
-MAX_SHOT_BYTES = 6 * 1024 * 1024
-MAX_FILES = 120
 
 STATUS_KO = {"ported": "구현됨", "pending": "아직", "omitted": "뺌", "replaced": "다른 방식으로 대신함"}
 SEV_KO = {"high": "중요", "medium": "보통", "low": "낮음"}
@@ -69,7 +66,7 @@ def _image(path: Path, allowed: list[Path]) -> str | None:
     """A png/jpg inside the toolkit home or the target's .beom/, as a data: URL."""
     try:
         p = path.resolve()
-        if p.suffix.lower() not in (".png", ".jpg", ".jpeg") or not p.is_file() or p.stat().st_size > MAX_SHOT_BYTES:
+        if p.suffix.lower() not in (".png", ".jpg", ".jpeg") or not p.is_file():  # any size — a long page's shot was left out at 6 MB
             return None
         if not any(inbox._inside(str(p), a) for a in allowed):
             return None
@@ -264,7 +261,7 @@ def build(settings, run_id: str, detail: dict, css: str) -> dict:
     # 5. 화면 — 검증이 찍은 화면(케이스별), 없으면 디자인 점검 화면
     figs, seen = [], set()
     for c in cases:
-        if c.get("screenshot") and len(figs) < MAX_SHOTS:
+        if c.get("screenshot"):  # every verified screen — a cap of 12 dropped the rest of the manual's screens
             p = Path(str(c["screenshot"]))
             url = None if str(p) in seen else _image(p if p.is_absolute() else root / p, allowed)
             if url:
@@ -312,9 +309,8 @@ def build(settings, run_id: str, detail: dict, css: str) -> dict:
     # 8. 바뀐 파일
     if files:
         rows = [[f"<code>{_e(f['path'])}</code>", _e(CHANGE_KO.get(f.get("status") or "", f.get("status") or "")),
-                 _e("" if f.get("added") is None else f"+{f['added']} / -{f.get('removed') or 0}")] for f in files[:MAX_FILES]]
-        more = f"<p>외 {len(files) - MAX_FILES}개</p>" if len(files) > MAX_FILES else ""
-        secs.append(("files", "바뀐 파일", _table(["파일", "변경", "줄"], rows) + more))
+                 _e("" if f.get("added") is None else f"+{f['added']} / -{f.get('removed') or 0}")] for f in files]  # every changed file
+        secs.append(("files", "바뀐 파일", _table(["파일", "변경", "줄"], rows)))
 
     day = datetime.now().strftime("%Y-%m-%d")
     toc = "".join(f'<a href="#{i}">{n + 1}. {_e(t)}</a>' for n, (i, t, _) in enumerate(secs))
@@ -362,7 +358,7 @@ def write(settings, run_id: str, *, quiet: bool = False) -> Path | None:
         first = run.get("manual_for") != at
         inbox.update_run(settings, run_id, lambda r: r.update(manual_file=str(f), manual_for=at))
         if first and not quiet:
-            inbox.log(settings, run_id, "note", text=f"프로그램 설명서를 작업 폴더에 만들었습니다 — {f.name}")
+            inbox.log(settings, run_id, "note", text=f"프로그램 설명서를 작업 폴더에 만들었습니다: {f.name}")
         return f
     except Exception as e:  # noqa: BLE001
         try:

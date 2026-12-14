@@ -13,6 +13,7 @@ import yaml
 from beom_workbench.common.response import ToolError
 from beom_workbench.config import Settings
 from beom_workbench.common import jsonlines
+from beom_workbench.core import procjob  # long or cold commands: no clock, judged by activity
 
 STRING_LITERAL_PREFIXES = ('"', "'", "`", 'r"', "r#\"")
 
@@ -92,7 +93,7 @@ class AstGrep:
     def version(self) -> str | None:
         if not self.available:
             return None
-        proc = subprocess.run([self.settings.astgrep_bin, "--version"], capture_output=True, timeout=60)
+        proc = procjob.run_live([self.settings.astgrep_bin, '--version'])
         return proc.stdout.decode().strip() or None
 
     def scan(self, repo: Path, rules: list[dict]) -> list[dict]:
@@ -111,10 +112,13 @@ class AstGrep:
             yaml.safe_dump_all(docs, fh, allow_unicode=True)
             rule_path = fh.name
         try:
-            proc = subprocess.run(
-                [self.settings.astgrep_bin, "scan", "--rule", rule_path, "--json=stream", "."],
-                cwd=repo, capture_output=True, timeout=1800,
-            )
+            from beom_workbench.core import procjob
+            # a scan of a large repository works for as long as it needs; ended only when it does nothing at all
+            proc = procjob.run_live([self.settings.astgrep_bin, "scan", "--rule", rule_path, "--json=stream", "."], cwd=repo,
+                                    settings=self.settings)
+        except subprocess.TimeoutExpired as e:
+            from beom_workbench.core import procjob
+            raise ToolError("engine_error", f"ast-grep scan 이 {procjob.stalled_text(e, procjob.idle_seconds(self.settings))}") from e
         finally:
             Path(rule_path).unlink(missing_ok=True)
         if proc.returncode not in (0, 1):  # 1 = 매치 있음(error severity) 인 경우도 있음

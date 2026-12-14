@@ -8,14 +8,19 @@ from beom_workbench.common.response import ToolError
 
 
 def run(args: list[str], cwd: Path | None = None, input_bytes: bytes | None = None) -> bytes:
+    from beom_workbench.core import procjob
     try:
-        proc = subprocess.run(
+        # no clock: a clone of a large repository or a checkout of many files works for as long as it needs; git is ended only when
+        # its process tree does nothing at all for the person's idle rule (a held index lock, a credential prompt nobody sees)
+        proc = procjob.run_live(
             # core.longpaths: Windows 260자 경로 제한 (깊은 테스트 스냅샷 경로가 있는 저장소에서 checkout 실패)
             ["git", "-c", "core.quotepath=off", "-c", "core.longpaths=true", *args],
-            cwd=cwd, input=input_bytes, capture_output=True, timeout=600,
+            cwd=cwd, input=input_bytes,
         )
     except FileNotFoundError as e:
         raise ToolError("capability_unavailable", "git 이 설치돼 있지 않음") from e
+    except subprocess.TimeoutExpired as e:
+        raise ToolError("engine_error", f"git {' '.join(args)} 이(가) {procjob.stalled_text(e)}") from e
     if proc.returncode != 0:
         raise ToolError("engine_error", f"git {' '.join(args)} 실패: {proc.stderr.decode('utf-8', 'replace').strip()}")
     return proc.stdout

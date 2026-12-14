@@ -77,6 +77,41 @@ def get(settings) -> dict:
     return out
 
 
+def unread(settings) -> list[str]:
+    """Saved rule values that could not be used (out of range, wrong type) — the run tells the person instead of quietly using defaults."""
+    from beom_workbench.core import storage
+    try:
+        saved = storage.load_prefs(settings).get("loop") or {}
+    except Exception:  # noqa: BLE001
+        return ["(라운드 규칙 파일을 읽지 못함)"]
+    if not isinstance(saved, dict):
+        return ["(라운드 규칙 형식이 잘못됨)"]
+    return [k for k, v in saved.items() if k in FIELDS and not _ok(k, v)]
+
+
+def budget_left(settings, run: dict) -> float | None:
+    """What is left of the person's cost cap for this run (dollars) — None when they set no cap. Counted the way the runner counts
+    it between rounds (runner._over_budget): from the moment the person last pressed continue (cost_base)."""
+    from beom_workbench.core import inbox
+    try:
+        cap = float(get(settings).get("cost_budget_usd") or 0)
+    except Exception:  # noqa: BLE001 — a broken rules file leaves the run as it was (no cap)
+        return None
+    if not cap:
+        return None
+    r = (inbox.load_run(settings, run["id"]) if run.get("id") else None) or run
+    return cap - (float(r.get("cost_usd") or 0) - float(r.get("cost_base") or 0))
+
+
+def helper_limit_flags(settings, run: dict, known_flags) -> list[str]:
+    """CLI flags that bound one helper agent call (reviewer, designer). Not a made-up turn count — the person's own cost cap: what is
+    left of it is the most this call may spend. No cap set, no limit (the person chose that)."""
+    left = budget_left(settings, run)
+    if left is None or "--max-budget-usd" not in known_flags:
+        return []
+    return ["--max-budget-usd", f"{max(left, 0.01):.2f}"]
+
+
 def describe(settings) -> dict:
     cur = get(settings)
     return {"values": cur, "defaults": defaults(),

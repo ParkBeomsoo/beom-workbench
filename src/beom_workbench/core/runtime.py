@@ -31,7 +31,6 @@ from pathlib import Path, PurePosixPath
 from beom_workbench.common.response import ToolError
 from beom_workbench.core import container, evidence, ledger
 
-MAX_EVIDENCE = 2000
 
 
 def _now() -> str:
@@ -186,7 +185,7 @@ def ingest(conn, proj: dict, report: Path, *, tool: str | None = None, roots: li
     for s in conn.execute("SELECT id, name, label, path, start_line, end_line FROM symbol").fetchall():
         symbols[s["path"]].append(dict(s))
 
-    hits, misses, ev_count = [], [], 0
+    hits, misses = [], []
     rows = []
     with ledger.tx(conn):
         for rp, path in mapping.items():
@@ -212,18 +211,17 @@ def ingest(conn, proj: dict, report: Path, *, tool: str | None = None, roots: li
                     misses.append(entry)
                     continue
                 ev_id = None
-                if ev_count < MAX_EVIDENCE:
-                    lo, hi = (min(executed), max(executed)) if executed else (s["start_line"], s["start_line"])
-                    try:
-                        ev = evidence.record(conn, proj, provider="coverage", operation="executed",
-                                             parameters={"run_id": run_id, "symbol_id": s["id"]},
-                                             result={"lines_hit": len(executed), "lines_measured": len(body), "basis": basis},
-                                             locations=[{"path": path, "start_line": lo, "end_line": hi}], confidence="observed",
-                                             limitations=["실행됐다는 사실만 증명 — 어떤 입력·분기로 실행됐는지는 별도 확인"])
-                        ev_id = ev["evidence_id"]
-                        ev_count += 1
-                    except ToolError:
-                        pass
+                # every executed symbol gets its evidence (a cap of 2000 left the rest without proof, unsaid)
+                lo, hi = (min(executed), max(executed)) if executed else (s["start_line"], s["start_line"])
+                try:
+                    ev = evidence.record(conn, proj, provider="coverage", operation="executed",
+                                         parameters={"run_id": run_id, "symbol_id": s["id"]},
+                                         result={"lines_hit": len(executed), "lines_measured": len(body), "basis": basis},
+                                         locations=[{"path": path, "start_line": lo, "end_line": hi}], confidence="observed",
+                                         limitations=["실행됐다는 사실만 증명 — 어떤 입력·분기로 실행됐는지는 별도 확인"])
+                    ev_id = ev["evidence_id"]
+                except ToolError:
+                    pass
                 entry["evidence_id"] = ev_id
                 hits.append(entry)
                 rows.append((run_id, s["id"], ev_id, len(executed), len(body)))
@@ -274,8 +272,9 @@ def docker_available() -> bool:
 
 
 def run(conn, proj: dict, settings, command: str, *, report: str, trusted: bool = False, image: str | None = None,
-        timeout: int = 1800, network: bool = False) -> dict:
+        timeout: int | None = None, network: bool = False) -> dict:
     """저장소 사본에서 command 를 실행하고 report(사본 기준 상대 경로)의 커버리지를 적재한다.
+    시간 제한 없음 — 일하는 동안(CPU·디스크·출력) 돌고, 사용자 규칙(무응답 시간)만큼 아무것도 안 하면 멈춤으로 끝낸다 (timeout 은 예전 인자, 쓰지 않는다).
 
     Docker 가 있으면 컨테이너(기본 네트워크 차단), 없으면 trusted=True 일 때만 로컬.
     """
@@ -307,9 +306,10 @@ def run(conn, proj: dict, settings, command: str, *, report: str, trusted: bool 
     try:  # 실패해도 임시 사본은 지운다
         try:
             from beom_workbench.core.port import run_tree  # 시간이 넘으면 손자 프로세스까지 끝낸다
-            proc = run_tree(argv, cwd=copy, shell=isinstance(argv, str), timeout=timeout, env=env)
+            proc = run_tree(argv, cwd=copy, shell=isinstance(argv, str), timeout=None, env=env, live=True)
         except subprocess.TimeoutExpired as e:
-            raise ToolError("timeout", f"실행이 {timeout}초를 넘김") from e
+            from beom_workbench.core import procjob
+            raise ToolError("timeout", f"실행이 {procjob.stalled_text(e)}") from e
         out_tail = proc.stdout.decode("utf-8", "replace")[-3000:]
         err_tail = proc.stderr.decode("utf-8", "replace")[-3000:]
         report_path = copy / report

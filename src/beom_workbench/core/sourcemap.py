@@ -15,7 +15,6 @@ import urllib.parse
 
 _B64 = {c: i for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")}
 _MAP_REF = re.compile(r"[#@]\s*sourceMappingURL\s*=\s*(\S+)\s*(?:\*/)?\s*$")
-MAX_MAP = 4_000_000
 
 
 def _vlq(seg: str) -> list[int]:
@@ -58,9 +57,8 @@ def decode(mappings: str) -> list[list[tuple[int, int, int, int]]]:
 
 def find(text: str, url: str, fetch) -> dict | None:
     """The map a served script points at — inline (data: URL) or a separate file on the same server (fetch(url) → bytes)."""
-    tail = text[-MAX_MAP:] if len(text) > MAX_MAP else text
     ref = None
-    for line in reversed(tail.rstrip().splitlines()[-5:]):
+    for line in reversed(text.rstrip().splitlines()[-5:]):  # cut: the map comment sits on the last lines (the spec)
         m = _MAP_REF.search(line)
         if m:
             ref = m.group(1)
@@ -76,7 +74,7 @@ def find(text: str, url: str, fetch) -> dict | None:
             if urllib.parse.urlsplit(target).netloc != urllib.parse.urlsplit(url).netloc:
                 return None  # 다른 서버의 맵은 받지 않는다
             raw = fetch(target)
-        if not raw or len(raw) > MAX_MAP:
+        if not raw:  # any size — a big bundle's map was skipped at 4 MB, so its errors could not be traced to the source
             return None
         m = json.loads(raw.decode("utf-8", "replace"))
     except (ValueError, OSError, UnicodeError):

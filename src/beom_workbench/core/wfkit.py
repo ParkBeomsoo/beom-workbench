@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from beom_workbench.common import fswalk
 
 NAME = "_kit.css"
 
@@ -255,7 +256,7 @@ def _walk(root: Path, limit: int = 20000):
     """폴더를 훑는다 — node_modules 같은 큰 폴더는 들어가지 않는다 (rglob 은 들어간 뒤에 거른다)."""
     import os
     n = 0
-    for d, dirs, names in os.walk(root):
+    for d, dirs, names in fswalk.os_walk(root):
         dirs[:] = [x for x in dirs if x not in _SKIP_DIRS and not x.startswith(".")]
         for name in names:
             n += 1

@@ -26,6 +26,7 @@ from pathlib import Path
 from beom_workbench.common.response import ToolError
 from beom_workbench.config import Settings
 from beom_workbench.core import container, doctor, integration
+from beom_workbench.common import fswalk
 
 
 def _pip(*pkgs: str) -> list[str]:
@@ -171,12 +172,22 @@ def _blocked(comps: list[dict], cid: str) -> bool:
 
 # ---------------------------------------------------------------- 실행
 
-def _run(argv: list[str], timeout: int = 1800) -> dict:
+def _run(argv: list[str]) -> dict:
     exe = shutil.which(argv[0]) or argv[0]
     from beom_workbench.core import procjob  # installers start helpers (node, pip's build backends): they end with the call
-    proc = procjob.run([exe, *argv[1:]], timeout=timeout)
+    # no clock: an install runs while it works; ended only when nothing moves for the person's idle rule
+    try:
+        proc = procjob.run_live([exe, *argv[1:]])
+    except subprocess.TimeoutExpired as e:
+        return {"argv": argv, "exit_code": 124, "output_tail": procjob.stalled_text(e)}
     return {"argv": argv, "exit_code": proc.returncode,
             "output_tail": (proc.stdout + proc.stderr).decode("utf-8", "replace")[-800:]}
+
+
+def _net_idle() -> float:
+    """A download's socket waits per read — it fails only when no byte arrives for the person's idle rule, never by its length."""
+    from beom_workbench.core import procjob
+    return procjob.idle_seconds()
 
 
 def _get(url: str, accept: str = "application/octet-stream") -> bytes:
@@ -185,7 +196,7 @@ def _get(url: str, accept: str = "application/octet-stream") -> bytes:
     if token and url.startswith("https://api.github.com/"):  # 있으면 API 한도(시간당 60회, 같은 IP 공유)를 넉넉히
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=600) as resp:  # noqa: S310 — 고정 https 출처(github.com)만 사용
+    with urllib.request.urlopen(req, timeout=_net_idle()) as resp:  # noqa: S310 — 고정 https 출처(github.com)만 사용
         return resp.read()
 
 
@@ -240,7 +251,7 @@ def _download_verified(url: str, dest: Path, name: str, checksum_text: str) -> s
     algo, expected = _expected_sum(name, checksum_text)
     h = hashlib.new(algo)
     req = urllib.request.Request(url, headers={"User-Agent": "beom-workbench-setup", "Accept": "application/octet-stream"})
-    with urllib.request.urlopen(req, timeout=600) as resp, dest.open("wb") as out:  # noqa: S310 — 고정 https 출처(github.com)만
+    with urllib.request.urlopen(req, timeout=_net_idle()) as resp, dest.open("wb") as out:  # noqa: S310 — 고정 https 출처(github.com)만
         total = int(resp.headers.get("Content-Length") or 0)
         got, shown = 0, -1
         while True:
@@ -255,7 +266,7 @@ def _download_verified(url: str, dest: Path, name: str, checksum_text: str) -> s
                 print(f"  {name}: {pct}% ({got >> 20} / {total >> 20} MB)", file=sys.stderr, flush=True)
     if h.hexdigest() != expected:
         dest.unlink(missing_ok=True)
-        raise ToolError("checksum_failed", f"{name} {algo} 불일치 — 내려받은 파일을 버림")
+        raise ToolError("checksum_failed", f"{name} {algo} 불일치: 내려받은 파일을 버림")
     return algo
 
 
@@ -276,7 +287,7 @@ def verify_checksum(blob: bytes, name: str, checksum_text: str) -> str:
         raise ToolError("checksum_failed", f"알 수 없는 체크섬 길이: {len(expected)}")
     actual = hashlib.new(algo, blob).hexdigest()
     if actual != expected:
-        raise ToolError("checksum_failed", f"{name} {algo} 불일치 — 내려받은 파일을 버림")
+        raise ToolError("checksum_failed", f"{name} {algo} 불일치: 내려받은 파일을 버림")
     return algo
 
 
@@ -357,7 +368,7 @@ def _install_release(c: dict, settings: Settings) -> dict:
         else:
             raise ToolError("capability_unavailable", f"{name}: 알 수 없는 배포 형식")
         if True:
-            for f in Path(tmp, "x").rglob("*"):
+            for f in fswalk.rglob(Path(tmp, "x"), "*"):
                 if f.is_file() and (f.name.startswith("codebase-memory-mcp") or f.name in ("LICENSE", "THIRD_PARTY_NOTICES.md")):
                     shutil.copy2(f, target / f.name)
                     if os.name != "nt" and f.name.startswith("codebase-memory-mcp"):
@@ -371,7 +382,7 @@ def _install_joern(c: dict, settings: Settings) -> dict:
     name = _joern_asset(assets)
     sum_name = name + ".sha512"
     if sum_name not in assets:
-        raise ToolError("not_found", f"릴리스에 {sum_name} 가 없음 — 확인할 수 없는 파일은 설치하지 않음")
+        raise ToolError("not_found", f"릴리스에 {sum_name} 가 없음, 확인할 수 없는 파일은 설치하지 않음")
     target = Path(c["target"])
     target.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target) as tmp:
@@ -380,7 +391,7 @@ def _install_joern(c: dict, settings: Settings) -> dict:
         with zipfile.ZipFile(archive) as zf:
             _safe_extract(zf, Path(tmp) / "x")
         archive.unlink(missing_ok=True)  # 풀었으면 1.8GB 압축 파일은 바로 지운다 (같은 디스크에 두 벌 두지 않게)
-        src = next(Path(tmp, "x").rglob("joern-cli"), None) or Path(tmp, "x")
+        src = next(fswalk.rglob(Path(tmp, "x"), "joern-cli"), None) or Path(tmp, "x")
         dst = target / "joern-cli"
         if dst.exists():
             shutil.rmtree(dst)
@@ -422,7 +433,7 @@ def apply(settings: Settings, ids: list[str], languages: list[str] | None = None
                     got = toolchains.fetch("node", "lts")
                     if got.get("ok"):
                         os.environ["PATH"] = os.pathsep.join(toolchains.managed_bins_for("node")) + os.pathsep + os.environ.get("PATH", "")
-                exe = designlint.ensure(settings, timeout=600)
+                exe = designlint.ensure(settings)
                 results.append({"id": cid, "ok": bool(exe), **({"path": str(exe)} if exe else {"error": "npm 으로 받지 못함 — 네트워크·npm 상태 확인"})})
             elif c["kind"] == "design-skills":
                 from beom_workbench.core import designskills

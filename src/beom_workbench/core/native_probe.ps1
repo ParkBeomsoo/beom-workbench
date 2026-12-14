@@ -42,13 +42,27 @@ function Get-Tree([int]$root) {
   return ,$ids
 }
 
-function Find-Window {
+function App-Windows {
+  # every visible top-level window of the process tree - the main one and any dialog or second window it opened
   $ids = Get-Tree ([int]$spec.pid)
-  $best = $null; $bestArea = 0
+  $out = New-Object System.Collections.ArrayList
   foreach ($w in $A::RootElement.FindAll($TS::Children, $True_)) {
     try {
       $c = $w.Current
       if (-not $ids.Contains([int]$c.ProcessId) -or $c.IsOffscreen) { continue }
+      $r = $c.BoundingRectangle
+      if ($r.Width -le 0 -or $r.Height -le 0) { continue }
+      [void]$out.Add($w)
+    } catch { }
+  }
+  return ,$out
+}
+
+function Find-Window {
+  $best = $null; $bestArea = 0
+  foreach ($w in (App-Windows)) {
+    try {
+      $c = $w.Current
       if ($spec.title -and ($c.Name -notmatch $spec.title)) { continue }
       $r = $c.BoundingRectangle
       $area = $r.Width * $r.Height
@@ -127,10 +141,15 @@ Start-Sleep -Milliseconds 300
 
 $texts = New-Object System.Collections.ArrayList
 $controls = New-Object System.Collections.ArrayList
-[void]$texts.Add($win.Current.Name)
-$n = 0
-foreach ($el in $win.FindAll($TS::Descendants, $True_)) {
-  if (++$n -gt 3000) { break }
+$unread = New-Object System.Collections.ArrayList
+$MAXC = 3000
+function Read-Controls($w, [string]$tag) {
+  [void]$texts.Add($w.Current.Name)
+  $all = $w.FindAll($TS::Descendants, $True_)
+  if ($all.Count -gt $MAXC) { [void]$unread.Add("$tag : $($all.Count - $MAXC) of $($all.Count) controls not read") }
+  $n = 0
+  foreach ($el in $all) {
+  if (++$n -gt $MAXC) { break }
   try {
     $c = $el.Current
     $val = $null
@@ -138,13 +157,12 @@ foreach ($el in $win.FindAll($TS::Descendants, $True_)) {
     if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$o)) { $val = $o.Current.Value }
     if ($c.Name) { [void]$texts.Add($c.Name) }
     if ($val) { [void]$texts.Add($val) }
-    [void]$controls.Add(@{ type = (Type-Of $el); name = $c.Name; id = $c.AutomationId })
+    [void]$controls.Add(@{ type = (Type-Of $el); name = $c.Name; id = $c.AutomationId; window = $tag })
   } catch { }
+  }
 }
 
-$saved = $null
-if ($spec.out) {
-  try {
+function Save-Shot([IntPtr]$hwnd, [string]$path) {
     $r = New-Object OssWin+RECT
     [void][OssWin]::GetWindowRect($hwnd, [ref]$r)
     $w = [Math]::Max(1, $r.R - $r.L); $h = [Math]::Max(1, $r.B - $r.T)
@@ -165,10 +183,33 @@ if ($spec.out) {
         $bmp.Dispose(); $bmp = $crop
       }
     }
-    $bmp.Save([string]$spec.out, [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
     $bmp.Dispose()
-    $saved = [string]$spec.out
-  } catch { [void]$errors.Add("screenshot failed: $($_.Exception.Message)") }
 }
-Write-Output (@{ ok = $true; title = $win.Current.Name; texts = @($texts); controls = @($controls); errors = @($errors); out = $saved } |
-  ConvertTo-Json -Compress -Depth 4)
+
+Read-Controls $win 'main'
+$saved = $null
+if ($spec.out) {
+  try { Save-Shot $hwnd ([string]$spec.out); $saved = [string]$spec.out }
+  catch { [void]$errors.Add("screenshot failed: $($_.Exception.Message)") }
+}
+# the other windows the app has open now (a dialog an action opened, a second window) - read and pictured too, so a check never
+# judges the app from its largest window alone
+$others = New-Object System.Collections.ArrayList
+$k = 1
+foreach ($w in (App-Windows)) {
+  try {
+    if ([int]$w.Current.NativeWindowHandle -eq [int]$hwnd) { continue }
+    $k++
+    $tag = "window $k"
+    Read-Controls $w $tag
+    $shot = $null
+    if ($spec.out) {
+      $shot = ([string]$spec.out) -replace '\.png$', "-w$k.png"
+      try { Save-Shot ([IntPtr]$w.Current.NativeWindowHandle) $shot } catch { [void]$errors.Add("$tag screenshot failed: $($_.Exception.Message)"); $shot = $null }
+    }
+    [void]$others.Add(@{ title = $w.Current.Name; out = $shot; tag = $tag })
+  } catch { }
+}
+Write-Output (@{ ok = $true; title = $win.Current.Name; texts = @($texts); controls = @($controls); errors = @($errors); out = $saved;
+                 windows = @($others); unread = @($unread) } | ConvertTo-Json -Compress -Depth 4)

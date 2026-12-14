@@ -19,6 +19,7 @@ import shutil
 import threading
 import time
 from pathlib import Path
+from beom_workbench.common import fswalk
 
 SPEC = {
     "claude": {"env": "CLAUDE_CONFIG_DIR", "default": ".claude", "creds": ".credentials.json",
@@ -30,6 +31,8 @@ SPEC = {
               "merge": {"skills": (".system",), "prompts": ()}},
 }
 _SYNC = ".beom-sync.json"
+_STAMP = ".beom-sync.stamp"  # touched before each folder check: its time is "now" on the file system's own clock
+_VERIFIED: dict[str, int] = {}  # copy folder → file-system time taken just before it was last found equal to (or copied from) its source
 _LOCK = threading.Lock()
 
 
@@ -135,23 +138,73 @@ def sync_creds(settings, agent_id: str) -> str:
         return how
 
 
-def _tree(p: Path) -> dict | None:
-    """What a folder holds — {relative path: digest}; None if it is not a folder."""
+def _listing(p: Path) -> dict | None:
+    """What a folder holds — {relative path: (size, mtime_ns)}; None if it is not a folder. Stat only, no reads."""
     if not p.is_dir():
         return None
-    return {f.relative_to(p).as_posix(): _digest(f) for f in sorted(p.rglob("*")) if f.is_file()}
+    out = {}
+    for f in fswalk.rglob(p, "*"):
+        try:
+            st = f.stat()
+        except OSError:
+            continue
+        if not f.is_dir():
+            out[f.relative_to(p).as_posix()] = (st.st_size, st.st_mtime_ns)
+    return out
 
 
-def _mirror(src: Path, dst: Path) -> None:
+def _fs_now(stamp: Path | None) -> int | None:
+    """The file system's own "now" (the time it gives a file written this moment) — None when it cannot be taken."""
+    if stamp is None:
+        return None
+    try:
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.write_bytes(b"")
+        return stamp.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def _same_tree(src: Path, dst: Path, since: int | None = None) -> bool:
+    """Do both folders hold the same files with the same contents? The (path, size, mtime) listings decide first — copytree keeps
+    the modification times, so an unchanged copy matches without reading a byte. Hashed: files whose size matches but whose time
+    differs, and files whose time is not older than the last check (`since`, the file system's time just before it). A file
+    rewritten within one tick of the file system's clock keeps its time, so a time at or after the last check proves nothing —
+    git's rule for "racily clean" index entries. No last check (since=None): every same-size file is hashed once. When the
+    hashes match, the copy takes the source time so the next check is stat-only again."""
+    ls, ld = _listing(src), _listing(dst)
+    if ls is None or ld is None:
+        return ls == ld
+    if ls.keys() != ld.keys() or any(ls[k][0] != ld[k][0] for k in ls):
+        return False
+    touched = [k for k in ls if ls[k][1] != ld[k][1] or since is None or ls[k][1] >= since]
+    for k in touched:
+        if _digest(src / k) != _digest(dst / k):
+            return False
+    for k in touched:
+        try:
+            os.utime(dst / k, ns=(ls[k][1], ls[k][1]))
+        except OSError:
+            pass
+    return True
+
+
+def _mirror(src: Path, dst: Path, stamp: Path | None = None) -> None:
     """dst becomes what src is (a file, a folder, or nothing). A folder is replaced only when it differs: another run of the toolkit
-    may be reading it right now."""
+    may be reading it right now. stamp: a scratch file beside the copies whose time is the file system's "now" (see _same_tree)."""
     try:
         if src.is_dir():
-            if _tree(src) == _tree(dst):
+            now = _fs_now(stamp)
+            if _same_tree(src, dst, _VERIFIED.get(str(dst))):
+                if now is not None:
+                    _VERIFIED[str(dst)] = now
                 return
+            _VERIFIED.pop(str(dst), None)
             if dst.exists():
                 shutil.rmtree(dst) if dst.is_dir() else dst.unlink()
             shutil.copytree(src, dst)
+            if now is not None:
+                _VERIFIED[str(dst)] = now
         elif src.is_file():
             if _digest(src) != _digest(dst):
                 if dst.is_dir():
@@ -169,8 +222,9 @@ def _sync_settings(agent_id: str, o_home: Path) -> None:
     bundled skills), which are neither replaced nor removed — only entries the toolkit brought over earlier are removed when the
     user removes them."""
     spec, u_home = SPEC[agent_id], user_home(agent_id)
+    stamp = o_home / _STAMP
     for name in spec["copy"]:
-        _mirror(u_home / name, o_home / name)
+        _mirror(u_home / name, o_home / name, stamp)
     state_file = o_home / _SYNC
     with _LOCK:
         try:
@@ -182,9 +236,9 @@ def _sync_settings(agent_id: str, o_home: Path) -> None:
             src, dst = u_home / name, o_home / name
             have = sorted(c.name for c in src.iterdir() if c.name not in own) if src.is_dir() else []
             for child in have:
-                _mirror(src / child, dst / child)
+                _mirror(src / child, dst / child, stamp)
             for gone in set(brought.get(name) or []) - set(have):
-                _mirror(src / gone, dst / gone)  # the user removed it — remove the copy
+                _mirror(src / gone, dst / gone, stamp)  # the user removed it — remove the copy
             brought[name] = have
         state["merged"] = brought
         try:

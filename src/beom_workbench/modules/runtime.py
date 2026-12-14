@@ -25,10 +25,11 @@ def wb_runtime_ingest(project_id: str, report_path: str, roots: list[str] | None
 @mcp.tool()
 @enveloped("runtime.run")
 def wb_runtime_run(project_id: str, command: str, report: str, trusted: bool = False, image: str | None = None,
-                    network: bool = False, timeout: int = 1800) -> dict:
+                    network: bool = False, timeout: int | None = None) -> dict:
     """저장소 사본에서 테스트·실행 명령을 돌리고 커버리지를 적재 (L3).
 
     Docker 데몬이 있으면 컨테이너(image 필수, 기본 네트워크 차단)에서, 없으면 trusted=True 일 때만 로컬 임시 사본에서 실행.
+    시간 제한 없음 — 일하는 동안 돌고, 사용자 규칙(무응답 시간)만큼 멈추면 멈춤으로 끝낸다 (timeout 은 예전 인자로, 쓰지 않는다).
     신뢰할 수 없는 저장소를 trusted=True 로 돌리지 말 것 (내 PC 에서 그 코드가 그대로 실행됨).
     Args:
         report: 명령이 만드는 리포트 경로 (사본 루트 기준, 예: coverage.json)

@@ -13,7 +13,7 @@ from pathlib import Path
 
 DESIGNS = ("keep", "restyle", "redesign")
 TOPIC = "작업 범위"
-AGENT_FILES = ("AGENTS.md", "CLAUDE.md")
+from beom_workbench.common.agentfiles import agent_files  # noqa: E402
 
 
 _NAMES: dict[str, list[str]] = {}
@@ -183,7 +183,7 @@ def scoped_existing(run: dict, sc: dict | None) -> dict | None:
         return {"files": 0, "stack": [], "docs": [], "screens": [], "code": 0, "styles": 0}
     if not names(run):
         return first
-    out = {"files": 0, "stack": [], "docs": [], "screens": [], "code": 0, "styles": 0}
+    out = {"files": 0, "stack": [], "docs": [], "screens": [], "code": 0, "styles": 0, "screens_n": 0}
     for name in projects(sc):
         ex = runner.existing_assets(Path(run["target_root"]) / name) or {}
         pre = name + "/"
@@ -193,6 +193,7 @@ def scoped_existing(run: dict, sc: dict | None) -> dict | None:
         out["stack"] += [x for x in ex.get("stack") or [] if x not in out["stack"]]
         out["docs"] += [pre + x for x in ex.get("docs") or []]
         out["screens"] += [pre + x for x in ex.get("screens") or []]
+        out["screens_n"] += ex.get("screens_n", len(ex.get("screens") or []))
     return out
 
 
@@ -264,7 +265,7 @@ def project_rules(run: dict, sc: dict | None) -> list[str]:
     out = []
     for p in projects(sc):
         d = base(run) / p
-        out += [f"{p}/{f}" for f in AGENT_FILES if (d / f).is_file()]
+        out += [f"{p}/{f.relative_to(d).as_posix()}" for f in agent_files(d)]  # the same instruction files the guide walk finds
     return out
 
 

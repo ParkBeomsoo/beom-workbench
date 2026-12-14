@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from beom_workbench.core import procjob  # long or cold commands: no clock, judged by activity
 
 # 일반 실행 도구 — 있으면 버전 한 줄 (없으면 없다고). 그 밖의 도구는 프로젝트 코드가 띄우는 것과 에이전트가 물은 이름만 본다 (어떤
 # 분야의 도구를 미리 정해 두지 않는다)
@@ -22,10 +23,17 @@ _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.+-]{0,40}$")
 _VERSION_ARGS = {"java": ["-version"], "go": ["version"], "dotnet": ["--version"], "ffmpeg": ["-version"], "ffprobe": ["-version"]}
 
 
-def _run(cmd: list[str], timeout: float = 8) -> str:
+def _run(cmd: list[str], sample: bool = False) -> str:
+    """A fact about this PC. No clock (a first nvidia-smi or system_profiler call can be slow, and a cut answer read as "no GPU" /
+    "not installed"); ended only when it does nothing at all for the person's idle rule. sample: a live usage reading — a late one
+    is stale anyway, so it is not waited for."""
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace",
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if sample:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=8, encoding="utf-8", errors="replace",  # limit: a live sample, stale when late
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        else:
+            from beom_workbench.core import procjob
+            p = procjob.run_live_text(cmd, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         return ""
     return (p.stdout or "") + (p.stderr or "")
@@ -56,7 +64,7 @@ def gpus() -> list[dict]:
     if out:
         return out
     if sys.platform == "darwin":
-        txt = _run(["system_profiler", "SPDisplaysDataType"], timeout=15)
+        txt = _run(["system_profiler", "SPDisplaysDataType"])
         out = [{"name": m.strip(), "vendor": _vendor(m)} for m in re.findall(r"Chipset Model:\s*(.+)", txt)]
         from beom_workbench.common.arch import is_arm64
         if is_arm64():
@@ -136,7 +144,7 @@ def _apple_stub(tool: str, path: str) -> bool:
     if not probe:
         return False
     try:
-        return subprocess.run(probe, capture_output=True, timeout=30).returncode != 0
+        return procjob.run_live(probe).returncode != 0
     except (OSError, subprocess.TimeoutExpired):  # 답하지 않는 조사 — 실제 도구라고 믿지 않는다 (껍데기는 실행하면 설치 창을 띄운다)
         return True
 
@@ -194,7 +202,8 @@ def load() -> dict:
         pass
     if shutil.which("nvidia-smi"):
         rows = []
-        txt = _run(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu", "--format=csv,noheader,nounits"])
+        txt = _run(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu", "--format=csv,noheader,nounits"],
+                   sample=True)
         for line in txt.splitlines():
             parts = [x.strip() for x in line.split(",")]
             if len(parts) == 4 and all(re.fullmatch(r"\d+(?:\.\d+)?", x) for x in parts):

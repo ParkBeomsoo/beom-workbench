@@ -9,6 +9,7 @@ from __future__ import annotations
 import array
 import json
 import math
+import operator
 import re
 import shutil
 import subprocess
@@ -18,10 +19,11 @@ from pathlib import Path
 SILENT_DB = -60.0  # 평균 소리 크기가 이보다 작으면 사실상 무음 (디지털 무음은 -91dB 안팎)
 
 
-def _run(cmd: list[str], timeout: float = 120) -> str:
+def _run(cmd: list[str]) -> str:
+    """ffprobe/ffmpeg with no clock — measuring a long file takes long; ended only when nothing moves (the person's idle rule)."""
+    from beom_workbench.core import procjob
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        p = procjob.run_live_text(cmd, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         return ""
     return (p.stdout or "") + (p.stderr or "")
@@ -33,14 +35,19 @@ def _wav(path: Path) -> dict:
         with wave.open(str(path), "rb") as w:
             rate, n, width, ch = w.getframerate(), w.getnframes(), w.getsampwidth(), w.getnchannels()
             out.update(seconds=round(n / rate, 2) if rate else None, audio=True, video=False)
-            if width == 2:
-                w.setpos(max(0, n // 2 - rate * 5))
-                data = array.array("h", w.readframes(min(n, rate * 10)))
-                if data:
-                    rms = math.sqrt(sum(x * x for x in data) / len(data)) / 32768
+            if width == 2:  # the whole file, read in blocks — the middle 10 seconds alone passed a file silent elsewhere
+                total, count, peak = 0, 0, 0
+                while True:  # bound: ends at the end of the file
+                    data = array.array("h", w.readframes(max(rate, 1) * 10))
+                    if not data:
+                        break
+                    total += sum(map(operator.mul, data, data))
+                    count += len(data)
+                    peak = max(peak, max(data), -min(data))
+                if count:
+                    rms = math.sqrt(total / count) / 32768
                     out["mean_db"] = round(20 * math.log10(rms), 1) if rms > 0 else -120.0
-                    peak = max(abs(x) for x in data) / 32768  # 가운데 10초의 가장 큰 소리 (클리핑 확인용)
-                    out["max_db"] = round(20 * math.log10(peak), 1) if peak > 0 else -120.0
+                    out["max_db"] = round(20 * math.log10(peak / 32768), 1) if peak > 0 else -120.0  # 가장 큰 소리 (클리핑 확인용)
     except (OSError, wave.Error, EOFError):
         pass
     return out
@@ -56,7 +63,7 @@ def facts(path: str | Path) -> dict:
     probe = shutil.which("ffprobe")
     if probe:
         txt = _run([probe, "-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height,avg_frame_rate", "-of", "json",
-                    str(p)], timeout=60)
+                    str(p)])
         try:
             j = json.loads(txt or "{}")
         except ValueError:
@@ -74,8 +81,8 @@ def facts(path: str | Path) -> dict:
                 except ValueError:
                     pass
         ff = shutil.which("ffmpeg")
-        if ff and out.get("audio"):  # 앞 3분만 — 몇 시간짜리 결과도 오래 걸리지 않게
-            _last = _run([ff, "-hide_banner", "-t", "180", "-i", str(p), "-vn", "-af", "volumedetect", "-f", "null", "-"], timeout=180)
+        if ff and out.get("audio"):  # the whole file — the first 3 minutes alone passed a result that went silent later
+            _last = _run([ff, "-hide_banner", "-i", str(p), "-vn", "-af", "volumedetect", "-f", "null", "-"])
             m = re.search(r"mean_volume:\s*(-?[\d.]+|-inf) dB", _last)
             if m:
                 out["mean_db"] = -120.0 if m.group(1) == "-inf" else float(m.group(1))
@@ -146,7 +153,7 @@ def frames(path: str | Path, out_dir: str | Path, n: int = 3) -> list[str]:
     shots = []
     for i, t in enumerate(marks, 1):
         dest = out / f"{stem}-{i}.png"
-        _run([ff, "-hide_banner", "-y", "-ss", f"{t:.2f}", "-i", str(path), "-frames:v", "1", "-vf", "scale=640:-2", str(dest)], timeout=60)
+        _run([ff, "-hide_banner", "-y", "-ss", f"{t:.2f}", "-i", str(path), "-frames:v", "1", "-vf", "scale=640:-2", str(dest)])
         if dest.is_file():
             shots.append(str(dest))
     return shots

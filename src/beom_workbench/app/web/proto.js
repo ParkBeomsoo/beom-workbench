@@ -46,6 +46,7 @@ span.pv-sref{color:var(--pv-acc);font-weight:600;cursor:pointer;border-bottom:1p
 
   // 앱 안에서는 앱의 화면 언어로 (window.__t), 내보낸 파일에서는 그대로
   const tt = (s) => (typeof window !== "undefined" && window.__t ? window.__t(s) : s);
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = tt(text); return e; }
   function injectStyle() { if (document.getElementById("pv-style")) return; const s = el("style"); s.id = "pv-style"; s.textContent = CSS; document.head.append(s); }
   // 화면 안에 넣는 작은 스크립트(proto-frame.js) — 앱에서는 앱이 화면을 내줄 때 넣고(src), 내보낸 파일에서는 여기서 넣는다(srcdoc)
@@ -166,7 +167,7 @@ span.pv-sref{color:var(--pv-acc);font-weight:600;cursor:pointer;border-bottom:1p
       // 데모 값은 틀의 이름으로 건넨다 — 화면 스크립트가 읽는 창 이름(window.name)이 되어, 화면이 처음 그릴 때부터 바로 읽힌다
       try { frame.name = PFX + JSON.stringify(DEMO.get(demoKey) || {}); } catch (err) { frame.name = PFX + "{}"; }
       if (sc.src) frame.src = sc.src + (nav.search || "") + (nav.hash || "");
-      else frame.srcdoc = withInject(sc.html || "<p style='font:14px sans-serif;padding:24px'>화면 파일이 없습니다</p>", data.inject, state.nav);
+      else frame.srcdoc = withInject(sc.html || "<p style='font:14px sans-serif;padding:24px'>" + esc(tt("화면 파일이 없습니다")) + "</p>", data.inject, state.nav);
       device.append(frame); wrap.append(bar, device);
       notes = makeNotes(sc);
       stage.append(wrap, notes); body.append(strip, stage);
@@ -174,7 +175,7 @@ span.pv-sref{color:var(--pv-acc);font-weight:600;cursor:pointer;border-bottom:1p
     }
     function makeNotes(sc) {
       const notes = el("aside", "pv-notes"); notes.append(el("div", "pv-id", state.cur), el("h3", null, sc.name || ""));
-      const md = el("div", "md"); md.innerHTML = sc.notes || "<p>설명이 없습니다</p>"; notes.append(md);
+      const md = el("div", "md"); md.innerHTML = sc.notes || "<p>" + esc(tt("설명이 없습니다")) + "</p>"; notes.append(md);
       for (const blk of md.querySelectorAll("li,p,td")) {  // 번호(①…)마다 — 한 문단에 여럿이면 번호마다 나눈다
         const marks = blk.textContent.match(/[①-⑳]/g) || [];
         if (marks.length === 1 && /^[①-⑳]/.test(blk.textContent.trim())) { blk.dataset.n = marks[0]; continue; }

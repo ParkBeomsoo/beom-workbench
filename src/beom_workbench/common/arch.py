@@ -5,6 +5,7 @@ from __future__ import annotations
 import platform
 import subprocess
 import sys
+from beom_workbench.core import procjob  # long or cold commands: no clock, judged by activity
 
 _IMAGE_FILE_MACHINE_ARM64 = 0xAA64
 
@@ -32,7 +33,7 @@ def is_arm64() -> bool:
         return True
     if sys.platform == "darwin":
         try:
-            out = subprocess.run(["sysctl", "-n", "hw.optional.arm64"], capture_output=True, text=True, timeout=5).stdout.strip()
+            out = procjob.run_live_text(['sysctl', '-n', 'hw.optional.arm64']).stdout.strip()
         except (OSError, subprocess.SubprocessError):
             return False
         return out == "1"

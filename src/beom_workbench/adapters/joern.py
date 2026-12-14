@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 
 from beom_workbench.common.response import ToolError
+from beom_workbench.core import procjob  # long or cold commands: no clock, judged by activity
 
 # 우리 언어 이름 → joern-parse --language 값
 FRONTEND = {
@@ -81,7 +82,7 @@ def find_java21() -> str | None:
         import subprocess
         for v in ("21", "23", "25"):
             try:
-                r = subprocess.run(["/usr/libexec/java_home", "-v", v], capture_output=True, timeout=10)
+                r = procjob.run_live(['/usr/libexec/java_home', '-v', v])
             except (OSError, subprocess.SubprocessError):
                 break
             if r.returncode == 0 and r.stdout.strip():
@@ -126,7 +127,7 @@ class Joern:
             return None
         return f"joern-cli @ {self.dir} (JAVA_HOME={self.java_home})"
 
-    def build_cpg(self, repo: Path, language: str, out: Path, timeout: int = 3600) -> Path:
+    def build_cpg(self, repo: Path, language: str, out: Path) -> Path:
         if not self.available:
             raise ToolError("capability_unavailable", "Joern 또는 JDK 21+ 가 없음", recovery="wb_doctor 안내 참고")
         frontend = FRONTEND.get(language)
@@ -137,15 +138,16 @@ class Joern:
         if frontend == "javasrc":
             # delombok 결과를 분석하면 줄 번호가 원본과 달라져 근거 위치가 틀어진다 → 타입 정보에만 사용
             args += ["--frontend-args", "--delombok-mode", "types-only"]
-        proc = subprocess.run(
-            args,
-            capture_output=True, timeout=timeout, env=self._env(), cwd=str(out.parent),
-        )
+        from beom_workbench.core import procjob
+        try:  # no clock: a big repository's graph takes long — ended only when nothing moves (the person's idle rule)
+            proc = procjob.run_live(args, env=self._env(), cwd=str(out.parent))
+        except subprocess.TimeoutExpired as e:
+            raise ToolError("engine_error", f"joern-parse: {procjob.stalled_text(e)}") from e
         if proc.returncode != 0 or not out.exists():
             raise ToolError("engine_error", f"joern-parse 실패: {(proc.stderr or proc.stdout).decode('utf-8', 'replace')[-1200:]}")
         return out
 
-    def run_queries(self, cpg: Path, queries: list[dict], timeout: int = 3600) -> list[dict]:
+    def run_queries(self, cpg: Path, queries: list[dict]) -> list[dict]:
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp) / "dataflow.sc"
             script.write_text(QUERY_SCRIPT, encoding="utf-8")
@@ -153,8 +155,11 @@ class Joern:
             qfile.write_text(json.dumps(queries), encoding="utf-8")
             out = Path(tmp) / "out.json"
             env = {**self._env(), "OA_CPG": cpg.as_posix(), "OA_QUERIES": qfile.as_posix(), "OA_OUT": out.as_posix()}
-            proc = subprocess.run([str(self.joern), "--script", str(script)],
-                                  capture_output=True, timeout=timeout, env=env, cwd=tmp)
+            from beom_workbench.core import procjob
+            try:
+                proc = procjob.run_live([str(self.joern), "--script", str(script)], env=env, cwd=tmp)
+            except subprocess.TimeoutExpired as e:
+                raise ToolError("engine_error", f"joern 질의: {procjob.stalled_text(e)}") from e
             if proc.returncode != 0 or not out.exists():
                 raise ToolError("engine_error", f"joern 질의 실패: {(proc.stderr or proc.stdout).decode('utf-8', 'replace')[-1500:]}")
             return json.loads(out.read_text(encoding="utf-8"))

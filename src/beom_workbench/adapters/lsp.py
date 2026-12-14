@@ -19,6 +19,7 @@ from typing import Any
 
 from beom_workbench.common.response import ToolError
 from beom_workbench.core.levels import LSP_LANGUAGES
+from beom_workbench.core import procjob  # long or cold commands: no clock, judged by activity
 
 # multilspy 의 code_language 값으로 변환 (c 는 clangd = cpp 로 처리)
 MULTILSPY_LANGUAGE = {"c": "cpp", "javascript": "javascript", "typescript": "typescript"}
@@ -60,7 +61,7 @@ def _rust_toolchain() -> tuple[str | None, str | None]:
     """
     rustup = shutil.which("rustup")
     if rustup:
-        proc = subprocess.run([rustup, "which", "rust-analyzer"], capture_output=True, timeout=60, cwd=str(Path.home()))
+        proc = procjob.run_live([rustup, 'which', 'rust-analyzer'], cwd=str(Path.home()))
         if proc.returncode == 0:
             path = proc.stdout.decode().strip()
             return path, Path(path).parent.parent.name
@@ -72,7 +73,7 @@ def _system_rust_analyzer() -> str | None:
     path, _ = _rust_toolchain()
     if not path:
         return None
-    proc = subprocess.run([path, "--version"], capture_output=True, timeout=60, cwd=str(Path.home()))
+    proc = procjob.run_live([path, '--version'], cwd=str(Path.home()))
     return path if proc.returncode == 0 else None  # rustup shim 만 있고 컴포넌트가 없으면 실패
 
 
@@ -129,7 +130,7 @@ def _global_ts_server() -> list[str] | None:
     if not node or not npm:
         return None
     try:
-        root = subprocess.run([npm, "root", "-g"], capture_output=True, timeout=60, shell=False).stdout.decode().strip()
+        root = procjob.run_live([npm, 'root', '-g'], shell=False).stdout.decode().strip()
     except (OSError, subprocess.TimeoutExpired):
         return None
     cli = Path(root) / "typescript-language-server" / "lib" / "cli.mjs"
@@ -147,7 +148,7 @@ def _global_tsserver() -> str | None:
     candidates = [load_settings().home / "node" / "node_modules" / "typescript" / "lib" / "tsserver.js"]
     npm = shutil.which("npm")
     if npm:
-        root = subprocess.run([npm, "root", "-g"], capture_output=True, timeout=60).stdout.decode().strip()
+        root = procjob.run_live([npm, 'root', '-g']).stdout.decode().strip()
         candidates.append(Path(root) / "typescript" / "lib" / "tsserver.js")
     return next((str(p) for p in candidates if p.exists()), None)
 
@@ -176,7 +177,9 @@ def _patch_typescript() -> None:
 def _preflight(cmd: list[str], repo: Path, name: str) -> None:
     """분석 대상 저장소 위치에서 서버 실행 파일이 실제로 도는지 먼저 확인 (툴체인 고정 등으로 즉시 죽는 경우를 잡는다)."""
     try:
-        proc = subprocess.run(cmd, capture_output=True, timeout=120, cwd=str(repo))
+        # no clock: the first run of a pinned toolchain may download it (rustup, corepack) — slow is not broken
+        from beom_workbench.core import procjob
+        proc = procjob.run_live(cmd, cwd=str(repo))
     except (OSError, subprocess.TimeoutExpired) as e:
         raise ToolError("capability_unavailable", f"{name} 실행 확인 실패: {e}") from e
     if proc.returncode != 0:
@@ -228,28 +231,43 @@ class _Server:
 
         thread = threading.Thread(target=start, daemon=True, name=f"lsp-start-{language}")
         thread.start()
-        deadline = time.monotonic() + timeout
-        while thread.is_alive():
+        # no clock on the first index of a large repository (jdtls on a big Java project works for many minutes): the start is
+        # waited for while the server's process tree uses CPU or disk, and given up only when it does nothing at all for the
+        # person's idle rule
+        from beom_workbench.common import liveness
+        from beom_workbench.core import procjob
+        idle = procjob.idle_seconds()
+        moved_at = sampled_at = time.monotonic()
+        act = None
+        while thread.is_alive():  # bound: ends when the server is ready, exits, or does nothing for the idle rule
             thread.join(1.0)
             server = getattr(self.lsp.language_server, "server", None)
             proc = getattr(server, "process", None)
             if proc is not None and proc.returncode is not None:
                 raise ToolError("engine_error", f"{language} 언어 서버가 기동 중 종료됨 (exit {proc.returncode})",
                                 recovery="wb_doctor 로 언어 서버 설치 상태 확인")
-            if time.monotonic() > deadline:
-                raise ToolError("engine_error", f"{language} 언어 서버가 {timeout}초 안에 준비되지 않음",
-                                recovery="BEOM_WORKBENCH_LSP_TIMEOUT_SECONDS 를 늘리거나 저장소 크기 확인")
+            now = time.monotonic()
+            if proc is not None and now - sampled_at >= 5:
+                nxt = liveness.sample(proc.pid)
+                if act is None or liveness.moved(act, nxt) is not False:  # first sample, working, or not measurable
+                    moved_at = now
+                act, sampled_at = nxt, now
+            elif proc is None:
+                moved_at = now  # still launching the server process
+            if now - moved_at > idle:
+                raise ToolError("engine_error", f"{language} 언어 서버가 준비되지 않은 채 {int(idle // 60)}분 동안 CPU·디스크 사용이 없음 (멈춤)",
+                                recovery="wb_doctor 로 언어 서버 설치 상태 확인")
         if error:
             raise error[0]
 
     def _prime(self, rel_path: str, line: int, column: int) -> None:
-        """결과 파일 수가 두 번 연속 그대로일 때까지 같은 질의를 반복 (실측: 기동 후 두 번째 요청·4~6초 뒤부터 파일 간 결과)."""
+        """결과 파일 수가 두 번 연속 그대로일 때까지 같은 질의를 반복 (실측: 기동 후 두 번째 요청·4~6초 뒤부터 파일 간 결과).
+        시계로 끊지 않는다 — 20초에 끊으면 아직 색인 중인 서버의 반쪽 참조를 표시 없이 썼다. 결과가 바뀌는 동안은 색인이 진행 중이다."""
         if not self._needs_priming:
             return
         self._needs_priming = False
-        deadline = time.monotonic() + float(os.environ.get("BEOM_WORKBENCH_TS_WARMUP_SECONDS", "20"))
         prev, stable = -1, 0
-        while time.monotonic() < deadline:
+        while True:  # bound: ends when the result count holds steady (indexing done) or the query fails
             try:
                 size = len({r.get("relativePath") for r in self.lsp.request_references(rel_path, line - 1, column - 1)})
             except Exception:  # noqa: BLE001 — 예열 실패는 본 질의에서 다시 드러난다
@@ -388,19 +406,44 @@ class LspPool:
         self.timeout_seconds = timeout_seconds
         self._servers: dict[tuple[str, str], _Server] = {}
         self._lock = threading.Lock()
+        # a language that is not available, or a server that failed to start, is remembered while what decides it is unchanged
+        # (PATH and the language's tool files): callers that loop over targets (impact over N symbols) otherwise re-probed the
+        # toolchain and re-started the server — up to the start timeout — once per target. Installing or fixing the tool changes
+        # the key, so the next call tries again
+        self._failed: dict[tuple[str, str], tuple[tuple, ToolError]] = {}
+
+    @staticmethod
+    def _inputs(repo: Path, language: str) -> tuple:
+        import shutil
+        marks = []
+        for name in [n for n in (REQUIRED_BINARY.get(language), "rustup" if language == "rust" else None) if n]:
+            found = shutil.which(name)
+            try:
+                marks.append((found, os.stat(found).st_mtime_ns) if found else (name, None))
+            except OSError:
+                marks.append((found, None))
+        return (os.environ.get("PATH"), tuple(marks))
 
     def get(self, repo: Path, language: str) -> _Server:
+        key = (str(repo), language)
+        hit = self._failed.get(key)
+        if hit and hit[0] == self._inputs(repo, language):
+            raise hit[1]
         ok, reason = language_available(language)
         if not ok:
-            raise ToolError("capability_unavailable", f"{language} LSP 사용 불가: {reason}", recovery="wb_doctor 로 설치 안내 확인")
+            err = ToolError("capability_unavailable", f"{language} LSP 사용 불가: {reason}", recovery="wb_doctor 로 설치 안내 확인")
+            self._failed[key] = (self._inputs(repo, language), err)
+            raise err
         self.reap()
-        key = (str(repo), language)
         with self._lock:
             if key not in self._servers:
                 try:
                     self._servers[key] = _Server(repo, language, self.timeout_seconds)
                 except Exception as e:  # noqa: BLE001
-                    raise ToolError("engine_error", f"{language} 언어 서버 시작 실패: {e}") from e
+                    err = ToolError("engine_error", f"{language} 언어 서버 시작 실패: {e}")
+                    self._failed[key] = (self._inputs(repo, language), err)
+                    raise err from e
+            self._failed.pop(key, None)
             return self._servers[key]
 
     def reap(self) -> None:

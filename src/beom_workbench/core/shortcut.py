@@ -14,6 +14,7 @@ from pathlib import Path
 
 from beom_workbench.common.response import ToolError
 from beom_workbench.config import Settings
+from beom_workbench.core import procjob  # long or cold commands: no clock, judged by activity
 
 NAME = "beom-workbench"   # 바로가기 이름
 EXE = "beom-workbench-app"  # 앱 실행 파일 (gui-script) — 명령줄 도구 beom-workbench 와 다른 이름
@@ -98,7 +99,7 @@ def create(settings: Settings, where: tuple[str, ...] = LOCATIONS, icon: Path | 
             script = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:BEOM_LNK); "
                       "$s.TargetPath = $env:BEOM_EXE; $s.WorkingDirectory = $env:BEOM_HOME; "
                       "$s.Description = 'beom-workbench'; if ($env:BEOM_ICON) { $s.IconLocation = $env:BEOM_ICON }; $s.Save()")
-            proc = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, env=env)
+            proc = procjob.run_live_text(['powershell', '-NoProfile', '-Command', script], env=env)
             if proc.returncode != 0 or not dst.is_file():
                 raise ToolError("internal", f"바로가기를 만들지 못함: {(proc.stderr or proc.stdout).strip()[-300:]}")
         else:
@@ -132,7 +133,7 @@ def _mac_app(dst: Path, exe: Path, icon: Path | None) -> None:
             if icon.suffix.lower() == ".icns":
                 shutil.copy2(icon, icns)
             else:
-                subprocess.run(["sips", "-s", "format", "icns", str(icon), "--out", str(icns)], capture_output=True, timeout=60)
+                procjob.run_live(['sips', '-s', 'format', 'icns', str(icon), '--out', str(icns)])
             if icns.is_file():
                 info["CFBundleIconFile"] = "app.icns"
         except (OSError, subprocess.SubprocessError):
@@ -154,7 +155,7 @@ def _register(app: Path) -> None:
     lsr = Path("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
     if lsr.is_file():
         try:
-            subprocess.run([str(lsr), "-f", str(app)], capture_output=True, timeout=60)
+            procjob.run_live([str(lsr), '-f', str(app)])
         except (OSError, subprocess.SubprocessError):
             pass
 

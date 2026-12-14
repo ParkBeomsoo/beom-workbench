@@ -23,6 +23,8 @@ import re
 import time
 from pathlib import Path
 
+from beom_workbench.common import fswalk
+
 SKIP_DIRS = {"node_modules", ".git", ".beom", "dist", "build", "target", ".venv", "venv", "env", "__pycache__", "coverage",
              ".pytest_cache", ".mypy_cache", ".tox", ".next", ".nuxt", "out"}
 LANG_EXT = {
@@ -383,7 +385,7 @@ def inline_script_pages(target: Path, limit: int = 3000) -> list[Path]:
     달라 측정과 맞춰 볼 수 없지만, 그 판정은 받은 내용의 지문으로 한다 (여기서는 후보만)."""
     t = Path(target).resolve()
     out, seen = [], 0
-    for dirpath, dirs, files in os.walk(t):
+    for dirpath, dirs, files in fswalk.os_walk(t):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
         for f in files:
             if f.lower().endswith((".html", ".htm")):
@@ -435,7 +437,7 @@ def bundled_files(target: Path, limit: int = 3000) -> set[str]:
     found: set[Path] = set()
     todo: list[Path] = []
     seen = 0
-    for dirpath, dirs, files in os.walk(t):
+    for dirpath, dirs, files in fswalk.os_walk(t):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
         for n in files:
             seen += 1

@@ -177,26 +177,47 @@ def unit_context(conn, settings: Settings, project: dict, unit_id: str, agent: s
             (unit_id,)).fetchall()
         result["symbols"] = [{**dict(r), "name": short_name(r["qualified_name"], project["id"])} for r in rows]
         if include_calls:
-            edges = _unit_edges(conn, unit)
+            edges, total = _unit_edges(conn, unit)
             strong = [e for e in edges if all_calls or (e.get("confidence") or 0) >= WEAK_EDGE]
             result["calls"] = _record_call_edges(conn, project, strong)
             result["calls_hidden_weak"] = len(edges) - len(strong)
+            if total > len(edges):  # say the cut: how many edges exist and how many were read (shared fairly across members)
+                result["calls_total"] = total
+                result["calls_cut"] = (f"호출 간선 약 {total}개 중 {len(edges)}개만 읽었다 (단위의 함수마다 고르게 나눠) — 나머지는 "
+                                       "구조 지도(cbm)나 lsp 로 그 함수를 따로 물어 본다")
             result["calls_note"] = ("구조 지도 간선은 이름 기반이라 등급 L0 (strategy 이름에 lsp 가 붙어도 마찬가지). "
                                     "호출 관계를 L1 로 쓰려면 lsp 명령 결과를 인용")
     return result
 
 
-def _unit_edges(conn, unit: dict, limit: int = 400) -> list[dict]:
-    """단위 범위에서 나가거나 들어오는 호출 간선 (인벤토리 때 저장한 구조 지도 캐시)."""
+def _unit_edges(conn, unit: dict, limit: int = 400) -> tuple[list[dict], int]:
+    """단위 범위에서 나가거나 들어오는 호출 간선 (인벤토리 때 저장한 구조 지도 캐시) — (간선, 모두 몇 개).
+    Each member gets a fair share of the budget (what a member does not use goes to the others) — before, the first member could
+    take the whole budget and the rest showed no edges at all, with nothing saying so. The total lets the caller say the cut."""
+    where = ("FROM call_edge WHERE (caller_path = ? AND COALESCE(call_line, caller_line) BETWEEN ? AND ?) "
+             "OR (callee_path = ? AND callee_line BETWEEN ? AND ?)")
+    members = list(unit["members"])
+    args = [(m["path"], m["start_line"], m["end_line"], m["path"], m["start_line"], m["end_line"]) for m in members]
+    counts = [int(conn.execute("SELECT COUNT(*) " + where, a).fetchone()[0]) for a in args]
+    share = [0] * len(members)
+    left, budget = sorted(range(len(members)), key=lambda i: counts[i]), limit
+    for k, i in enumerate(left):  # water-filling: small members take what they have, the rest split what remains
+        share[i] = min(counts[i], budget // max(1, len(left) - k))
+        budget -= share[i]
     out: list[dict] = []
-    for m in unit["members"]:
-        rows = conn.execute(
-            "SELECT * FROM call_edge WHERE (caller_path = ? AND COALESCE(call_line, caller_line) BETWEEN ? AND ?) "
-            "OR (callee_path = ? AND callee_line BETWEEN ? AND ?) LIMIT ?",
-            (m["path"], m["start_line"], m["end_line"], m["path"], m["start_line"], m["end_line"], limit),
-        ).fetchall()
-        out.extend(dict(r) for r in rows)
-    return out[:limit]
+    seen: set = set()
+    for a, n in zip(args, share):
+        rows = conn.execute("SELECT * " + where + " LIMIT ?", (*a, max(n, 0))).fetchall() if n else []
+        for r in rows:
+            d = dict(r)
+            key = tuple(sorted((k, str(v)) for k, v in d.items()))
+            if key not in seen:  # an edge between two members of the unit is found from both ends
+                seen.add(key)
+                out.append(d)
+    if all(n >= c for n, c in zip(share, counts)):
+        return out, len(out)  # nothing cut
+    # cut: the total is the members' sum (an edge between two members is counted from both ends, so this may be a little high)
+    return out, max(sum(counts), len(out) + 1)
 
 
 def _record_call_edges(conn, project: dict, edges: list[dict]) -> list[dict]:
@@ -340,7 +361,7 @@ def complete_unit(conn, *, unit_id: str, agent: str, summary: str) -> dict:
     claims = conn.execute("SELECT id, level, severity, text FROM claim WHERE unit_id = ? AND review_status != 'withdrawn'",
                           (unit_id,)).fetchall()
     if not claims and unit["kind"] != "asset":
-        raise ToolError("gate_failed", "결론이 하나도 없음 — 단위가 하는 일을 최소 1개 결론으로 남겨야 함")
+        raise ToolError("gate_failed", "결론이 하나도 없음: 단위가 하는 일을 최소 1개 결론으로 남겨야 함")
     level = unit_level(claims)
     weak = [c for c in claims if c["severity"] in NEEDS_REVIEW and c["level"] < unit["target_level"]]
     with ledger.tx(conn):
@@ -365,7 +386,7 @@ def review_claim(conn, *, claim_id: str, reviewer: str, verdict: str, note: str)
     if row is None:
         raise ToolError("not_found", f"결론 없음: {claim_id}")
     if reviewer == row["author"]:
-        raise ToolError("invalid_request", "작성자 본인은 검토할 수 없음 — 독립 검토(다른 agent id) 필요")
+        raise ToolError("invalid_request", "작성자 본인은 검토할 수 없음: 독립 검토(다른 agent id) 필요")
     if verdict not in {"confirmed", "rejected"}:
         raise ToolError("invalid_request", "verdict 는 confirmed 또는 rejected")
     with ledger.tx(conn):

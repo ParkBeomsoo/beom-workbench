@@ -206,7 +206,7 @@ def approve_with_note(settings: Settings, run_id: str, text: str, review_sig: st
     다음 라운드에 자동 승인한다 (예전엔 '다 승인할게 만들어줘'라고 적어도 고칠 점 반영 → 다시 확인 → 또 기다림이었다)."""
     text = (text or "").strip()
     if len(text) > 4000:  # 말없이 자르면 사용자가 쓴 뒷부분이 에이전트에게 전해지지 않는다
-        raise ToolError("invalid_request", f"고칠 점이 너무 깁니다 ({len(text)}자 — 4000자까지). 나눠서 보내 주세요")
+        raise ToolError("invalid_request", f"고칠 점이 너무 깁니다 ({len(text)}자, 4000자까지). 나눠서 보내 주세요")
     if not text:
         raise ToolError("invalid_request", "고칠 점이 비어 있습니다")
     run = inbox.load_run(settings, run_id)
@@ -235,7 +235,7 @@ def send_message(settings: Settings, run_id: str, text: str) -> dict:
     """고칠 점 — 진행 중이면 다음 라운드에, 멈춰 있으면 이어서 진행할 때 전한다 (끝난 작업이면 다시 수락받는다)."""
     text = (text or "").strip()
     if len(text) > 4000:  # 말없이 자르면 사용자가 쓴 뒷부분이 에이전트에게 전해지지 않는다
-        raise ToolError("invalid_request", f"내용이 너무 깁니다 ({len(text)}자 — 4000자까지). 나눠서 보내 주세요")
+        raise ToolError("invalid_request", f"내용이 너무 깁니다 ({len(text)}자, 4000자까지). 나눠서 보내 주세요")
     if not text:
         raise ToolError("invalid_request", "내용이 비어 있습니다")
 

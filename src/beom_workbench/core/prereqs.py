@@ -10,6 +10,7 @@ import re
 import shutil
 import sys
 from pathlib import Path
+from beom_workbench.core import procjob  # long or cold commands: no clock, judged by activity
 
 _SKIP = {"node_modules", ".git", ".beom", "target", "dist", "build", ".venv", "venv", "__pycache__", ".next"}
 
@@ -58,13 +59,42 @@ MAVEN_META = "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven
 GRADLE_CURRENT = "https://services.gradle.org/versions/current"
 
 
+_PROBE: dict[str, tuple[float, object, object]] = {}  # probe name -> (time, key, answer)
+PROBE_TTL = 60.0
+
+
+def _probe_cached(name: str, key, run):
+    """A tool probe's answer, reused for PROBE_TTL while its inputs (key) are the same — the probes ran a process (java -version,
+    dotnet --list-sdks, vswhere) on every task and twice per round. A probe that could not run (None) is not kept."""
+    import time
+    hit = _PROBE.get(name)
+    if hit and hit[1] == key and time.monotonic() - hit[0] < PROBE_TTL:
+        return hit[2]
+    got = run()
+    if got is not None:
+        _PROBE[name] = (time.monotonic(), key, got)
+    return got
+
+
+def _exe_key(exe: str) -> tuple:
+    found = shutil.which(exe) or exe
+    try:
+        return (found, os.stat(found).st_mtime_ns)
+    except OSError:
+        return (found, None)
+
+
 def _java_major() -> int | None:
     """Gradle·Maven 이 쓸 JDK 의 주 버전 — 그 스크립트처럼 JAVA_HOME 이 먼저, 없으면 PATH 의 java."""
-    import subprocess
     jh = os.environ.get("JAVA_HOME")
     exe = str(Path(jh) / "bin" / "java") if jh and (Path(jh) / "bin").is_dir() else "java"
+    return _probe_cached("java", (jh, os.environ.get("PATH"), _exe_key(exe)), lambda: _java_major_run(exe))
+
+
+def _java_major_run(exe: str) -> int | None:
+    import subprocess
     try:
-        r = subprocess.run([exe, "-version"], capture_output=True, timeout=20)
+        r = procjob.run_live([exe, '-version'])
     except (OSError, subprocess.SubprocessError):
         return None
     m = re.search(r'version "(\d+)(?:\.(\d+))?', (r.stderr + r.stdout).decode("utf-8", "replace"))
@@ -134,14 +164,14 @@ def install_command(tool: str) -> str | None:
     return win if sys.platform == "win32" else mac if sys.platform == "darwin" else other
 
 
-def install(tool: str, timeout: float = 1800, version: str | None = None, java: int | None = None) -> dict:
+def install(tool: str, version: str | None = None, java: int | None = None) -> dict:
     """도구를 설치한다 — Windows 는 winget 공식 패키지(약관 동의 포함, 관리자 확인 창이 뜰 수 있다), winget 에 없는 Maven·Gradle 은
     공식 배포본(체크섬 확인). macOS 는 Homebrew. Linux 는 관리자 암호가 필요해 직접 설치하게 안내한다. {ok, how, error?}"""
     import subprocess
     how = install_command(tool) or ""
     try:
         if tool in MANAGED:
-            _install_managed(tool, timeout, version, java)
+            _install_managed(tool, version, java)
         elif sys.platform == "win32":
             win = TOOLS[tool][2]
             if not win or not shutil.which("winget"):
@@ -150,8 +180,10 @@ def install(tool: str, timeout: float = 1800, version: str | None = None, java: 
             args = shlex.split(win, posix=False)
             pkg = args[args.index("--id") + 1]
             extra = [a.strip('"') for a in args[args.index("--override"):]] if "--override" in args else []
-            r = subprocess.run(["winget", "install", "-e", "--id", pkg, "--silent", "--no-upgrade", "--accept-package-agreements",
-                                "--accept-source-agreements", "--disable-interactivity", *extra], capture_output=True, timeout=timeout)
+            from beom_workbench.core import procjob
+            # an install runs as long as it works (download, unpack) — ended only when nothing at all moves (procjob.run_live)
+            r = procjob.run_live(["winget", "install", "-e", "--id", pkg, "--silent", "--no-upgrade", "--accept-package-agreements",
+                                  "--accept-source-agreements", "--disable-interactivity", *extra])
             if r.returncode != 0:  # 종료 코드의 뜻(이미 설치됨 등)에 기대지 않는다 — 아래에서 도구가 실제로 보이는지로 판단한다
                 from beom_workbench.core.agents import refresh_path as _rp
                 _rp(max_age=0)
@@ -168,13 +200,17 @@ def install(tool: str, timeout: float = 1800, version: str | None = None, java: 
             # 파이프가 든 설치 명령(rustup 의 curl … | sh)은 셸로 — 글자로 나누면 '|'·'sh' 가 curl 의 인자가 됐다 (맥 점검)
             # 파이프로 이은 설치(curl … | sh) — 앞 명령이 실패하면 실패로 (pipefail 이 없으면 빈 스크립트가 성공으로 끝난다)
             argv = (["bash", "-o", "pipefail", "-c", cmd] if shutil.which("bash") else ["sh", "-c", cmd]) if "|" in cmd else shlex.split(cmd)
-            r = subprocess.run(argv, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
+            from beom_workbench.core import procjob
+            r = procjob.run_live(argv)
             if r.returncode != 0:
                 return {"ok": False, "how": how, "error": (r.stdout + r.stderr).decode("utf-8", "replace")[-400:]}
             from beom_workbench.core.agents import refresh_path as _rp
             _rp(max_age=0)
         else:
             return {"ok": False, "how": how, "error": "이 운영체제에서는 관리자 암호가 필요해 툴킷이 설치하지 않음 — 직접 설치해 주세요"}
+    except subprocess.TimeoutExpired as e:
+        from beom_workbench.core import procjob
+        return {"ok": False, "how": how, "error": f"설치가 {procjob.stalled_text(e)}"}
     except (OSError, subprocess.SubprocessError, ValueError) as e:
         return {"ok": False, "how": how, "error": f"{type(e).__name__}: {e}"[:400]}
     from beom_workbench.core.agents import refresh_path
@@ -182,7 +218,7 @@ def install(tool: str, timeout: float = 1800, version: str | None = None, java: 
     return {"ok": _has(tool), "how": how, **({} if _has(tool) else {"error": "설치했지만 아직 찾지 못함 (앱을 다시 켜야 할 수 있음)"})}
 
 
-def _install_managed(tool: str, timeout: float, version: str | None = None, java: int | None = None) -> None:
+def _install_managed(tool: str, version: str | None = None, java: int | None = None) -> None:
     import hashlib
     import tempfile
     import urllib.request
@@ -197,7 +233,9 @@ def _install_managed(tool: str, timeout: float, version: str | None = None, java
     h = hashlib.new(m["algo"])
     with tempfile.TemporaryDirectory(dir=base) as tmp:
         zpath = Path(tmp) / "dist.zip"
-        with urllib.request.urlopen(m["url"], timeout=timeout) as r, zpath.open("wb") as f:  # noqa: S310
+        # the socket's timeout is per read: the download fails only when no byte arrives for the person's idle rule
+        from beom_workbench.core import procjob
+        with urllib.request.urlopen(m["url"], timeout=procjob.idle_seconds()) as r, zpath.open("wb") as f:  # noqa: S310
             while chunk := r.read(1 << 20):
                 h.update(chunk)
                 f.write(chunk)
@@ -222,7 +260,7 @@ def _has(name: str) -> bool:
         if sys.platform == "darwin":  # macOS 의 /usr/bin/javac 는 JDK 가 없어도 있는 껍데기 — 실행하면 설치 창을 띄운다
             import subprocess
             try:
-                return subprocess.run(["/usr/libexec/java_home"], capture_output=True, timeout=10).returncode == 0
+                return procjob.run_live(['/usr/libexec/java_home']).returncode == 0
             except (OSError, subprocess.SubprocessError):
                 return False
         return bool(shutil.which("javac"))
@@ -238,15 +276,9 @@ def _has(name: str) -> bool:
 
 
 def _dotnet_sdk() -> bool:
-    """dotnet 명령은 런타임만 깔아도 생긴다 — SDK 가 하나라도 있어야 빌드·테스트가 된다."""
-    import subprocess
-    if not shutil.which("dotnet"):
-        return False
-    try:
-        r = subprocess.run(["dotnet", "--list-sdks"], capture_output=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return r.returncode == 0 and bool(r.stdout.decode("utf-8", "replace").strip())
+    """dotnet 명령은 런타임만 깔아도 생긴다 — SDK 가 하나라도 있어야 빌드·테스트가 된다 (toolchains 의 같은 1분 기억을 쓴다)."""
+    from beom_workbench.core import toolchains
+    return bool(toolchains._dotnet_sdks())
 
 
 def _msvc_linker() -> bool:
@@ -258,10 +290,19 @@ def _msvc_linker() -> bool:
     if not vsw.is_file():
         return False
     try:
-        r = subprocess.run([str(vsw), "-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-                            "-property", "installationPath"], capture_output=True, timeout=30)
+        st = vsw.stat()
+        key = (str(vsw), st.st_size, st.st_mtime_ns, os.environ.get("PATH"))
+    except OSError:
+        key = None
+    return bool(_probe_cached("msvc", key, lambda: _msvc_run(vsw)))
+
+
+def _msvc_run(vsw: Path) -> bool | None:
+    import subprocess
+    try:
+        r = procjob.run_live([str(vsw), '-latest', '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '-property', 'installationPath'])
     except (OSError, subprocess.SubprocessError):
-        return False
+        return None  # could not run — not remembered
     return bool(r.stdout.decode("utf-8", "replace").strip())
 
 
@@ -346,7 +387,7 @@ def needs(target_root: str | Path) -> list[dict]:
         if repo not in want[tool]:
             want[tool].append(repo)
 
-    for repo in _repos(root)[:40]:
+    for repo in _repos(root):  # every repo — marker checks are cheap, and a tool needed only past a cut went unreported
         files = {p.name for p in repo.iterdir()} if repo.is_dir() else set()
         if "Cargo.toml" in files:
             add("cargo", repo)

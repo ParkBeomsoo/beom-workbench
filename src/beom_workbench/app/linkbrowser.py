@@ -257,6 +257,24 @@ ol{text-align:left;margin:14px 0 0;padding-left:20px}li{margin:4px 0}
 로그인이 필요한 관리자 화면·문서를 여기서 열고
 <ol><li>필요하면 이 안에서 로그인</li><li>원하는 화면에서 '이 화면 가져오기' — 대화에 첨부</li>
 <li>에이전트가 직접 찍어야 하면 '에이전트도 이 사이트 보기'</li></ol></div></div>"""
+def _tr(settings, text: str) -> str:
+    """A Qt pane — the page's t() does not reach it, so the same catalog here, in the language chosen now."""
+    from beom_workbench import i18n
+    from beom_workbench.core import storage
+    return i18n.tr(text, i18n.resolve(storage.load_prefs(settings).get("lang") or "auto"))
+
+
+_BLANK_TEXT = ("위 주소창에 사이트 주소를 넣으세요", "로그인이 필요한 관리자 화면·문서를 여기서 열고", "필요하면 이 안에서 로그인",
+               "원하는 화면에서 '이 화면 가져오기' — 대화에 첨부", "에이전트가 직접 찍어야 하면 '에이전트도 이 사이트 보기'")
+
+
+def blank_page(t) -> str:
+    """The pane's first page in the screen language — each sentence through the same catalog as the rest of the app."""
+    from html import escape
+    out = _BLANK
+    for text in _BLANK_TEXT:
+        out = out.replace(text, escape(t(text), quote=False))
+    return out
 
 
 def _icon(name: str, color: str = "#3d4441", size: int = 18):
@@ -358,13 +376,13 @@ class LinkBrowser(QWidget):
             b.setIcon(_icon(name))
             b.setIconSize(QSize(18, 18))
             b.setFixedSize(30, 30)
-            b.setToolTip(tip)
+            b.setToolTip(_tr(self.settings, tip))
             b.clicked.connect(fn)
             return b
         # 1줄: 제목 — 오른쪽 끝에 닫기 (머리줄의 '브라우저' 단추를 다시 눌러도 닫힌다)
         mark = QLabel()
         mark.setPixmap(_icon("globe", "#a85a08", 16).pixmap(16, 16))
-        title = QLabel("브라우저")
+        title = QLabel(_tr(self.settings, "브라우저"))
         title.setObjectName("title")
         self.host = QLabel("")
         self.host.setObjectName("host")
@@ -380,7 +398,7 @@ class LinkBrowser(QWidget):
         self.fwd_btn = tool("fwd", "앞으로", self.view.forward)
         reload_ = tool("reload", "새로 고침", self.view.reload)
         self.addr = QLineEdit()
-        self.addr.setPlaceholderText("주소를 넣고 Enter — 예: admin.example.com")
+        self.addr.setPlaceholderText(_tr(self.settings, "주소를 넣고 Enter — 예: admin.example.com"))
         self.addr.returnPressed.connect(self._go)
         nav = QHBoxLayout()
         nav.setSpacing(2)
@@ -389,15 +407,15 @@ class LinkBrowser(QWidget):
         nav.addSpacing(6)
         nav.addWidget(self.addr, 1)
         # 3줄: 안내와 할 일 — 카드 하나에
-        self.info = QLabel("로그인이 필요하면 아래 화면에서 로그인하세요. 원하는 화면에서 '이 화면 가져오기'를 누르면 화면 모습과 내용이 첨부됩니다.")
+        self.info = QLabel(_tr(self.settings, "로그인이 필요하면 아래 화면에서 로그인하세요. 원하는 화면에서 '이 화면 가져오기'를 누르면 화면 모습과 내용이 첨부됩니다."))
         self.info.setWordWrap(True)
-        self.grab_btn = QPushButton(_icon("camera", "#ffffff", 16), " 이 화면 가져오기")
+        self.grab_btn = QPushButton(_icon("camera", "#ffffff", 16), _tr(self.settings, " 이 화면 가져오기"))
         self.grab_btn.setDefault(True)
         self.grab_btn.clicked.connect(self._grab)
-        self.allow_btn = QPushButton(_icon("shield", "#7a4206", 16), " 에이전트도 이 사이트 보기")
+        self.allow_btn = QPushButton(_icon("shield", "#7a4206", 16), _tr(self.settings, " 에이전트도 이 사이트 보기"))
         self.allow_btn.setObjectName("allow")
         self.allow_btn.setCheckable(True)
-        self.allow_btn.setToolTip("이 사이트에 로그인한 상태로 에이전트가 필요한 메뉴 화면을 찍게 합니다 (12시간). 비밀번호·쿠키는 에이전트에게 가지 않습니다.")
+        self.allow_btn.setToolTip(_tr(self.settings, "이 사이트에 로그인한 상태로 에이전트가 필요한 메뉴 화면을 찍게 합니다 (12시간). 비밀번호·쿠키는 에이전트에게 가지 않습니다."))
         self.allow_btn.clicked.connect(self._toggle_allow)
         acts = QHBoxLayout()
         acts.setSpacing(6)
@@ -439,7 +457,7 @@ class LinkBrowser(QWidget):
 
     def _blank(self) -> None:
         """주소 없이 열었을 때 — 흰 빈칸 대신 무엇을 하면 되는지."""
-        self.view.setHtml(_BLANK)
+        self.view.setHtml(blank_page(lambda text: _tr(self.settings, text)))
         self.addr.clear()
         self.host.clear()
         self.grab_btn.setEnabled(False)  # 가져올 화면이 아직 없다 (안내 화면은 urlChanged 가 늦거나 오지 않는다)
@@ -478,7 +496,7 @@ class LinkBrowser(QWidget):
         host = self._host()
         on = any(h["host"] == host for h in browser_auth.hosts(self.settings)) if host else False
         self.allow_btn.setChecked(on)  # 켜져 있으면 눌린 모양 — 다시 누르면 끊는다
-        self.allow_btn.setText(" 에이전트 허락됨 — 눌러서 끊기" if on else " 에이전트도 이 사이트 보기")
+        self.allow_btn.setText(_tr(self.settings, " 에이전트 허락됨 — 눌러서 끊기" if on else " 에이전트도 이 사이트 보기"))
         self.allow_btn.setEnabled(bool(host))
 
     def _toggle_allow(self) -> None:
@@ -488,11 +506,11 @@ class LinkBrowser(QWidget):
             return
         if any(h["host"] == host for h in browser_auth.hosts(self.settings)):
             browser_auth.forget(self.settings, host)
-            self.info.setText(f"{host} — 에이전트 허락을 끊었습니다.")
+            self.info.setText(_tr(self.settings, f"{host} — 에이전트 허락을 끊었습니다."))
         else:
             got = browser_auth.allow(self.settings, host, list(_COOKIES.values()))
-            self.info.setText(f"{host} — 에이전트가 로그인한 상태로 이 사이트의 화면을 찍을 수 있습니다 (12시간, 쿠키 {got['cookies']}개). "
-                              "로그인을 마친 뒤에 눌러야 그 상태가 쓰입니다.")
+            self.info.setText(_tr(self.settings, f"{host} — 에이전트가 로그인한 상태로 이 사이트의 화면을 찍을 수 있습니다 (12시간, 쿠키 {got['cookies']}개). "
+                                                 "로그인을 마친 뒤에 눌러야 그 상태가 쓰입니다."))
         self._sync_allow()
 
     def close_pane(self) -> None:
@@ -506,7 +524,7 @@ class LinkBrowser(QWidget):
     def _grab(self) -> None:
         self._shot = self.view.grab()  # 누른 순간 보이는 화면 — 관리자 화면처럼 글보다 모양이 중요한 페이지의 근거
         self.grab_btn.setEnabled(False)
-        self.info.setText("가져오는 중…")
+        self.info.setText(_tr(self.settings, "가져오는 중…"))
         self._polls = 0
         self.view.page().runJavaScript(_GRAB, 0, lambda _r: QTimer.singleShot(200, self._poll))
 
@@ -541,7 +559,7 @@ class LinkBrowser(QWidget):
 
     def _retry(self, msg: str) -> None:
         self.grab_btn.setEnabled(True)
-        self.info.setText(msg)
+        self.info.setText(_tr(self.settings, msg))
 
     # ---- 2단계: 그림·첨부 — 이 창의 로그인으로 받는다 (브라우저 내려받기라 다른 주소로 넘겨도 된다)
     def _tmp(self) -> Path:
@@ -554,7 +572,7 @@ class LinkBrowser(QWidget):
             return self._finish()
         w = self._queue.pop(0)
         self._want = w["url"]
-        self.info.setText(f"그림·첨부 파일 받는 중… {self._total - len(self._queue)}/{self._total}")
+        self.info.setText(_tr(self.settings, f"그림·첨부 파일 받는 중… {self._total - len(self._queue)}/{self._total}"))
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._file_timeout)
@@ -610,4 +628,4 @@ class LinkBrowser(QWidget):
         self.saved.emit(self.url, str(f))
         self.url, self._doc, self._files = "", None, {}  # 패널은 열린 채 — 다음 화면도 가져올 수 있다
         self.grab_btn.setEnabled(True)
-        self.info.setText("가져왔습니다 — 대화 입력창의 첨부에 넣었습니다. 다른 화면도 가져올 수 있습니다.")
+        self.info.setText(_tr(self.settings, "가져왔습니다 — 대화 입력창의 첨부에 넣었습니다. 다른 화면도 가져올 수 있습니다."))

@@ -55,8 +55,8 @@ def notice(row: dict) -> str:
     if row.get("archived"):
         return ""
     if row.get("state") == "done":
-        return "" if row["status"] == "완료" else "끝났습니다 — 결과를 보고 수락해 주세요"
-    return {"내 차례": NOTICE_ASK, "확인 필요": "멈췄습니다 — 확인해 주세요",
+        return "" if row["status"] == "완료" else "끝났습니다. 결과를 보고 수락해 주세요"
+    return {"내 차례": NOTICE_ASK, "확인 필요": "멈췄습니다. 확인해 주세요",
             "실패": "실패했습니다", "로그인 필요": "로그인이 필요합니다"}.get(row.get("status"), "")
 
 
@@ -87,7 +87,7 @@ def _engine_status(settings) -> dict:
     q = (lambda s: "'" + s.replace("'", "''") + "'") if os.name == "nt" else shlex_quote
     cmd = f"{'& ' if os.name == 'nt' else ''}{q(py)} -m beom_workbench.cli setup --apply {' '.join(missing)}"
     return {"ready": False, "missing": missing, "install": cmd,
-            "note": "원본 저장소의 구조·진입점·데이터 흐름을 분석하는 엔진입니다 (공식 배포본을 체크섬으로 확인해 툴킷 폴더에 설치 — "
+            "note": "원본 저장소의 구조·진입점·데이터 흐름을 분석하는 엔진입니다 (공식 배포본을 체크섬으로 확인해 툴킷 폴더에 설치, "
                     "데이터 흐름 엔진에 필요한 JDK 21 도 없으면 함께 받습니다)"}
 
 
@@ -129,7 +129,7 @@ def _open_terminal(cmd, shell: bool = False) -> bool:
     else:
         term = shutil.which("x-terminal-emulator") or shutil.which("gnome-terminal") or shutil.which("konsole") or shutil.which("xterm")
         if not term:
-            raise ToolError("not_found", f"터미널을 찾지 못했습니다 — 직접 실행해 주세요: {line}")
+            raise ToolError("not_found", f"터미널을 찾지 못했습니다. 직접 실행해 주세요: {line}")
         subprocess.Popen([term, "-e", "bash", "-lc", line + "; exec bash"])
 
 
@@ -196,6 +196,11 @@ class Api(QObject):
     def lang(self) -> str:
         from beom_workbench import i18n
         return i18n.resolve(self._prefs().get("lang") or "auto")
+
+    def _tr(self, text: str) -> str:
+        """Native dialogs the page cannot translate (file pickers) — the same catalog as the screen."""
+        from beom_workbench import i18n
+        return i18n.tr(text, self.lang())
 
     @Slot(str, result=str)
     @safe
@@ -549,7 +554,7 @@ class Api(QObject):
             raise ToolError("invalid_request", "내보낼 수 없는 내용입니다")
         run = inbox.load_run(self.settings, run_id)
         if not run.get("manual"):
-            raise ToolError("invalid_request", "이 작업은 프로그램 설명서를 만들지 않기로 했습니다 — 실행 옵션에서 켜면 만듭니다")
+            raise ToolError("invalid_request", "이 작업은 프로그램 설명서를 만들지 않기로 했습니다. 실행 옵션에서 켜면 만듭니다")
         try:
             built = manual.build(self.settings, run_id, view.detail(self.settings, run_id), css or manual.export_css())
         except ValueError as e:
@@ -649,15 +654,15 @@ class Api(QObject):
     @Slot(result=str)
     @safe
     def pickFiles(self):
-        files, _ = QFileDialog.getOpenFileNames(None, "기획서·문서 첨부", str(Path.home()),
-                                                "문서 (*.md *.txt *.pdf *.docx *.pptx *.xlsx *.hwpx *.json *.yaml *.yml *.csv *.png *.jpg);;모든 파일 (*)")
+        files, _ = QFileDialog.getOpenFileNames(None, self._tr("기획서·문서 첨부"), str(Path.home()),
+                                                self._tr("문서 (*.md *.txt *.pdf *.docx *.pptx *.xlsx *.hwpx *.json *.yaml *.yml *.csv *.png *.jpg);;모든 파일 (*)"))
         return self._screen_files(files)
 
     @Slot(result=str)
     @safe
     def pickAnyFile(self):
         """사람만 할 수 있는 단계의 파일(인증 파일 등) — 문서 첨부와 달리 형식을 가리지 않고 하나를 고른다 (복사·git 제외는 툴킷이 한다)."""
-        f, _ = QFileDialog.getOpenFileName(None, "파일 고르기", str(Path.home()), "모든 파일 (*)")
+        f, _ = QFileDialog.getOpenFileName(None, self._tr("파일 고르기"), str(Path.home()), self._tr("모든 파일 (*)"))
         return {"file": f or ""}
 
     def _screen_files(self, files: list[str]) -> dict:
@@ -668,7 +673,7 @@ class Api(QObject):
         for f in files:
             p = Path(f)
             if p.is_dir():  # 끌어다 놓은 폴더
-                rejected.append(f"폴더는 첨부할 수 없습니다 — 파일을 골라 주세요: {p.name}")
+                rejected.append(f"폴더는 첨부할 수 없습니다. 파일을 골라 주세요: {p.name}")
                 continue
             if not p.is_file():
                 rejected.append(f"첨부 파일이 없습니다: {p.name}")
@@ -701,7 +706,7 @@ class Api(QObject):
             return {"running": True}
         tam = inbox.load_run(self.settings, run_id).get("tampered")
         if tam:
-            raise ToolError("denied", "앱 밖에서 바뀐 결정이 있어 멈춘 작업입니다 — 카드의 '확인했음'을 누른 뒤 이어 가세요")
+            raise ToolError("denied", "앱 밖에서 바뀐 결정이 있어 멈춘 작업입니다. 카드의 '확인했음'을 누른 뒤 이어 가세요")
 
         runner.human_continue(self.settings, run_id)  # 사용자가 이어서 진행을 눌렀다 — 라운드·비용 상한을 다시 센다
         r = runner.Runner(self.settings, run_id)
@@ -791,7 +796,7 @@ class Api(QObject):
             notes.append(f"합격 케이스 {len(v['cases'])}개")
         if notes:
             inbox.log(self.settings, run_id, "user_edit", what=" · ".join(notes))
-            self._tell_agent(run_id, "사용자가 앱에서 직접 고쳤다 — " + " · ".join(notes)
+            self._tell_agent(run_id, "사용자가 앱에서 직접 고쳤다. " + " · ".join(notes)
                              + ". 원장과 .beom/cases.json 의 지금 내용을 기준으로 진행한다 (다시 바꾸지 않는다).")
         return {"saved": notes, "review_sig": view.detail(self.settings, run_id).get("review_sig")}
 
@@ -817,7 +822,7 @@ class Api(QObject):
             if v.get(key) is not None and len(str(v[key]).strip()) > PLAN_TEXT_LIMITS[key]:
                 over.append(f"{key} 는 {PLAN_TEXT_LIMITS[key]}자까지 (지금 {len(str(v[key]).strip())}자)")
         if over:
-            raise ToolError("invalid_request", "줄여서 다시 저장해 주세요 — " + " · ".join(over))
+            raise ToolError("invalid_request", "줄여서 다시 저장해 주세요. " + " · ".join(over))
 
         def put(r):
             old = r.get("plan") or {}
@@ -830,10 +835,11 @@ class Api(QObject):
             # 기능 조사·디자인 근거처럼 화면에서 고치지 않은 칸이 저장할 때마다 사라졌다
             # 승인 기록(누가·언제·어디서)은 옮기지 않는다 — 승인 시각이 '승인한 그 계획'의 열쇠(inbox.plan_key)라, 남기면 고친 계획이 다시
             # 승인받기 전에 앞 계획의 허락(기존 파일 고치기 등)을 그대로 썼다
+            from beom_workbench.modules.run import _trim_history  # keeps decisions approved on older plans (a plain [-5:] dropped them)
             plan = {k: val for k, val in old.items()
                     if k not in ("history", "approved", "at", "edited_by", "approved_by", "approved_at", "approved_via")}
             plan.update(steps=steps, summary=str(v["summary"] if v.get("summary") is not None else old.get("summary") or "").strip(),
-                        approved=False, history=hist[-5:], at=view.now(), edited_by=getpass.getuser())
+                        approved=False, history=_trim_history(hist), at=view.now(), edited_by=getpass.getuser())
             if v.get("design") is not None:
                 plan["design"] = str(v["design"]).strip()
             r["plan"] = plan
@@ -1085,7 +1091,7 @@ class Api(QObject):
     def _send(self, run_id, text, atts="", queued: bool = False):
         text = text.strip()
         if len(text) > 4000:  # 말없이 자르면 사용자가 쓴 뒷부분이 에이전트에게 전해지지 않는다 — 첨부 파일로 넘기거나 나눠 보내게 한다
-            raise ToolError("invalid_request", f"메시지가 너무 깁니다 ({len(text)}자 — 4000자까지). 나눠 보내거나 파일로 첨부해 주세요")
+            raise ToolError("invalid_request", f"메시지가 너무 깁니다 ({len(text)}자, 4000자까지). 나눠 보내거나 파일로 첨부해 주세요")
         files = [str(f) for f in json.loads(atts or "[]") if str(f).strip()]
         if not text and not files:
             raise ToolError("invalid_request", "내용이 비어 있습니다")
@@ -1305,7 +1311,7 @@ class Api(QObject):
         if into not in ("develop", "main"):
             raise ToolError("invalid_request", "develop 또는 main 에만 합칩니다")
         if self._busy(run_id):
-            raise ToolError("invalid_request", "진행 중에는 합치지 않습니다 — 라운드가 끝난 뒤 눌러 주세요")
+            raise ToolError("invalid_request", "진행 중에는 합치지 않습니다. 라운드가 끝난 뒤 눌러 주세요")
         wb = (inbox.load_run(self.settings, run_id) or {}).get("work_branch") or {}
         repos = [r for r in wb.get("repos") or [] if Path(r["repo"]).exists()]
         if not repos:
@@ -1324,7 +1330,7 @@ class Api(QObject):
         label = "develop 에 합쳐 시험" if into == "develop" else "main 에 적용"
         done = [f"{x['repo']} → {x['into']} {x['commit']}" for x in results if x["merged"]]
         same = [f"{x['repo']}" for x in results if x["already"]]
-        clash = [f"{x['repo']}: 충돌 — {', '.join(x['conflicts'][:6])}" for x in results if x["conflicts"]]
+        clash = [f"{x['repo']}: 충돌, {', '.join(x['conflicts'][:6])}" for x in results if x["conflicts"]]
         parts = ([f"합침 {', '.join(done)}"] if done else []) + ([f"이미 들어 있음 {', '.join(same)}"] if same else []) + clash + problems
         ok = bool(done or same) and not clash and not problems
         inbox.log(self.settings, run_id, "merged", into=into, ok=ok, text=f"{label} · " + " · ".join(parts))
@@ -1334,7 +1340,7 @@ class Api(QObject):
     @Slot(result=str)
     @safe
     def pickFolder(self):
-        return QFileDialog.getExistingDirectory(self.window, "폴더 선택") or ""
+        return QFileDialog.getExistingDirectory(self.window, self._tr("폴더 선택")) or ""
 
     @Slot(str, result=str)
     @safe
@@ -1494,7 +1500,7 @@ class Api(QObject):
     @Slot(str, result=str)
     @safe
     def loginLink(self, url):
-        """로그인이 필요한 링크를 앱 안의 브라우저 창으로 연다 — 사용자가 로그인하고 '이 페이지 가져오기'를 누르면 글을 첨부로."""
+        """로그인이 필요한 링크를 앱 안의 브라우저 창으로 연다 — 사용자가 로그인하고 '이 화면 가져오기'를 누르면 글을 첨부로."""
         if not re.match(r"https?://", url or ""):
             raise ToolError("invalid_request", "http(s) 주소만 됩니다")
         self.window.show_browser(url, key=url)  # 오른쪽 브라우저 패널에서

@@ -17,8 +17,13 @@ import os
 from pathlib import Path
 
 from beom_workbench.core import layout
+from beom_workbench.common import fswalk
+from beom_workbench.core import procjob  # long or cold commands: no clock, judged by activity
 
-SOURCE_FILE_MAX, SOURCE_TOTAL_MAX, SOURCE_COUNT_MAX = 300_000, 5_000_000, 3000
+# Text budget for the baseline record. Every source file is recorded (its sha256); only the text is kept within this budget —
+# a file past it is read back from git by its sha (old_text) when a check needs what it was. There is no file-count cap: a cap
+# here made every file past it look new or unchanged to the checks that compare against the baseline.
+SOURCE_FILE_MAX, SOURCE_TOTAL_MAX = 300_000, 5_000_000
 CODE_EXTS = tuple(sorted({e for k, exts in layout.LANG_EXT.items() for e in exts}))
 # 원래 소스 기록에는 화면 틀(HTML·JSP·템플릿)도 — 만든 뒤 새 화면을 다른 화면들의 쓰임과 비교할 때 (conventions.differences)
 SNAP_EXTS = tuple(sorted(set(CODE_EXTS) | {".html", ".htm", ".jsp", ".ejs", ".hbs", ".njk", ".twig", ".erb", ".cshtml", ".razor",
@@ -41,31 +46,73 @@ def source_files(target: Path) -> list[Path]:
     tests = layout.test_files(target)
     out: list[Path] = []
     for root in scan_roots(target):
-        for dirpath, dirs, files in os.walk(root):
+        for dirpath, dirs, files in fswalk.os_walk(root):
             dirs[:] = [d for d in dirs if d not in layout.SKIP_DIRS and not d.startswith(".")]
             for f in files:
                 p = Path(dirpath) / f
                 if f.endswith(SNAP_EXTS) and str(p.resolve()) not in tests:
                     out.append(p.resolve())
-                    if len(out) >= SOURCE_COUNT_MAX:
-                        return out
     return out
 
 
-def snapshot(target: Path) -> dict:
-    """{대상 폴더 기준 경로: {sha, text?}} — 큰 파일·전체가 크면 지문만 (그 파일이 바뀌면 파일 전체를 바뀐 것으로 본다)."""
+def keep_blob(blobs: Path | None, data: bytes, sha: str) -> str | None:
+    """Keep the original bytes under their sha256 (content-addressed, written once) — the path, or None when it cannot be kept."""
+    if blobs is None:
+        return None
+    f = Path(blobs) / sha[:2] / sha  # cut: a fan-out folder name; the file is the whole sha
+    try:
+        if not f.is_file():
+            f.parent.mkdir(parents=True, exist_ok=True)
+            tmp = f.with_name(f.name + ".tmp")
+            tmp.write_bytes(data)
+            tmp.replace(f)
+        return str(f)
+    except OSError:
+        return None
+
+
+def snapshot(target: Path, blobs: Path | None = None) -> dict:
+    """{대상 폴더 기준 경로: {sha, text? | blob?}} — 모든 소스 파일의 지문. 큰 파일·전체가 크면 원문을 기록에 싣지 않고 blobs 폴더에
+    지문 이름으로 따로 둔다 (blob) — 원문을 git 에서만 찾던 때는 git 밖 파일의 원래 내용을 잃었다."""
     out, total = {}, 0
     for p in source_files(target):
         try:
-            data = p.read_bytes()
+            size = p.stat().st_size
+            if size > SOURCE_FILE_MAX or total + size > SOURCE_TOTAL_MAX:
+                data = p.read_bytes()  # past the inline budget: the text goes beside the record, not into it
+                sha = hashlib.sha256(data).hexdigest()
+                ent = {"sha": sha, **({"blob": b} if (b := keep_blob(blobs, data, sha)) else {})}
+            else:
+                data = p.read_bytes()
+                ent = {"sha": hashlib.sha256(data).hexdigest(), "text": data.decode("utf-8", "replace")}
+                total += len(data)
         except OSError:
             continue
-        ent = {"sha": hashlib.sha256(data).hexdigest()}
-        if len(data) <= SOURCE_FILE_MAX and total + len(data) <= SOURCE_TOTAL_MAX:
-            ent["text"] = data.decode("utf-8", "replace")
-            total += len(data)
         out[os.path.relpath(p, target).replace("\\", "/")] = ent
     return out
+
+
+def old_text(target: Path, rel: str, ent: dict) -> str | None:
+    """The text a baseline file had at the start — the recorded text, else the git version with the same sha256 (exact, not a
+    guess). None when neither is there: the caller must treat that file as not checked, never as unchanged."""
+    if isinstance(ent, dict) and ent.get("text") is not None:
+        return str(ent["text"])
+    if not isinstance(ent, dict) or not ent.get("sha"):
+        return None
+    if ent.get("blob"):  # the original kept beside the record — used only when its bytes still have the recorded sha
+        try:
+            data = Path(ent["blob"]).read_bytes()
+            if hashlib.sha256(data).hexdigest() == ent["sha"]:
+                return data.decode("utf-8", "replace")
+        except OSError:
+            pass
+    key = (str(Path(target).resolve()), rel, ent["sha"])
+    if key not in _OLD_CACHE:
+        _OLD_CACHE[key] = _old_text(Path(target) / rel, ent["sha"])
+    return _OLD_CACHE[key]
+
+
+_OLD_CACHE: dict[tuple[str, str, str], str | None] = {}
 
 
 def changed_ranges(target: Path, base: dict) -> dict[str, list[tuple[int, int]]]:
@@ -100,14 +147,12 @@ def _diff(target: Path, base: dict) -> dict[str, tuple[list[tuple[int, int]], se
         if hashlib.sha256(now).hexdigest() == ent["sha"]:
             continue
         new_l = now.decode("utf-8", "replace").splitlines()
-        old_text = ent.get("text")
-        if old_text is None:
-            old_text = _old_text(Path(target) / rel, ent["sha"])
-        if old_text is None:
+        was = old_text(target, rel, ent)
+        if was is None:
             out[rel] = ([(1, max(1, len(new_l)))], None)
             continue
         ranges, added = [], set()
-        old_l = old_text.splitlines()
+        old_l = was.splitlines()
         sm = difflib.SequenceMatcher(None, old_l, new_l, autojunk=False)
         for tag, i1, i2, j1, j2 in sm.get_opcodes():
             if tag == "equal":
@@ -130,8 +175,7 @@ def _old_text(p: Path, sha: str, depth: int = 40) -> str | None:
     import subprocess
 
     def git(*args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.quotepath=off", *args], cwd=str(p.parent),
-                              capture_output=True, timeout=60)
+        return procjob.run_live(['git', '-c', 'core.fsmonitor=false', '-c', 'core.quotepath=off', *args], cwd=str(p.parent))
 
     try:
         top = git("rev-parse", "--show-toplevel").stdout.decode("utf-8", "replace").strip()

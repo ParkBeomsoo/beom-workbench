@@ -16,7 +16,6 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-MAX_DEPTH = 6
 MAX_VALUES = 300
 
 STRING_RE = re.compile(r'^(?:r#*)?"((?:[^"\\]|\\.)*)"#*$|^\'((?:[^\'\\]|\\.)*)\'$|^`([^`$]*)`$')
@@ -53,6 +52,17 @@ class Scope:
 
 class Unresolved(Exception):
     pass
+
+
+CUT_NOTE = f"펼친 값이 {MAX_VALUES}개를 넘어 앞의 {MAX_VALUES}개만 남김 — 나머지 값은 확인하지 않았다"
+
+
+def _cap(vals: list[Val]) -> list[Val]:
+    """At most MAX_VALUES values. Past it the kept values carry CUT_NOTE as an assumption, so every caller (route table,
+    mounts) treats the expansion as unverified instead of complete — a silent cut read as 'all routes found'."""
+    if len(vals) <= MAX_VALUES:
+        return vals
+    return [v if CUT_NOTE in v.assumptions else Val(v.text, v.locs, [*v.assumptions, CUT_NOTE], v.extra) for v in vals[:MAX_VALUES]]
 
 
 # ---------------------------------------------------------------- 텍스트 유틸
@@ -222,8 +232,34 @@ class Resolver:
 
     # -- 진입점
     def resolve(self, expr: str, scope: Scope, depth: int = 0) -> list[Val]:
-        if depth > MAX_DEPTH:
-            raise Unresolved("추적 깊이 초과")
+        """Every value expr can have at that place. No depth limit (a cap of 6 hops left a constant read through config → env →
+        default unresolved): a cycle — a value that depends on itself — is what ends a path, and each (expression, place) is
+        worked out once, so following callers of callers stays bounded by the program's size, not by a made-up count."""
+        key = (strip_wrappers(expr), scope.path, scope.line, scope.func_start)
+        memo, active = self.__dict__.setdefault("_memo", {}), self.__dict__.setdefault("_active", set())
+        if key in memo:
+            hit = memo[key]
+            if isinstance(hit, Unresolved):
+                raise Unresolved(str(hit))
+            return list(hit)
+        if key in active:
+            self._cycles = getattr(self, "_cycles", 0) + 1
+            raise Unresolved("순환 참조 — 값이 자기 자신을 거쳐 정해진다")
+        active.add(key)
+        cycles_before = getattr(self, "_cycles", 0)
+        try:
+            out = self._resolve_here(expr, scope, depth)
+        except Unresolved as e:
+            if getattr(self, "_cycles", 0) == cycles_before:  # a result cut by a cycle above it is not this place's whole answer
+                memo[key] = e
+            raise
+        finally:
+            active.discard(key)
+        if getattr(self, "_cycles", 0) == cycles_before:
+            memo[key] = list(out)
+        return out
+
+    def _resolve_here(self, expr: str, scope: Scope, depth: int) -> list[Val]:
         expr = strip_wrappers(expr)
         lit = literal(expr)
         if lit is not None:
@@ -231,8 +267,8 @@ class Resolver:
         for handler in (self._format, self._template, self._concat, self._config_call, self._env, self._field, self._ident):
             out = handler(expr, scope, depth)
             if out is not None:
-                return out[:MAX_VALUES]
-        raise Unresolved(f"해석할 수 없는 식: {expr[:80]}")
+                return _cap(out)
+        raise Unresolved(f"해석할 수 없는 식: {expr[:80]}")  # cut: a message naming the expression
 
     def _product(self, parts: list[list[Val]]) -> list[Val]:
         out = []
@@ -246,9 +282,9 @@ class Resolver:
                 v = v.join(p)
             if ok:
                 out.append(v)
-                if len(out) >= MAX_VALUES:
+                if len(out) > MAX_VALUES:  # one past the cap shows there were more — _cap marks the cut
                     break
-        return out
+        return _cap(out)
 
     def _format(self, expr: str, scope: Scope, depth: int) -> list[Val] | None:
         m = re.match(r"^format!\s*\(", expr)

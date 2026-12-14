@@ -157,7 +157,7 @@ def xlsx_append(path: Path, rows: list[list[str]]) -> dict:
     try:
         return _xlsx_append(path, rows)
     except (KeyError, zipfile.BadZipFile, UnicodeDecodeError, OSError) as e:  # 깨진 파일 — 오류 글 없이 도구가 죽지 않게 까닭을 돌려준다
-        raise ToolError("invalid_request", f"{path.name} 을(를) 엑셀 파일로 고칠 수 없다 ({type(e).__name__}: {e}) — 인계에 '사전에 더할 단어'로 남긴다") from e
+        raise ToolError("invalid_request", f"{path.name} 을(를) 엑셀 파일로 고칠 수 없다 ({type(e).__name__}: {e}), 인계에 '사전에 더할 단어'로 남긴다") from e
 
 
 def _xlsx_append(path: Path, rows: list[list[str]]) -> dict:
@@ -179,7 +179,7 @@ def _xlsx_append(path: Path, rows: list[list[str]]) -> dict:
             raise ToolError("invalid_request", f"{path.name} 에서 시트를 찾지 못함")
         sheet = z.read(target).decode("utf-8")
         if "<tableParts" in sheet or "<sheetProtection" in sheet:
-            raise ToolError("invalid_request", f"{path.name} 의 시트에 표(Table)나 시트 보호가 있어 툴킷이 고치지 않는다 — 인계에 '사전에 더할 단어'로 남긴다")
+            raise ToolError("invalid_request", f"{path.name} 의 시트에 표(Table)나 시트 보호가 있어 툴킷이 고치지 않는다. 인계에 '사전에 더할 단어'로 남긴다")
         existing = {tuple(x.strip() for x in ln.split("|") if x.strip()) for ln in (to_text(path) or "").splitlines()}
         blob = to_text(path) or ""
         nums = [int(n) for n in re.findall(r"<(?:\w+:)?row\b[^>]*\br=\"(\d+)\"", sheet)]

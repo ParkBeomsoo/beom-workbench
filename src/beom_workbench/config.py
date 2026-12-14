@@ -12,7 +12,9 @@ NAME = "beom-workbench"
 
 def _home() -> Path:
     env = os.environ.get("BEOM_WORKBENCH_HOME")
-    return Path(env) if env else Path.home() / f".{NAME}"
+    # absolute: git runs with the target folder as its working directory, so a relative home made every run's hidden
+    # checkpoint repository "not a git repository" (the changes tab showed nothing changed)
+    return Path(env).expanduser().absolute() if env else Path.home() / f".{NAME}"
 
 
 def _which(*names: str) -> str | None:

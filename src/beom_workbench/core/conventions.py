@@ -22,7 +22,9 @@ from pathlib import Path
 
 from beom_workbench.common.listing import upto as _upto
 from beom_workbench.core.checkpoints import hidden  # 툴킷이 만든 파일 — 변경 탭·커밋과 같은 판단
-from beom_workbench.core import layout
+from beom_workbench.core import copytone, layout
+from beom_workbench.common import fswalk
+from beom_workbench.core import procjob  # long or cold commands: no clock, judged by activity
 
 
 class _Cut(list):
@@ -78,9 +80,7 @@ def _cuts(node, path: str = "") -> dict[str, str]:
 
 def _with_more(res: dict, files_seen: int | None = None) -> dict:
     """res plus `more` (what each capped list left out) — and whether the file walk itself stopped at its limit."""
-    more = _cuts(res)
-    if files_seen is not None and files_seen >= COUNT_MAX * 2:
-        more["files"] = f"재사용 목록은 앞 {COUNT_MAX * 2}개 파일에서만 뽑았다 — 그 뒤 파일의 것은 없다 (root 로 좁혀 다시 부른다)"
+    more = _cuts(res)  # every file is read (the walk has no count cap) — only the display lists are capped, named here
     return {**res, "more": {**more, "note": MORE_NOTE}} if more else res
 
 UI_EXTS = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".html", ".htm", ".jsp", ".ejs", ".hbs",
@@ -89,7 +89,7 @@ UI_EXTS = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".ht
 # (화면 코드 분석에는 UI_EXTS 전체를 읽는다).
 SCREEN_EXTS = (".jsx", ".tsx", ".vue", ".svelte", ".html", ".htm", ".jsp", ".ejs", ".hbs", ".njk", ".twig", ".erb", ".cshtml",
                ".razor", ".ftl", ".vm", ".j2", ".jinja", ".jinja2", ".mustache", ".liquid")
-FILE_MAX, COUNT_MAX = 400_000, 3000
+FILE_MAX = 400_000  # limit: a UI or source file this big is generated (a bundle, a data dump), not code a person wrote — skipped
 POPUP_RX = re.compile(r"popup|modal|dialog|layer|drawer|bottomsheet|팝업", re.I)
 # 팝업을 '여는' 호출 — 이름에 팝업 낱말이 있고 닫기·숨기기·더하기가 아닌 것 (closePopup·hideModal·map.addLayer·player 는 아니다)
 POPUP_CALL_RX = re.compile(r"(?i:popup|modal|dialog|drawer|bottomsheet|팝업)|(?:^|[a-z_])Layer|^layer")
@@ -213,7 +213,7 @@ def page_scripts(root: Path, limit: int = 300) -> set[str]:
         return set(hit[1])
     out: set[str] = set()
     pages = []
-    for d, dirs, names in os.walk(root):
+    for d, dirs, names in fswalk.os_walk(root):
         dirs[:] = [x for x in dirs if x not in _PAGE_SKIP and not x.startswith(".")]  # 의존성·빌드 폴더는 들어가지 않는다
         pages += [Path(d) / n for n in names if n.lower().endswith((".html", ".htm"))]
         if len(pages) >= limit:
@@ -248,8 +248,8 @@ def page_scripts(root: Path, limit: int = 300) -> set[str]:
     return out
 
 
-def ui_files(target: Path, limit: int = COUNT_MAX) -> tuple[Path, list[Path]]:
-    """대상 폴더가 속한 프로젝트(가장 바깥 자리)의 화면 코드 파일 — 테스트·의존성·작업 폴더는 빼고."""
+def ui_files(target: Path, limit: int | None = None) -> tuple[Path, list[Path]]:
+    """대상 폴더가 속한 프로젝트(가장 바깥 자리)의 화면 코드 파일 — 테스트·의존성·작업 폴더는 빼고. limit=None: 모두 (검사가 쓰는 목록)."""
     t = Path(target).resolve()
     roots = sorted({r for _, r in layout.projects(t)} or {t}, key=lambda p: len(p.parts))
     base = roots[0] if roots else t
@@ -258,7 +258,7 @@ def ui_files(target: Path, limit: int = COUNT_MAX) -> tuple[Path, list[Path]]:
         base = t
     tests = layout.test_files(t)
     out: list[Path] = []
-    for dirpath, dirs, names in os.walk(base):
+    for dirpath, dirs, names in fswalk.os_walk(base):
         dirs[:] = sorted(d for d in dirs if d not in layout.SKIP_DIRS and not d.startswith("."))
         for n in sorted(names):
             if not n.lower().endswith(UI_EXTS) or ".test." in n or ".spec." in n or n.endswith((".d.ts", ".min.js")):
@@ -272,7 +272,7 @@ def ui_files(target: Path, limit: int = COUNT_MAX) -> tuple[Path, list[Path]]:
             except OSError:
                 continue
             out.append(p)
-            if len(out) >= limit:
+            if limit is not None and len(out) >= limit:
                 return base, out
     return base, out
 
@@ -322,7 +322,6 @@ def ui_projects(base: Path) -> list[Path]:
 
 
 _FW = (("next", "Next"), ("nuxt", "Nuxt"), ("react", "React"), ("vue", "Vue"), ("svelte", "Svelte"), ("@angular/core", "Angular"))
-SCREEN_COUNT_MAX = 3000
 
 
 def project_facts(p: Path) -> dict:
@@ -342,8 +341,7 @@ def project_facts(p: Path) -> dict:
     repo = repo.get("url") if isinstance(repo, dict) else repo
     if isinstance(repo, str) and repo.strip():
         facts["repository"] = repo.strip()[:120]
-    n = len(ui_files(p, limit=SCREEN_COUNT_MAX)[1])
-    facts["screens"] = f"{n}+" if n >= SCREEN_COUNT_MAX else n
+    facts["screens"] = len(ui_files(p)[1])  # counted in full (a walk, no reads)
     for name in ("README.md", "readme.md", "README.ko.md", "README"):
         f = p / name
         if f.is_file():
@@ -963,11 +961,10 @@ def _local_function_uses(parsed: dict[str, dict]) -> dict[str, str]:
     return {name: defined[name] for name in shared}
 
 
-SCAN_MAX = COUNT_MAX * 3  # 규칙 추출은 프로젝트 전체를 본다 — 3000 개에서 자르면 큰 백오피스의 공통 그리드 폴더가 통째로 빠졌다
 
 
 def collect(target: Path, files: list[Path] | None = None) -> tuple[Path, dict[str, dict]]:
-    base, all_files = ui_files(target, limit=SCAN_MAX) if files is None else ui_files(target)
+    base, all_files = ui_files(target)  # 규칙 추출은 프로젝트 전체를 본다 — 개수로 자르면 큰 백오피스의 공통 폴더가 통째로 빠졌다
     t = Path(target).resolve()
     parsed = {os.path.relpath(p, t).replace("\\", "/"): parse(p, os.path.relpath(p, t).replace("\\", "/"))
               for p in (files if files is not None else all_files)}
@@ -1182,8 +1179,7 @@ def _scan_whole(t: Path) -> dict:
     files = {rel: _read(p) for rel, p in src_files(t).items()}
     uns = unstyled(files, {x["file"] for x in part_list} | {x["file"] for x in lib})
     acts = field_actions(files)
-    result = {"root": str(base), "files": len(parsed), **({"truncated": f"화면 파일이 {SCAN_MAX}개를 넘어 앞의 {SCAN_MAX}개만 봤다 — "
-                                                                      "root 로 하위 폴더를 좁혀 다시 부른다"} if len(parsed) >= SCAN_MAX else {}),
+    result = {"root": str(base), "files": len(parsed),
               "shared": items, "events": events, "library": lib,
               **({"field_actions": acts} if acts else {}),
               **({"parts": part_list} if part_list else {}), **({"unstyled": uns} if uns else {}), **_inventory(files)}
@@ -1609,7 +1605,7 @@ def changed_ui(target: Path, base: dict, since: float | None = None) -> list[str
     기록에 없는 파일이 모두 새 파일은 아니다 — 기록은 파일 수·크기 한도에서 끊기고, 예전 기록에는 화면 틀(HTML·JSP)이 없다.
     since(기록한 시각)가 있으면 기록에 없더라도 그 전부터 그대로 있던 파일은 새 파일로 보지 않는다."""
     t = Path(target).resolve()
-    _, files = ui_files(t)
+    _, files = ui_files(t, limit=None)  # every screen file — a changed screen past a count cap was never compared
     out = []
     for p in files:
         rel = os.path.relpath(p, t).replace("\\", "/")
@@ -1640,9 +1636,17 @@ def differences(target: Path, base: dict, min_refs: int = 3, since: float | None
     changed = set(changed_ui(t, base, since))
     if not changed or not base:
         return []
-    # 원래 내용을 기록하지 못한(큰) 파일은 원래부터 있던 차이와 이번 작업의 차이를 가를 수 없다 — 탓하지 않는다
-    unknown_old = {rel for rel in changed if rel in base and "text" not in base[rel]}
+    from beom_workbench.core import impact
+    # 원래 내용을 기록하지 못한(큰) 파일은 git 에서 지문이 같은 버전을 찾는다. 그래도 없으면 원래부터 있던 차이와 이번 작업의 차이를
+    # 가를 수 없다 — 탓하지 않되 '확인 못 함'으로 알린다 (통과로 치지 않는다)
+    old_of = {rel: impact.old_text(t, rel, base[rel]) for rel in changed if rel in base}
+    unknown_old = {rel for rel, txt in old_of.items() if txt is None}
     _, parsed = collect(t)
+    for rel in changed - set(parsed):  # a changed screen outside the reference scan is still checked against it
+        try:
+            parsed[rel] = parse(t / rel, rel)
+        except (OSError, ValueError):
+            continue
     # 화면 프로젝트 여럿을 담은 저장소면 같은 프로젝트의 화면끼리만 견준다 — 외부에서 들여온 다른 시스템의 쓰임은 이 제품의 규칙이 아니다
     scopes = [x.resolve().relative_to(t).as_posix() + "/" for x in ui_projects(t) if x.resolve() != t] if not layout.projects(t) else []
     scope_of = lambda rel: next((sc for sc in scopes if rel.startswith(sc)), "")  # noqa: E731
@@ -1650,9 +1654,8 @@ def differences(target: Path, base: dict, min_refs: int = 3, since: float | None
                for sc in {scope_of(rel) for rel in changed}}
     old_uses: dict[str, set] = {}
     for rel in changed:  # 고친 파일의 원래 쓰임 — 원래부터 있던 차이는 이번 작업 탓이 아니다
-        ent = base.get(rel) or {}
-        if "text" in ent:
-            tmp = parse_text(ent["text"], rel)
+        if old_of.get(rel) is not None:
+            tmp = parse_text(old_of[rel], rel)
             old_uses[rel] = {(u["name"], tuple(u["events"]), tuple(sorted(u["attrs"].items(), key=str))) for u in tmp["uses"]}
     out = []
     for rel in sorted(changed - unknown_old):
@@ -1697,7 +1700,7 @@ def differences(target: Path, base: dict, min_refs: int = 3, since: float | None
                                         [r for r in pool if r["attrs"].get(a) == top_v[0]], a))
         # 공통 부품 대신 직접 만듦
         names = {u["name"] for u in p["uses"]}
-        old_text = (base.get(rel) or {}).get("text", "")
+        old_text = old_of.get(rel) or ""
         for label, raw_rx, name_rx in RAW_KINDS:
             hits = [m for m in raw_rx.finditer(p["text"])]
             if not hits or (old_text and len(raw_rx.findall(old_text)) >= len(hits)):
@@ -1713,12 +1716,16 @@ def differences(target: Path, base: dict, min_refs: int = 3, since: float | None
             out.append({"at": f"{rel}:{ln}", "summary": f"{label}를 직접 만듦 — 다른 화면 {len(v['files'])}곳은 공통 {k} 를 씀"
                                                         f" (직접 만든 곳 {raw_files}곳)",
                         "evidence": [_ex(x) for x in v["uses"][:3]]})
+    for rel in sorted(unknown_old):
+        out.append({"at": rel, "summary": f"{rel} 의 원래 내용을 기록에서도 git 에서도 찾지 못해 다른 화면들과의 차이를 확인하지 못했다 — "
+                                          "이번 작업이 바꾼 부분이 다른 화면들의 쓰임과 같은지 직접 보고 까닭을 남긴다", "evidence": [],
+                    "unchecked": True})
     seen, uniq = set(), []
     for f in out:
         if (f["at"], f["summary"]) not in seen:
             seen.add((f["at"], f["summary"]))
             uniq.append(f)
-    return uniq[:30]
+    return uniq  # every finding — the gate reads this list; a display caps it itself and says the total
 
 
 STYLE_EXTS = (".css", ".scss", ".sass", ".less")
@@ -1838,27 +1845,38 @@ def _only_added(old: str, new: str) -> bool:
 def shared_edits(target: Path, base: dict, min_users: int = 2, allowed: set[str] | frozenset = frozenset()) -> list[dict]:
     """원래 있던 공통 부품(여러 파일이 불러 쓰는 컴포넌트·공통 함수 파일·공통 스타일·템플릿 조각)을 이번 작업이 고친 곳.
     고치면 그것을 쓰는 다른 화면들이 모두 함께 바뀐다 — 요청이 시킨 일이 아니면 사용자가 알아야 한다."""
+    from beom_workbench.core import impact
     t = Path(target).resolve()
     if not base:
         return []
-    edited = []
+    edited, olds, unknown = [], {}, set()
     for rel, ent in base.items():
-        if "text" not in ent or "/.beom/" in "/" + rel or rel in allowed:  # 사용자가 계획에서 승인한 공통 부품 변경
+        if not isinstance(ent, dict) or "/.beom/" in "/" + rel or rel in allowed:  # 사용자가 계획에서 승인한 공통 부품 변경
             continue
         p = t / rel
         try:
-            now = p.read_text(encoding="utf-8", errors="replace")
+            raw = p.read_bytes()
         except OSError:
             continue  # 지운 파일은 다른 검사가 본다
-        if now.replace("\r\n", "\n") != str(ent["text"]).replace("\r\n", "\n"):
-            if not rel.lower().endswith(STYLE_EXTS) and _link_only_edit(str(ent["text"]), now):
+        if "text" not in ent and hashlib.sha256(raw).hexdigest() == ent.get("sha"):
+            continue  # unchanged (same fingerprint) — no need for its old text
+        now = raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")  # as read_text gives it
+        # past the text budget the record keeps the fingerprint only — read the old text back from git by that fingerprint
+        was = impact.old_text(t, rel, ent)
+        if was is None:
+            edited.append(rel)
+            unknown.add(rel)  # changed, but what it was is unknown — checked below for users, reported as not checked
+            continue
+        olds[rel] = was
+        if now.replace("\r\n", "\n") != was.replace("\r\n", "\n"):
+            if not rel.lower().endswith(STYLE_EXTS) and _link_only_edit(was, now):
                 continue  # 새 화면으로 가는 링크(메뉴 한 칸)만 더한 화면 — 공통 부품을 바꾼 것이 아니다
-            if _data_module(rel) and _only_added(str(ent["text"]), now):
+            if _data_module(rel) and _only_added(was, now):
                 continue  # 데이터·목업·API 모듈에 새 목록·함수를 더하기만 했다 — 보통의 확장 방식이다 (기존 줄을 바꾸면 알린다)
             edited.append(rel)
     if not edited:
         return []
-    _, files = ui_files(t)
+    _, files = ui_files(t, limit=None)  # every screen file — users past a count cap were not counted
     others = [f for f in files] + [f for f in _style_files(t)]
     out = []
     emitted = None
@@ -1892,14 +1910,21 @@ def shared_edits(target: Path, base: dict, min_users: int = 2, allowed: set[str]
                     users.append(os.path.relpath(f, t).replace("\\", "/"))
                     break
         entry = [u for u in users if ENTRY_RX.search(u)]
+        if rel in unknown:
+            if entry or len(users) >= min_users:
+                where = f"{', '.join(entry[:2])} 가 불러와 모든 화면에 걸린다" if entry else f"이것을 쓰는 다른 파일 {len(users)}곳"
+                out.append({"at": rel, "summary": f"원래 있던 공통 부품 {rel} 이 바뀌었는데 원래 내용을 기록에서도 git 에서도 찾지 못해 무엇이 "
+                                                  f"바뀌었는지 확인하지 못했다 — {where}. 요청이 시킨 변경인지 직접 보고, 아니면 되돌린다",
+                            "evidence": (entry or sorted(users))[:3], "unchecked": True})
+            continue
         if rel.lower().endswith(STYLE_EXTS):
             if not entry and len(users) < min_users:
                 continue
             # 새 화면에만 걸리는 새 클래스를 더한 것은 그 프로젝트의 방식이다 — 기존 규칙을 바꾸거나 기존 선택자에 걸리는 규칙을 더한 것만
-            old_css, new_css = str(base[rel]["text"]), (t / rel).read_text(encoding="utf-8", errors="replace")
+            old_css, new_css = olds[rel], (t / rel).read_text(encoding="utf-8", errors="replace")
             hits = _css_global_edits(old_css, new_css)
             if emitted is None:
-                emitted = _emitted_classes(base)
+                emitted = _emitted_classes(base, t)
             extra = _css_shared_class_rules(old_css, new_css, emitted)
             if hits or extra:
                 where = f"{', '.join(entry[:2])} 가 불러와 모든 화면에 적용된다" if entry else f"이것을 쓰는 다른 파일 {len(users)}곳에 걸린다"
@@ -1983,14 +2008,25 @@ EMIT_RXS = [
 ]
 
 
-def _emitted_classes(base: dict) -> dict[str, str]:
-    """원래 있던 화면·공통 코드가 그리는 클래스 {이름: 파일} — 스타일 파일은 빼고 (원래 내용 기준)."""
+def _emitted_classes(base: dict, target: Path | None = None) -> dict[str, str]:
+    """원래 있던 화면·공통 코드가 그리는 클래스 {이름: 파일} — 스타일 파일은 빼고 (원래 내용 기준).
+    기록이 지문만 둔 파일(글 한도 밖)도 본다: 지금 파일의 지문이 같으면 지금 내용이 원래 내용이고, 다르면 git 에서 지문으로 찾는다."""
+    from beom_workbench.core import impact
     out: dict[str, str] = {}
     for rel, ent in base.items():
-        if "text" not in ent or rel.lower().endswith(STYLE_EXTS) or "/.beom/" in "/" + rel:
+        if not isinstance(ent, dict) or rel.lower().endswith(STYLE_EXTS) or "/.beom/" in "/" + rel:
+            continue
+        text = ent.get("text")
+        if text is None and target is not None and ent.get("sha"):
+            try:
+                raw = (Path(target) / rel).read_bytes()
+                text = raw.decode("utf-8", "replace") if hashlib.sha256(raw).hexdigest() == ent["sha"] else impact.old_text(target, rel, ent)
+            except OSError:
+                text = None
+        if text is None:
             continue
         for rx in EMIT_RXS:
-            for m in rx.finditer(str(ent["text"])):
+            for m in rx.finditer(str(text)):
                 for tk in m.group(2).split():
                     if re.fullmatch(r"-?[_a-zA-Z][\w-]*", tk):
                         out.setdefault(tk, rel)
@@ -2045,7 +2081,7 @@ def _sel_names(sel: str) -> set[str]:
 
 def _style_files(t: Path, limit: int = 500) -> list[Path]:
     out = []
-    for d, dirs, names in os.walk(t):
+    for d, dirs, names in fswalk.os_walk(t):
         dirs[:] = [x for x in dirs if x not in layout.SKIP_DIRS and not x.startswith(".")]
         out += [Path(d, n) for n in names if n.lower().endswith(STYLE_EXTS)]
         if len(out) >= limit:
@@ -2155,14 +2191,14 @@ def _src_root(t: Path) -> Path:
     return t if top and not base.is_relative_to(top) else base
 
 
-def src_files(target: Path, limit: int = COUNT_MAX * 2) -> dict[str, Path]:
+def src_files(target: Path, limit: int | None = None) -> dict[str, Path]:
     """재사용 목록·중복 검사에 쓰는 파일 {대상 폴더 기준 경로: 경로} — 화면 코드·스타일·서버 코드·번역 목록 (테스트·의존성 빼고)."""
     t = Path(target).resolve()
     base = _src_root(t)
     tests = layout.test_files(t)
     exts = UI_EXTS + STYLE_EXTS + SERVER_EXTS + (".json", ".properties", ".yml", ".yaml")
     out: dict[str, Path] = {}
-    for dirpath, dirs, names in os.walk(base):
+    for dirpath, dirs, names in fswalk.os_walk(base):
         dirs[:] = sorted(d for d in dirs if d not in layout.SKIP_DIRS and not d.startswith("."))
         for n in sorted(names):
             low = n.lower()
@@ -2182,7 +2218,7 @@ def src_files(target: Path, limit: int = COUNT_MAX * 2) -> dict[str, Path]:
             except OSError:
                 continue
             out[rel] = p
-            if len(out) >= limit:
+            if limit is not None and len(out) >= limit:
                 return out
     return out
 
@@ -2915,7 +2951,7 @@ def _added_lines(old: str | None, new: str) -> set[int]:
 def _git(t: Path, *args: str) -> str | None:
     import subprocess
     try:
-        r = subprocess.run(["git", "-C", str(t), *args], capture_output=True, timeout=20)
+        r = procjob.run_live(['git', '-C', str(t), *args])
     except (OSError, subprocess.SubprocessError):
         return None
     return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
@@ -2934,7 +2970,13 @@ def _before_state(t: Path, rel: str, text: str, base: dict, since: float | None,
             same = hashlib.sha256((t / rel).read_bytes()).hexdigest() == ent.get("sha")
         except OSError:
             same = False
-        return ("same", None) if same else ("unknown", None)
+        if same:
+            return "same", None
+        from beom_workbench.core import impact
+        old = impact.old_text(t, rel, ent)  # past the text budget: the git version with the recorded fingerprint
+        if old is None:
+            return "unknown", None
+        return ("same", None) if norm(old) == norm(text) else ("changed", old)
     if git_files is not None and not rel.startswith("../"):
         if rel not in git_files:
             return "new", None
@@ -3222,6 +3264,88 @@ def _dup_css_rules(now: dict, before: dict, touched: set) -> list[dict]:
     return out
 
 
+_COLOR_LIT = re.compile(r"#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab|lab|lch)\(", re.I)
+_COLOR_TOKEN = re.compile(r"var\(\s*--|(?<![\w-])\$[\w-]+|(?<![\w-])@[\w-]+|theme\(")
+_COLOR_PROPS = re.compile(r"^(?:color|background(?:-color)?|border(?:-(?:top|right|bottom|left|block|inline))?(?:-color)?|outline(?:-color)?|"
+                          r"fill|stroke|text-decoration-color|caret-color|accent-color|column-rule(?:-color)?|box-shadow|text-shadow)$", re.I)
+_DECL_AT = re.compile(r"(?<![\w$@-])(--[\w-]+|\$[\w-]+|@[\w-]+|[a-zA-Z-]+)\s*:\s*([^;{}\n]+)")
+
+
+def _style_regions(rel: str, text: str) -> list[tuple[int, str]]:
+    """(offset, css) pieces of a file — the whole of a style sheet; <style> blocks and style="" attributes of a screen file."""
+    low = rel.lower()
+    if low.endswith(STYLE_EXTS):
+        return [(0, re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S))]
+    if not low.endswith(SCREEN_EXTS):
+        return []
+    out = [(m.start(1), m.group(1)) for m in re.finditer(r"<style[^>]*>(.*?)</style>", text, re.S | re.I)]
+    out += [(m.start(1), m.group(1)) for m in re.finditer(r"\sstyle\s*=\s*\"([^\"]*)\"", text, re.I)]
+    return out
+
+
+def _color_decls(rel: str, text: str) -> tuple[list[tuple[str, str]], list[tuple[int, str, str, bool]]]:
+    """([(token name, colour value)] defined here — a name may hold one value per theme, [(line, property, value, uses a token)]
+    colour declarations that are not definitions)."""
+    defs, uses = [], []
+    for off, css in _style_regions(rel, text):
+        for m in _DECL_AT.finditer(css):
+            prop, val = m.group(1), m.group(2).strip()
+            if prop.startswith(("--", "$", "@")):
+                lit = _COLOR_LIT.search(val)
+                if lit and lit.group(0).startswith("#"):
+                    defs.append((prop, _hex6(lit.group(0))))
+                continue
+            if not _COLOR_PROPS.match(prop):
+                continue
+            raw, tok = bool(_COLOR_LIT.search(val)), bool(_COLOR_TOKEN.search(val))
+            if raw or tok:
+                uses.append((_lineno(text, off + m.start()), prop, val, tok and not raw))
+    return defs, uses
+
+
+def _hex6(h: str) -> str:
+    h = h.lower()
+    return "#" + "".join(c * 2 for c in h[1:]) if len(h) == 4 else h
+
+
+def _dup_colors(now: dict, before: dict, touched: set) -> list[dict]:
+    """새로 쓴 색 값 — 이 제품의 기존 스타일이 색을 변수(var(--x)·$x)로 쓰는데 이번에 색 값을 직접 쓴 곳. 기존 변수에 같은 값이 있으면
+    그 이름을 알린다. 제품이 색 변수를 정의해 두고 기존 색 선언의 80% 이상이 변수를 쓸 때만 (제품의 관례가 아니면 보지 않는다).
+    파일 수는 따지지 않는다 — 스타일을 한 파일에 모아 둔 제품이 흔하다 (두 파일 이상을 요구하니 그런 제품은 늘 지나갔다)."""
+    defs: list[tuple[str, str]] = []
+    tok, raw = 0, 0
+    for rel, text in before.items():
+        d, uses = _color_decls(rel, text)
+        defs += d
+        for _, _, _, t in uses:
+            tok += t
+            raw += not t
+    if not defs or tok + raw == 0 or tok < 0.8 * (tok + raw):
+        return []
+    by_value: dict[str, str] = {}
+    for name, v in defs:  # the first name a value was given (light and dark themes both name their values)
+        by_value.setdefault(v, name)
+    out = []
+    for rel in sorted(touched):
+        if rel not in now:
+            continue
+        added = _added_lines(before.get(rel), now[rel])
+        hits = [(ln, prop, val) for ln, prop, val, t in _color_decls(rel, now[rel])[1] if not t and ln in added]
+        if not hits:
+            continue
+        same = []
+        for _, _, val in hits:
+            for h in re.findall(r"#[0-9a-fA-F]{3,8}\b", val):
+                name = by_value.get(_hex6(h))
+                if name and f"{h} → {name}" not in same:
+                    same.append(f"{h} → {name}")
+        out.append(_f(f"{rel}:{hits[0][0]}",
+                      f"색 값을 직접 쓴 곳 {len(hits)}개 ({hits[0][1]}: {hits[0][2][:40]}) — 이 제품의 기존 스타일은 색을 변수로 쓴다 "  # cut: a quote, 'at' points at the line
+                      f"({tok}/{tok + raw}곳). 기존 색 변수를 쓴다" + (f" (같은 값: {', '.join(same[:5])})" if same else ""),  # cut: the count is stated
+                      [f"{name}: {v}" for v, name in list(by_value.items())[:3]]))  # cut: examples of the product's colour variables
+    return out
+
+
 def _dup_inline_style(now: dict, before: dict, touched: set) -> list[dict]:
     """기존 화면 틀에 (값이 정해진) 인라인 style 이 하나도 없는데 새로 씀."""
     screens = [r for r in before if r not in touched and r.lower().endswith(SCREEN_EXTS)]
@@ -3346,15 +3470,17 @@ def _page_overrides(now: dict, before: dict, touched: set) -> list[dict]:
     return out
 
 
-def duplicates(target: Path, base: dict, since: float | None = None, git_base: str | None = None, limit: int = 40) -> list[dict]:
+def duplicates(target: Path, base: dict, since: float | None = None, git_base: str | None = None, limit: int | None = None) -> list[dict]:
     """이번 작업이 이미 있는 것을 다시 만든 곳 [{at: '파일:줄', summary, evidence: [기존 것 '파일:줄 …'], kind: 'reuse'}].
     base: 원래 소스 기록 (shared_edits 와 같다). git_base: 작업을 시작한 커밋 — 기록에 없는 번역 json·properties 의 원래 내용.
     since: 기록한 시각 — 기록에 없어도 그 전부터 그대로 있던 파일은 원래 것."""
     t = Path(target).resolve()
     if not base:
         return []
-    paths = src_files(t)
-    now = {rel: _read(p) for rel, p in paths.items()}
+    paths = src_files(t, limit=None)
+    now: dict[str, str] = {}
+    for rel, p in paths.items():  # every file is in the reference pool — a cap of 6000 hid an existing part in a big repo
+        now[rel] = _read(p)
     git_files = None
     if git_base:
         prefix = (_git(t, "rev-parse", "--show-prefix") or "").strip()
@@ -3362,7 +3488,7 @@ def duplicates(target: Path, base: dict, since: float | None = None, git_base: s
         if listed is not None:
             git_files = {x[len(prefix):] for x in listed.splitlines() if x.startswith(prefix)}
     before: dict[str, str] = {}
-    changed, new = set(), set()
+    changed, new, unknown = set(), set(), set()
     for rel, text in now.items():
         state, old = _before_state(t, rel, text, base, since, git_base, git_files)
         if state == "same":
@@ -3372,19 +3498,27 @@ def duplicates(target: Path, base: dict, since: float | None = None, git_base: s
             changed.add(rel)
         elif state == "new":
             new.add(rel)
+        elif rel in base:
+            unknown.add(rel)  # a recorded file that changed, with no old text anywhere — not checked, said below
     touched = changed | new
-    if not touched:
+    if not touched and not unknown:
         return []
     out: list[dict] = []
     for fn in (lambda: _dup_catalog(now, before, touched), lambda: _dup_namespace(now, before, touched),
                lambda: _dup_functions(now, before, touched), lambda: _dup_classes(t, now, before, touched),
                lambda: _dup_inline_style(now, before, touched), lambda: _dup_lists(now, before, touched),
-               lambda: _dup_css_rules(now, before, touched),
-               lambda: _dup_whitespace(now, before, changed), lambda: _page_overrides(now, before, touched)):
-        out += fn()
+               lambda: _dup_css_rules(now, before, touched), lambda: _dup_colors(now, before, touched),
+               lambda: _dup_whitespace(now, before, changed), lambda: _page_overrides(now, before, touched),
+               # the product's copy tone, screen language and catalogs: new copy that does not match them (core/copytone.py)
+               lambda: copytone.check(now, before, touched, _is_catalog, catalog_entries, _added_lines, UI_EXTS)):
+        out += fn() if touched else []
+    for rel in sorted(unknown):
+        out.append({"at": rel, "summary": f"{rel} 이 바뀌었는데 원래 내용을 기록에서도 git 에서도 찾지 못해 이미 있는 것을 다시 만들었는지 "
+                                          "확인하지 못했다 — 바꾼 부분을 직접 보고 까닭을 남긴다", "evidence": [], "kind": "reuse", "unchecked": True})
     seen, uniq = set(), []
     for f in out:
         if (f["at"], f["summary"]) not in seen:
             seen.add((f["at"], f["summary"]))
             uniq.append(f)
-    return uniq[:limit]
+    # every finding by default — the gate reads this list; a display caps it itself and says the total
+    return uniq if limit is None else uniq[:limit]
