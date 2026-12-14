@@ -14,15 +14,14 @@ import re
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
+from beom_workbench.common import fswalk
 
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build", "target", ".next", ".idea", ".vscode", "__pycache__",
              ".gradle", "out", "bin", "obj", ".beom", "test", "tests"}
 CONFIG_RX = re.compile(r"^(application|bootstrap)([-_.][\w.-]+)?\.(ya?ml|properties)$|^\.env(\.[\w.-]+)?$", re.I)
-FILES_MAX = 400
-DEPTH_MAX = 7
-ROWS_MAX = 200
-CELL_MAX = 200
-TIMEOUT_SEC = 20
+ROWS_MAX = 200  # limit: rows one read-only query returns (truncated is reported) — a guard on the person's database and the reply size
+CELL_MAX = 200  # limit: characters shown per cell (shown with …) — a display cut; the agent narrows the query to read a long value
+TIMEOUT_SEC = 20  # limit: the database's own statement timeout — a guard so an agent's query cannot hold the person's database
 CONNECT_SEC = 8
 
 # 운영으로 보이는 접속 — 이름(프로필·호스트·DB 이름)에 이 말이 있으면 열지 않는다 (사실로만 본다)
@@ -158,28 +157,18 @@ class Found(list):
 
 
 def _config_files(roots: list[Path], partial: list[str] | None = None) -> list[Path]:
-    """Config files under the roots (depth and count bounded). Where the bounds cut the search is appended to `partial`."""
+    """Every config file under the roots (dependency and hidden folders skipped). No depth or count cap — a cap of 7 levels / 400
+    files left a deep module's datasource unfound. `partial` stays for callers (nothing is cut here)."""
     out: list[Path] = []
-    deep: list[str] = []
     for root in roots:
         root = Path(root)
         if not root.is_dir():
             continue
-        base_depth = len(root.parts)
-        for dirpath, dirs, names in os.walk(root):
+        for dirpath, dirs, names in fswalk.os_walk(root):
             dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
-            if len(Path(dirpath).parts) - base_depth >= DEPTH_MAX:
-                deep += [(Path(dirpath) / d).as_posix() for d in dirs]
-                dirs[:] = []
             for n in sorted(names):
                 if CONFIG_RX.match(n):
                     out.append(Path(dirpath) / n)
-                    if len(out) >= FILES_MAX:
-                        if partial is not None:
-                            partial.append(f"설정 파일을 {FILES_MAX}개까지만 봤다 — {Path(dirpath).as_posix()} 다음 폴더부터는 찾지 않았다")
-                        return out
-    if deep and partial is not None:
-        partial.append(f"{DEPTH_MAX}단계보다 깊은 폴더 {len(deep)}곳은 찾지 않았다 (예: {', '.join(deep[:3])})")
     return out
 
 

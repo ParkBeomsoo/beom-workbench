@@ -102,14 +102,14 @@ def _unexpected(name: str, e: Exception):
             inbox.log(settings, rid, "tool_error", tool=name, error=f"{type(e).__name__}: {e}"[:500], where=tail)
         except Exception:  # noqa: BLE001 — 기록을 못 남겨도 오류는 그대로 넘긴다
             pass
-    return ToolError("internal", f"{name} 실행 중 오류 — {type(e).__name__}: {e}"[:800],
-                     recovery="오류 글로 까닭을 보고 고친 뒤 다시 부른다 (까닭을 모른 채 같은 호출을 되풀이하지 않는다 — 시간 초과처럼 "
+    return ToolError("internal", f"{name} 실행 중 오류, {type(e).__name__}: {e}"[:800],
+                     recovery="오류 글로 까닭을 보고 고친 뒤 다시 부른다 (까닭을 모른 채 같은 호출을 되풀이하지 않는다. 시간 초과처럼 "
                               "일시적인 오류면 한 번 다시 불러도 된다). 고칠 수 없는 툴킷 오류면 이 확인을 하지 못한 까닭을 인계 risks 에 적는다")
 
 
 _INFLIGHT: dict = {"n": 0, "tool": "", "beat": None, "wake": __import__("threading").Event()}
 _INFLIGHT_LOCK = __import__("threading").Lock()
-BUSY_BEAT_SEC = 60  # the runner treats a mark older than 10 minutes as left behind by a dead tool server
+BUSY_BEAT_SEC = 60  # how often the mark's activity sample is refreshed; a mark whose process is gone is left over (runner checks the pid)
 
 
 def _in_flight(name: str, delta: int) -> None:
@@ -126,7 +126,7 @@ def _in_flight(name: str, delta: int) -> None:
     mark = inbox.run_dir(settings, rid) / "toolkit_busy.json"
 
     def beat():
-        while True:
+        while True:  # bound: ends when the last in-flight tool call of this server finishes
             with _INFLIGHT_LOCK:
                 if _INFLIGHT["n"] <= 0:
                     _INFLIGHT["beat"] = None
@@ -136,8 +136,14 @@ def _in_flight(name: str, delta: int) -> None:
                         pass
                     return
                 tool = _INFLIGHT["tool"]
+            from beom_workbench.common import liveness
+            # what the tool server (and the engines, agents and builds it started) is doing — the runner tells working from stuck
+            # by whether this moves, instead of putting a time limit on long tools
+            act = liveness.sample(os.getpid())
             try:
-                mark.write_text(json.dumps({"tool": tool, "at": time.strftime("%Y-%m-%dT%H:%M:%S")}), encoding="utf-8")
+                mark.write_text(json.dumps({"tool": tool, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "pid": os.getpid(),
+                                            "born": liveness.born(os.getpid()),
+                                            **({"activity": act} if act else {})}), encoding="utf-8")
             except OSError:
                 pass
             _INFLIGHT["wake"].wait(BUSY_BEAT_SEC)  # woken at once when the last call ends — the mark goes now, not up to a beat later

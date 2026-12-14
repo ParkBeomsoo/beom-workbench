@@ -21,9 +21,9 @@ from beom_workbench.config import Settings
 from beom_workbench.core import evidence, ledger
 from beom_workbench.core import project as project_mod
 
+
 KINDS = {"extend", "modify", "replace", "config", "remove"}
 STATUSES = {"planned", "applied", "dropped"}
-MAX_NAME_HITS = 200
 
 
 def _now() -> str:
@@ -198,7 +198,7 @@ def impact(conn, proj: dict, targets: list[str], depth: int = 4, verify: bool = 
     if verify and pool is not None:
         from beom_workbench.core import engines
 
-        for s in seeds[:10]:
+        for s in seeds:  # every target — a cap of 10 left the rest graph-only (each call answers; slow is not stuck)
             try:
                 lines = evidence.read_lines(proj, s["path"])
                 pos = _name_column(lines, s)
@@ -275,11 +275,15 @@ def impact(conn, proj: dict, targets: list[str], depth: int = 4, verify: bool = 
             gaps.append({"symbol_id": s["id"], "name": s["name"],
                          "note": "호출자 0건 (구조 지도·인터페이스 기준) — 진입점·동적 호출·외부 사용일 수 있음. verify=True(LSP) 또는 이름 후보 확인"})
 
+    poss = [p for p in possible if p["category"] != "test"]
     return {
         "targets": [_brief_sym(s) for s in seeds], "notes": notes,
         "impacted": sorted((_brief(v) for v in impacted.values() if v["depth"] > 0), key=lambda x: (x["depth"], x["path"])),
-        "module_level_callers": module_callers[:100],
-        "possible_callers": [p for p in possible if p["category"] != "test"][:100],
+        "module_level_callers": module_callers,  # all — a cut at 100 dropped the rest with only a count
+        "possible_callers": poss[:100],
+        **({"possible_callers_total": len(poss),
+            "possible_callers_note": f"이름 일치 후보 {len(poss)}개 중 앞 100개만 실었다 — 나머지는 impacted(via=name) 에 있다"}
+           if len(poss) > 100 else {}),
         "features": feats, "tests": tests,
         "units": sorted({v["symbol"]["unit_id"] for v in impacted.values() if v["symbol"].get("unit_id")}),
         "claims_to_recheck": claims, "customizations": customs, "extension_points_nearby": xps,
@@ -329,9 +333,7 @@ def _name_hits(conn, proj, seeds, by_path, impacted, categories) -> list[dict]:
                 out.append({"symbol_id": enc["id"] if enc else None, "name": enc["name"] if enc else None, "path": path,
                             "line": i, "category": categories.get(path), "matches": s["name"], "from": s["id"],
                             "level": "L0", "confidence": "name-match"})
-                if len(out) >= MAX_NAME_HITS:
-                    return out
-    return out
+    return out  # every place found — a cut at 200 hid the rest of the impact without a word
 
 
 def _brief_sym(s: dict) -> dict:

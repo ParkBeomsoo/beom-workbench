@@ -19,6 +19,7 @@ from pathlib import Path
 
 from beom_workbench.common.response import ToolError
 from beom_workbench.common.listing import upto as _upto  # noqa: E402
+from beom_workbench.common import fswalk
 
 
 DOCS = {
@@ -240,7 +241,7 @@ def sources(target_root: str | Path, limit: int = 3000) -> dict:
     docs, code, n = [], [], 0
     if not root.is_dir():
         return {"docs": docs, "code": code, "truncated": False}
-    for d, dirs, names in os.walk(root):
+    for d, dirs, names in fswalk.os_walk(root):
         dirs[:] = [x for x in dirs if x not in SRC_SKIP and not x.startswith(".")]
         for name in names:
             n += 1
@@ -900,7 +901,7 @@ def screens(target_root: str | Path, files: list[str] | None = None, mobile: boo
     d = folder(target_root)
     wf = d / "wireframes"
     if not wf.is_dir():
-        raise ToolError("not_found", "와이어프레임 폴더가 없음 — .beom/brief/wireframes/S1-이름.html 로 먼저 쓴다")
+        raise ToolError("not_found", "와이어프레임 폴더가 없음: .beom/brief/wireframes/S1-이름.html 로 먼저 쓴다")
     picks = sorted(p for p in wf.glob("*.html") if p.is_file() and not p.is_symlink())
     if files:
         want = {Path(f).name for f in files}

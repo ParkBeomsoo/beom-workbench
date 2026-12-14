@@ -15,6 +15,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
+from beom_workbench.core import procjob  # long or cold commands: no clock, judged by activity
 
 DEFAULT_DISTRO = "beom-sandbox"  # 설정이 만드는 WSL 배포판 이름
 _cache: tuple[float, Engine | None] | None = None
@@ -59,7 +60,7 @@ def _native() -> Engine | None:
     if not docker:
         return None
     try:
-        v = _version_ok(subprocess.run([docker, "info", "--format", "{{.ServerVersion}}"], capture_output=True, timeout=20))
+        v = _version_ok(procjob.run_live([docker, 'info', '--format', '{{.ServerVersion}}']))
     except (OSError, subprocess.TimeoutExpired):
         return None
     return Engine("docker", (docker,), version=v) if v else None
@@ -69,7 +70,7 @@ def wsl_distros() -> list[str]:
     if os.name != "nt" or not shutil.which("wsl"):
         return []
     try:
-        proc = subprocess.run(["wsl", "-l", "-q"], capture_output=True, timeout=20)
+        proc = procjob.run_live(['wsl', '-l', '-q'])
     except (OSError, subprocess.TimeoutExpired):
         return []
     text = proc.stdout.replace(b"\x00", b"").decode("utf-8", "replace")  # wsl.exe 는 UTF-16 으로 출력
@@ -82,13 +83,13 @@ def _wsl(distro: str) -> Engine | None:
     prefix = ("wsl", "-d", distro, "-u", "root", "--", "docker")
     for attempt in range(2):
         try:
-            v = _version_ok(subprocess.run([*prefix, "info", "--format", "{{.ServerVersion}}"], capture_output=True, timeout=60))
+            v = _version_ok(procjob.run_live([*prefix, 'info', '--format', '{{.ServerVersion}}']))
         except (OSError, subprocess.TimeoutExpired):
             v = None
         if v:
             return Engine("wsl", prefix, distro=distro, version=v)
         if attempt == 0:  # 배포판이 막 깨어나 서비스가 아직 안 떴을 수 있음
-            subprocess.run(["wsl", "-d", distro, "-u", "root", "--", "systemctl", "start", "docker"], capture_output=True, timeout=60)
+            procjob.run_live(['wsl', '-d', distro, '-u', 'root', '--', 'systemctl', 'start', 'docker'])
             time.sleep(2)
     return None
 

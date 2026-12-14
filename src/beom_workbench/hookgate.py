@@ -278,6 +278,25 @@ def user_only(home: str, run: dict, tool: str, tool_input: dict) -> tuple[str | 
     return None, f"{label} — 사용자만 정하는 일이라 그때마다 사용자에게 묻는다"
 
 
+def _hash_many(shadow: Path, root: Path, files: list[str]) -> dict[str, str]:
+    """Blob ids of the given work-tree files with one git process per chunk instead of one per file.
+    If a chunk fails (a file vanished between the listing and the hash), that chunk falls back to one call per file."""
+    from beom_workbench.core.checkpoints import _git
+    out: dict[str, str] = {}
+    for i in range(0, len(files), 100):
+        part = files[i:i + 100]
+        proc = _git(shadow, root, "hash-object", "--", *part, check=False)
+        ids = proc.stdout.split() if proc.returncode == 0 else []
+        if len(ids) == len(part):
+            out.update(zip(part, ids))
+            continue
+        for rel in part:
+            one = _git(shadow, root, "hash-object", "--", rel, check=False)
+            if one.returncode == 0 and one.stdout.strip():
+                out[rel] = one.stdout.strip()
+    return out
+
+
 def after_shell(home: str, run: dict, tool: str) -> str | None:
     """셸 명령 직후 — 승인 안 된 공통 부품이 지난 체크포인트와 달라졌으면(셸·스크립트로 고쳤으면) 그 상태로 되돌리고 까닭을 돌려준다.
     편집 도구는 편집 전에 묻지만 셸로 쓴 것은 그 확인을 지나지 않는다 (Claude Code 도 문서에 그렇게 적는다)."""
@@ -294,16 +313,14 @@ def after_shell(home: str, run: dict, tool: str) -> str | None:
         return None
     tree = _git(shadow, root, "ls-tree", "HEAD", "--", *locked, check=False)
     want = {line.split("	", 1)[1]: line.split()[2] for line in tree.stdout.splitlines() if "	" in line}
-    changed = []
-    for rel in locked:
-        if rel not in want:
-            continue
-        now = _git(shadow, root, "hash-object", "--", rel, check=False).stdout.strip() if (root / rel).is_file() else ""
-        if now != want[rel]:
-            _git(shadow, root, "checkout", "-q", "HEAD", "--", rel, check=False)
-            changed.append(rel)
+    tracked = [rel for rel in locked if rel in want]
+    files = [rel for rel in tracked if (root / rel).is_file()]
+    now = _hash_many(shadow, root, files)
+    changed = [rel for rel in tracked if now.get(rel, "") != want[rel]]
     if not changed:
         return None
+    for i in range(0, len(changed), 100):  # one checkout for all reverted parts (chunked for the command-line limit)
+        _git(shadow, root, "checkout", "-q", "HEAD", "--", *changed[i:i + 100], check=False)
     return ("승인 안 된 기존 공통 부품을 셸 명령으로 바꿔 원래대로 되돌렸다: " + ", ".join(changed[:6]) +
             " — 다른 화면들이 쓰는 부품이다. 고쳐야 하면 계획의 shared_changes 로 신고해 사용자 승인을 받고 편집 도구로 고친다.")
 

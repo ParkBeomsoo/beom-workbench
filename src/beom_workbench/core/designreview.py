@@ -16,8 +16,6 @@ from pathlib import Path
 PASS = 7   # 숙련 디자이너의 작업 — 구조가 과업을 위해 짜여 있고 상태·마감까지 끝남
 FLOOR = 6  # 구조 기준(과업·초점·절제·상태)은 하나라도 이 아래면 통과가 아니다 — 평균이 넘어도 (실험: 개념은 좋지만 관리 화면 틀에
            # 색만 입힌 시안이 평균 7점을 받았고, 맥락 없는 비평가는 같은 시안을 4.5~6점으로 봤다 — 취향 점수가 구조의 결함을 가렸다)
-MAX_ROUNDS = 3  # 시안 리뷰 횟수 상한 — 리뷰 -> 한 번 고침 -> 다시 리뷰가 보통이고, 리뷰 뒤에 또 고친 시안의 리뷰까지 이만큼에서 멈춘다
-                # (점수는 계획 카드에 그대로 보여 사용자가 판단한다)
 
 # 리뷰는 세 가지 — 브랜드 보드(방향), 구조 초안(흑백 와이어프레임), 화면. 평가 기준만 적는다 — 예시·고침 예를 적으면 모든 결과가 그쪽으로
 # 쏠렸다 (실험: 고침 예로 든 배치가 리뷰마다 되풀이되었다)
@@ -216,8 +214,7 @@ def rank_blind(settings, run_: dict, task: str, items: list[dict], bench: list[d
         for n, it in names.items():
             shutil.copyfile(root / it[2], folder / f"{n}.png")
         lines = "\n".join(f"- {n}: {(folder / f'{n}.png').as_posix()}" for n in names)
-        out = review._run(settings, judge_run, RANK_PROMPT.format(screens=lines),  # a stalled judge is retried inside
-                          max_turns=review.MAX_TURNS + len(pool))
+        out = review._run(settings, judge_run, RANK_PROMPT.format(screens=lines))  # a stalled judge is retried inside
         rank = None
         for j in _objects(out.get("text") or ""):
             if isinstance(j, dict) and isinstance(j.get("ranking"), list):
@@ -290,12 +287,6 @@ def _views(look: dict, kind: str) -> list[tuple[str, list[str]]]:
 def look_views(look: dict, kind: str = "screen") -> list[tuple[str, str]]:
     """시안 하나에서 리뷰어가 열 그림 — (이름, 경로들). 기준표가 전체를 보라는 너비는 끝까지 이은 조각 (첫 조각이 첫 화면이다), 아니면 첫 화면."""
     return [(name, ", ".join(paths)) for name, paths in _views(look, kind)]
-
-
-def review_images(looks: list[dict], refs: list[dict], bench: list[dict] | None, kind: str = "screen") -> int:
-    """리뷰어가 열 그림의 수 — 턴 한도를 이만큼 늘린다 (그림 한 장에 한 턴을 쓸 수 있다)."""
-    n = sum(len(paths) for x in looks for _, paths in _views(x, kind))
-    return n + len(refs or []) + len(bench or [])
 
 
 def build_prompt(request: str, looks: list[dict], refs: list[dict], kind: str = "screen", bench: list[dict] | None = None,
@@ -504,7 +495,7 @@ def run(settings, run_: dict, request: str, looks: list[dict], refs: list[dict],
     prompt = build_prompt(request, looks, refs, kind, bench, fixed, root=run_.get("target_root"), noted=noted, guide=guide, prior=prior)
     # 멈춘 호출을 오래 기다리고 실패하면 앞의 디자이너 작업(수십 분)이 함께 버려진다 (실험: 브랜드 리뷰가 한 번 멈춰 17분의 작업을 잃었고
     # 같은 리뷰를 다시 돌리니 44초에 끝났다) — review._run 이 출력이 멈추면 끊고 한 번 더 시도한다. 일하는 중인 느린 리뷰어는 끊지 않는다
-    out = review._run(settings, run_, prompt, max_turns=review.MAX_TURNS + review_images(looks, refs, bench, kind))
+    out = review._run(settings, run_, prompt)
     # review._run 은 코드 리뷰 결과(findings)를 읽는다 — 디자인 리뷰는 원문을 다시 읽어야 해서 원문을 함께 받게 했다
     text = out.get("text") or ""
     found = parse(text, kind)

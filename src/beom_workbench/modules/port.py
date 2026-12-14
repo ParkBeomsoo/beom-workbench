@@ -37,7 +37,7 @@ def _own_port(project_id: str, port_id: str | None) -> None:
     except (ToolError, OSError, KeyError):
         return
     if run.get("port_id") and (port_id != run["port_id"] or (project_id and project_id != run.get("project_id"))):
-        raise ToolError("invalid_request", f"이 실행의 원장은 project_id={run.get('project_id')} port_id={run['port_id']} 이다 — "
+        raise ToolError("invalid_request", f"이 실행의 원장은 project_id={run.get('project_id')} port_id={run['port_id']} 이다. "
                         "다른 원장은 쓰지 않는다 (새 원장을 만들지 않고 이 원장의 요구사항·케이스를 고친다)",
                         recovery=f"project_id={run.get('project_id')}, port_id={run['port_id']} 로 다시 부른다")
 
@@ -293,7 +293,7 @@ def wb_port_verify(project_id: str, port_id: str, target_url: str | None = None,
     for side_cmd, side_url, name in ((target_cmd, target_url, "target"), (source_cmd, source_url, "source")):
         if side_cmd and not side_url:
             # 묻기 전에 돌려보낸다 — 주소 없는 서버 명령은 검증할 수 없어, 승인 카드만 하나 더 뜨고 실패한다
-            raise ToolError("invalid_request", f"{name}_cmd 는 검증용 서버를 띄우는 명령 — {name}_url 과 함께 쓴다",
+            raise ToolError("invalid_request", f"{name}_cmd 는 검증용 서버를 띄우는 명령, {name}_url 과 함께 쓴다",
                             recovery=f'CLI 프로그램이면 {name}_cli 에 명령을 넣는다 (예: {name}_cli="python -m mytool"). '
                                      f'서버면 {name}_url="http://127.0.0.1:{{port}}" 를 함께 준다')
     _own_port(project_id, port_id)

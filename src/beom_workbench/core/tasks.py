@@ -19,11 +19,15 @@ import sys
 from pathlib import Path
 
 from beom_workbench.common.response import ToolError
+from beom_workbench.common import fswalk
+from beom_workbench.core import procjob  # long or cold commands: no clock, judged by activity
 
 TASKS = ("test", "typecheck", "build", "lint", "format")
 # 프로젝트가 정해 둔 포매터 설정 — 있을 때만 형식 검사를 돌린다 (설정 없는 프로젝트에 툴킷이 형식을 강요하지 않는다)
 _PRETTIER = (".prettierrc", ".prettierrc.json", ".prettierrc.js", ".prettierrc.cjs", ".prettierrc.mjs", ".prettierrc.yaml", ".prettierrc.yml",
-             ".prettierrc.toml", "prettier.config.js", "prettier.config.cjs", "prettier.config.mjs")
+             ".prettierrc.toml", ".prettierrc.json5", ".prettierrc.ts", ".prettierrc.mts", ".prettierrc.cts",
+             "prettier.config.js", "prettier.config.cjs", "prettier.config.mjs", "prettier.config.ts", "prettier.config.mts",
+             "prettier.config.cts")  # every name prettier reads its settings from
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _SAFE_PATH = re.compile(r"^(?!.*\.\.)(?![\\/])(?![A-Za-z]:)[\w.\-/\\]+$")
 _SAFE_NAME = re.compile(r"^[\w .:\-\[\]]{1,120}$")
@@ -73,7 +77,7 @@ def missing_generated(root: Path) -> list[str]:
             continue
         rel = p.relative_to(root.resolve()).as_posix()
         try:
-            ign = subprocess.run(["git", "-C", str(root), "check-ignore", "-q", "--no-index", rel], capture_output=True, timeout=30)
+            ign = procjob.run_live(['git', '-C', str(root), 'check-ignore', '-q', '--no-index', rel])
         except subprocess.TimeoutExpired:
             continue
         if ign.returncode == 0:
@@ -100,6 +104,27 @@ def _typegen_note(root: Path) -> str | None:
     return (f"tsconfig 가 가리키는 생성 파일이 없다: {', '.join(left[:5])} (git 이 무시하는 파일 — 프레임워크가 개발 서버·빌드 때 만든다). "
             "이 파일이 없어 나는 타입 오류는 이번 변경과 상관없을 수 있다 — 그 프레임워크의 타입 생성 명령으로 만들거나, 원래 폴더에서 같은 "
             "검사가 통과하는지 견주어 이번 변경에서 난 오류만 고친다")
+
+
+def _flake8_config(root: Path) -> bool:
+    if (root / ".flake8").is_file():
+        return True
+    for n in ("setup.cfg", "tox.ini"):
+        try:
+            if "[flake8" in (root / n).read_text(encoding="utf-8", errors="replace"):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _plain_eslint(script: str | None) -> bool:
+    """no lint script, or one that only runs eslint — then eslint on the changed files is the same check (same config)."""
+    return not script or bool(re.fullmatch(r"\s*eslint(\s+[^&|;]*)?\s*", str(script)))
+
+
+# the names teams give a script that checks formatting without rewriting files (a script named otherwise was never run)
+FORMAT_CHECK_SCRIPTS = ("format:check", "check:format", "prettier:check", "lint:format", "fmt:check", "lint:prettier", "format-check")
 
 
 def _scripts(root: Path) -> dict:
@@ -132,6 +157,11 @@ def command(root: Path, kind: str, task: str, paths: list[str], name: str) -> st
     코드 5)으로 실패해, 테스트를 요청받지 않은 프로젝트도 에이전트가 테스트를 만들어야 통과했다."""
     from beom_workbench.core import layout
     root = Path(root)
+    if kind == "node" and task == "lint" and not _plain_eslint((_scripts(root)).get("lint")):
+        # the team's own lint script (eslint plus stylelint, next lint, …) is the lint: run it whole whatever changed — the gate
+        # holds only failures that name a changed file. Running bare eslint on the changed scripts skipped the rest of it, and a
+        # change to .css only was never linted
+        return _pm_run(root, "lint", [])
     if task in ("lint", "format") and paths:  # 그 도구가 읽는 파일만 (ruff 에 .js 를, eslint 에 .md 를 주면 오류가 난다)
         keep = {("python", "lint"): (".py",), ("python", "format"): (".py",),
                 ("node", "lint"): (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte")}.get((kind, task))
@@ -179,8 +209,9 @@ def command(root: Path, kind: str, task: str, paths: list[str], name: str) -> st
         if task == "lint" and _bin(root, "eslint"):
             return "eslint ."
         if task == "format":
-            if sc.get("format:check"):
-                return _pm_run(root, "format:check", [])
+            check = next((n for n in FORMAT_CHECK_SCRIPTS if sc.get(n)), None)
+            if check:
+                return _pm_run(root, check, [])
             pj = {}
             try:
                 pj = json.loads((root / "package.json").read_text(encoding="utf-8-sig"))
@@ -201,6 +232,8 @@ def command(root: Path, kind: str, task: str, paths: list[str], name: str) -> st
             return f"{py} -m mypy ."
         if task == "lint" and (bin_dir / ("ruff.exe" if os.name == "nt" else "ruff")).is_file():
             return f"{py} -m ruff check " + (p or ".")
+        if task == "lint" and (bin_dir / ("flake8.exe" if os.name == "nt" else "flake8")).is_file() and _flake8_config(root):
+            return f"{py} -m flake8 " + (p or ".")  # the project's flake8, when it set one up and has no ruff
         if task == "format":
             try:
                 cfg = (root / "pyproject.toml").read_text(encoding="utf-8")
@@ -379,7 +412,8 @@ def permit_build(settings, run: dict | None, keys: list[str], summary: str, tool
 
 
 def run_task(settings, run: dict, task: str, *, path: str = "", paths: list[str] | None = None, name: str = "",
-             timeout: int = 600) -> dict:
+             timeout: int | None = None) -> dict:
+    """timeout: an old argument, not used — a task runs while it works and is ended only when stalled (procjob.run_live)."""
     from beom_workbench.core import deps, inbox
     if task not in TASKS:
         raise ToolError("invalid_request", f"task 는 {', '.join(TASKS)} 중 하나")
@@ -432,7 +466,7 @@ def run_task(settings, run: dict, task: str, *, path: str = "", paths: list[str]
                         "다시 묻지 말고, 빌드 없이 할 수 있는 만큼 한 뒤 남은 확인(빌드·테스트)을 인수인계의 risks 에 적는다"}
     before = deps.junk(base)
     files_before = _tracked_files(base) if task == "test" else None
-    results = missing + _execute(settings, run, root, plan, timeout)
+    results = missing + _execute(settings, run, root, plan)
     cleaned = deps.clean_junk(base, before)
     left = _drop_test_leftovers(base, files_before) if files_before is not None else []
     if left and run is not None:
@@ -456,8 +490,10 @@ _TEST_OUTPUT = re.compile(r"(^|/)(target|build|dist|bin|obj|out|coverage|htmlcov
 
 def _tracked_files(base: Path, limit: int = 20000) -> set[str] | None:
     out: set[str] = set()
-    for dirpath, dirs, names in os.walk(base):
-        dirs[:] = [d for d in dirs if d not in (".git", ".beom", "node_modules", ".venv", "venv", "target", "__pycache__")]
+    for dirpath, dirs, names in fswalk.os_walk(base):
+        # Folders whose files _drop_test_leftovers always discards (hidden tool folders, build output and caches) are not
+        # walked at all — the before/after listings stay the same for every file that can count, with far fewer entries.
+        dirs[:] = [d for d in dirs if not d.startswith(".") and not _TEST_OUTPUT.search(d + "/")]
         rel = Path(dirpath).relative_to(base).as_posix()
         out.update((f"{rel}/{n}" if rel != "." else n) for n in names)
         if len(out) > limit:
@@ -475,7 +511,8 @@ def _drop_test_leftovers(base: Path, before: set[str] | None) -> list[str]:
     new = [rel for rel in sorted(after - before)
            if not _TEST_OUTPUT.search(rel) and rel.split("/")[-1] not in LOCKFILES
            and not any(part.startswith(".") for part in rel.split("/")[:-1])]  # 숨은 폴더는 도구들의 자리
-    new = [rel for rel in new if not _git_ignored(base, rel)]  # 프로젝트가 무시하기로 한 것은 결과물에 섞이지 않는다
+    ignored = _git_ignored_many(base, new)
+    new = [rel for rel in new if rel not in ignored]  # 프로젝트가 무시하기로 한 것은 결과물에 섞이지 않는다
     stash = base / ".beom" / "test-leftovers"
     for rel in new:
         try:  # 지우지 않고 옮긴다 — 정상 산출물을 잘못 골랐어도 되찾을 수 있게
@@ -489,17 +526,28 @@ def _drop_test_leftovers(base: Path, before: set[str] | None) -> list[str]:
 
 
 def _git_ignored(base: Path, rel: str) -> bool:
+    return rel in _git_ignored_many(base, [rel])
+
+
+def _git_ignored_many(base: Path, rels: list[str]) -> set[str]:
+    """The given paths the project's git ignores — one `git check-ignore --stdin -z` for all of them, not one process per file.
+    Exit 1 means none is ignored; 128 (not a repository, bad path) means nothing is known to be ignored."""
+    if not rels:
+        return set()
     try:
-        r = subprocess.run(["git", "check-ignore", "-q", rel], cwd=base, capture_output=True, timeout=20)
-        return r.returncode == 0
+        r = procjob.run_live(['git', '-c', 'core.quotepath=false', 'check-ignore', '--stdin', '-z'], cwd=base, input='\x00'.join(rels).encode('utf-8') + b'\x00')
     except (OSError, subprocess.SubprocessError):
-        return False
+        return set()
+    if r.returncode != 0:
+        return set()
+    return {p for p in r.stdout.decode("utf-8", "replace").split("\0") if p}
 
 
 TOOL_OF = {"node": "node", "rust": "cargo", "go": "go", "maven": "java", "gradle": "java", "dotnet": "dotnet", "python": "python"}
 INSTALL_NOW = "툴킷이 지금 설치 (권장)"
 INSTALLED = "직접 설치했습니다 — 계속"
 DECLINED = "설치하지 않음 — 빌드 없이 마무리 (완료로 보지 않음)"
+USE_OTHER = "이 PC 에 있는 다른 버전으로 진행 (결과가 다를 수 있음 — 인수인계에 적음)"
 
 
 def ensure_tools(settings, run: dict | None, plan: list[tuple]) -> tuple[list[tuple], list[dict]]:
@@ -549,8 +597,8 @@ def ensure_tools(settings, run: dict | None, plan: list[tuple]) -> tuple[list[tu
         return toolchains.installed(tool) if tool in toolchains.FETCH else None
     for tool in sorted(missing):
         if run is None or tool in (inbox.load_run(settings, run["id"]).get("tools_declined") or []):
-            if other_version(tool):
-                missing.discard(tool)  # 이미 거절했다 — 있는 버전으로 (경고는 처음 거절할 때 남겼다)
+            if other_version(tool) and (run is None or tool in (inbox.load_run(settings, run["id"]).get("tools_use_other") or [])):
+                missing.discard(tool)  # 사용자가 고른 대로(묻는 사람이 없으면 그대로) 있는 버전으로 — 경고는 처음 고를 때 남겼다
             continue
         spec, where = spec_of(tool)
         name = toolchains.NAMES.get(tool) or prereqs.TOOLS[tool][0]
@@ -564,17 +612,19 @@ def ensure_tools(settings, run: dict | None, plan: list[tuple]) -> tuple[list[tu
             how = "python.org 에서 그 버전을 설치하거나 py 런처로 고른다 (툴킷이 파이썬 자체는 받지 않음)"
         else:
             how = prereqs.install_command(tool) or "직접 설치"
-        lead = ""
-        for _ in range(3):  # 설치가 안 됐으면 두 번 더 묻고, 그래도 없으면 설치하지 않은 것으로 본다
+        lead, alt, choice = "", other_version(tool), ""
+        # asked again after each failed try, with what happened — the person decides when to stop (decline, or use the version this
+        # PC has); the toolkit does not give up after a count of its own and record a refusal the person never made
+        while True:  # bound: every pass waits for the person's answer; ends when the tool is found or they choose not to install
             ans = inbox.ask(settings, run["id"], "question", {
                 "apply": {"kind": "tool_choice", "tool": tool, "spec": spec},
                 "question": f"{lead}이 프로젝트를 빌드·테스트하려면 {name} 이(가) 필요한데 이 PC 에 맞는 것이 없습니다 ({why}). "
                             f"툴킷이 설치할까요? 방법: {how}" + (" — 패키지 약관에 동의하고 설치하며, 관리자 확인 창이 뜰 수 있습니다"
                                                             if sys.platform == "win32" and tool in ("cargo", "msvc", "openssl") else ""),
-                "choices": ([INSTALL_NOW] if tool != "python" else []) + [INSTALLED, DECLINED]})
+                "choices": ([INSTALL_NOW] if tool != "python" else []) + [INSTALLED] + ([USE_OTHER] if alt else []) + [DECLINED]})
             choice = ans.get("choice") or ""
             if choice == INSTALL_NOW:
-                inbox.log(settings, run["id"], "note", tone="", text=f"{name} 을(를) 설치하는 중입니다 — {how}")
+                inbox.log(settings, run["id"], "note", tone="", text=f"{name} 을(를) 설치하는 중입니다. {how}")
                 if tool in toolchains.FETCH:
                     res = toolchains.fetch(tool, spec or "lts")
                 else:
@@ -588,21 +638,23 @@ def ensure_tools(settings, run: dict | None, plan: list[tuple]) -> tuple[list[tu
             toolchains.forget()
             if ready(tool):
                 missing.discard(tool)
-                inbox.log(settings, run["id"], "note", tone="", text=f"{name} 설치를 확인했습니다 — 이어서 빌드·테스트합니다")
+                inbox.log(settings, run["id"], "note", tone="", text=f"{name} 설치를 확인했습니다. 이어서 빌드·테스트합니다")
                 break
             err = res.get("error") if choice == INSTALL_NOW else None
             lead = (f"{name} 설치가 끝나지 않았습니다 ({err}). " if err else
                     f"아직 {name} 을(를) 찾지 못했습니다 (설치 뒤 새 PATH 를 못 읽었으면 앱을 다시 켜야 할 수 있습니다). ")
-        if tool in missing:
-            inbox.update_run(settings, run["id"], lambda r, t=tool: r.update(
-                tools_declined=list(dict.fromkeys((r.get("tools_declined") or []) + [t]))))
-            alt = other_version(tool)
-            if alt:
+        if tool in missing and choice in (DECLINED, USE_OTHER):  # the person's own choice — remembered so it is not asked again
+            inbox.update_run(settings, run["id"], lambda r, t=tool, other=choice == USE_OTHER: r.update(
+                tools_declined=list(dict.fromkeys((r.get("tools_declined") or []) + [t])),
+                **({"tools_use_other": list(dict.fromkeys((r.get("tools_use_other") or []) + [t]))} if other else {})))
+            if choice == USE_OTHER and alt:
                 missing.discard(tool)
                 inbox.log(settings, run["id"], "note", tone="warn",
-                          text=f"{name} 대신 이 PC 의 {alt} 로 빌드·테스트합니다 — 결과가 다를 수 있어 인수인계에 적습니다")
+                          text=f"{name} 대신 이 PC 의 {alt} 로 빌드·테스트합니다 (선택하신 대로): 결과가 다를 수 있어 인수인계에 적습니다")
             else:
-                inbox.log(settings, run["id"], "note", tone="warn", text=f"{name} 없이 진행합니다 — 빌드·테스트는 인수인계에 남은 확인으로 적습니다")
+                inbox.log(settings, run["id"], "note", tone="warn", text=f"{name} 없이 진행합니다. 빌드·테스트는 인수인계에 남은 확인으로 적습니다")
+        elif tool in missing:  # no answer (the card was closed without one) — not a refusal: asked again next time
+            inbox.log(settings, run["id"], "note", tone="warn", text=f"{name} 설치 질문에 답이 없어 이번에는 빌드·테스트 없이 진행합니다. 다음 확인 때 다시 묻습니다")
     keep = [p for p in plan if not (tools_of(p) & missing)]
     skipped = []
     for p in plan:
@@ -656,7 +708,7 @@ def ensure_command_tools(settings, run: dict | None, cmds: list[str | None]) -> 
 
 # what changes from one run of the same failure to the next: times, durations, addresses, hashes, process ids, ports, temp paths
 _RUN_NOISE = re.compile(r"\d+(?:\.\d+)?\s*(?:ms|s|secs?|seconds?|초|분)\b|\b\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?\b|0x[0-9a-fA-F]+"
-                        r"|\b[0-9a-f]{7,40}\b|\b(?:pid|port)\s*[=:]?\s*\d+|te?mp[\\/][^\s'\"]+", re.I)
+                        r"|\b[0-9a-f]{7,40}\b|\b(?:pid|port|seed)\s*[=:]?\s*\d+|te?mp[\\/][^\s'\"]+|\b\d{4}-\d{2}-\d{2}\b", re.I)
 
 
 def mentions(tail: str, files: list[str]) -> list[str]:
@@ -668,11 +720,13 @@ def mentions(tail: str, files: list[str]) -> list[str]:
 
 
 def fail_print(task: str, kind: str, out: str) -> str:
-    """Which failure this is — the end of the tool's output without what differs between two runs of the same failure. The
-    failed count, the names of the failing tests and the error lines stay, so a different failure gives a different print."""
+    """Which failure this is — the whole tool output without what differs between two runs of the same failure. The
+    failed count, the names of the failing tests and the error lines stay, so a different failure gives a different print.
+    The whole output, not its tail: two different failures often end with the same summary lines. The normalized lines are
+    sorted, so parallel runners that interleave the same lines in another order still give the same print."""
     import hashlib
-    lines = [ln.strip() for ln in _ANSI.sub("", out).replace("\r\n", "\n").splitlines() if ln.strip()][-40:]
-    body = "\n".join(_RUN_NOISE.sub("#", ln) for ln in lines)
+    lines = [ln.strip() for ln in _ANSI.sub("", out).replace("\r\n", "\n").splitlines() if ln.strip()]
+    body = "\n".join(sorted(_RUN_NOISE.sub("#", ln) for ln in lines))
     return hashlib.sha1(f"{task}|{kind}|{body}".encode("utf-8", "replace")).hexdigest()[:16]
 
 
@@ -719,7 +773,7 @@ def output_text(event: dict) -> str:
     return str(event.get("tail") or "")
 
 
-def _execute(settings, run: dict | None, root: Path, plan: list[tuple], timeout: int = 600, regression: bool = False) -> list[dict]:
+def _execute(settings, run: dict | None, root: Path, plan: list[tuple], regression: bool = False) -> list[dict]:
     """(종류, 작업, 명령[, 자리]) 를 차례로 — 자동 실행 중이면 격리 규칙대로 (Node 도구는 승인받아 격리 밖), 아니면 그냥."""
     from beom_workbench.core import inbox, port, sandbox
     results = []
@@ -738,18 +792,18 @@ def _execute(settings, run: dict | None, root: Path, plan: list[tuple], timeout:
                 results.append({"kind": kind, "task": task, "command": cmd, "ok": False, "skipped": True,
                                 "error": f"격리 밖 실행이 허용되지 않아 돌리지 않음 ({OUTSIDE_WHY[why]})"})
                 continue
-        t = max(10, min(int(timeout or 600), 1800))
-
         def go(out_of_box: bool) -> tuple[int, str]:
             if boxed and not out_of_box:  # 격리 안 — node --test 를 한 프로세스로 (그 node 가 받는 옵션만)
                 argv, shell, e = sandbox.wrap_argv(["cmd", "/d", "/c", cmd], run, cwd), False, sandbox.node_test_env(dict(env))
             else:  # 문자열 그대로 (목록으로 넘기면 따옴표가 \" 로 바뀌어 cmd 가 경로를 잘못 읽는다)
                 argv, shell, e = cmd, True, env
             try:
-                cp = port.run_tree(argv, shell=shell, cwd=str(cwd), timeout=t, env=e)
+                # a test suite or build may take hours and still be working — judged by what it does, not by a clock
+                cp = port.run_tree(argv, shell=shell, cwd=str(cwd), env=e, live=True)
                 return cp.returncode, (cp.stdout + cp.stderr).decode("utf-8", "replace")
             except subprocess.TimeoutExpired as ex:
-                return 124, ((ex.output or b"") + (ex.stderr or b"")).decode("utf-8", "replace") + f"\n({t}초 안에 끝나지 않아 멈춤)"
+                from beom_workbench.core import procjob
+                return 124, ((ex.output or b"") + (ex.stderr or b"")).decode("utf-8", "replace") + f"\n({procjob.stalled_text(ex)})"
         code, out = go(outside)
         if boxed and not outside and execenv.denied(code, out) and permit_outside(settings, run, cmd, why="denied"):
             # 격리 때문에 실패한 것 — 같은 허락으로 격리 밖에서 한 번 더 (도구마다 막히는 자리를 다 알 수 없다)

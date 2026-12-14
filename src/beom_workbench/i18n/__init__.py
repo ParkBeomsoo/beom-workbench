@@ -91,8 +91,23 @@ def _patterns(lang: str) -> list[tuple[re.Pattern, str]]:
             rx = re.escape(k)
             for i in range(10):
                 rx = rx.replace(re.escape("{%d}" % i), _SLOT)  # 빈 값도 맞게
-            out.append((re.compile("^" + rx + "$"), v))  # 자리표시자는 줄을 넘지 않는다 (여러 줄 글은 줄마다 따로)
-    out.sort(key=lambda p: -len(p[0].pattern))  # 긴(구체적인) 것부터
+            out.append((re.compile("^" + rx + "$"), v, len(re.sub(r"\{\d\}", "", k)), _loose_slots(k)))  # 자리표시자는 줄을 넘지 않는다
+    out.sort(key=lambda p: -p[2])  # 고정 글자가 많은(구체적인) 것부터 — 자리표시자가 많은 항목이 앞서지 않게 (화면 t() 와 같은 순서)
+    return [(rx, v, loose) for rx, v, _n, loose in out]
+
+
+_SLOT_DELIM = re.compile(r"[:：()（）「」『』'\"‘’“”\[\]<>—–·,，、/|=]")
+
+
+def _loose_slots(key: str) -> list[bool]:
+    """Slots with no delimiter beside them in the key ('요구사항 {0}', '{0}개') — meant for a short value; one that would take
+    several words left in Korean means the key is not this text (the screen's t() uses the same rule)."""
+    def ok(c: str) -> bool:
+        return not c or bool(_SLOT_DELIM.match(c))
+    out = []
+    for m in re.finditer(r"\{\d\}", key):
+        before, after = key[:m.start()].rstrip()[-1:], key[m.end():].lstrip()[:1]  # cut: the one character beside the slot
+        out.append(not (ok(before) and ok(after)))
     return out
 
 
@@ -103,24 +118,39 @@ def tr(text: str, lang: str) -> str:
     cat = catalog(lang)
     if text in cat:  # 앞뒤 공백까지 키인 문구 (예: 터미널 질문 끝의 ": ")
         return cat[text]
-    core = text.strip()
+    core = re.sub(r"^[\s·,—]+|[\s·,—]+$", "", text)  # 이어 붙인 글의 앞뒤 구분자는 키가 아니다
+    if not core:
+        return text
     if core in cat:
         return text.replace(core, cat[core])
-    for rx, v in _patterns(lang):
+    best, left = None, None
+    for rx, v, loose in _patterns(lang):
         m = rx.match(core)
-        if m:
-            out = v
-            for i, g in enumerate(m.groups()):
-                out = out.replace("{%d}" % i, tr(g, lang))
-            return text.replace(core, out)
-    for sep in _SEPS:  # 번역된 조각을 이어 붙인 글 — 줄 → 문장 → ' — ' → ' · ' 순으로 나눠 조각마다 (조각은 다시 통째로 먼저)
+        if not m:
+            continue
+        r, fits = v, True
+        for i, g in enumerate(m.groups()):
+            tg = tr(g, lang)
+            half = bool(_HANGUL.search(tg))  # a value goes in translated only when all of it is — half of it is worse than as written
+            if half and loose[i] and re.search(r"\s", g.strip()):
+                fits = False
+            r = r.replace("{%d}" % i, g if half else tg)
+        if fits:
+            best, left = r, len(_HANGUL.findall(r))
+            break
+    # 번역된 조각을 이어 붙인 글 — 나누는 법마다 해 보고 한글이 가장 적게 남는 것. 통째로 맞은 항목이 한글을 남겼을 때도
+    # 견주고, 같으면 통째로 맞은 항목 (조각은 다시 통째로 먼저 — 화면 t() 와 같은 규칙)
+    if left == 0:
+        return text.replace(core, best)
+    for sep in _SEPS:
         parts = sep.split(core)
         if len(parts) < 3:
             continue
         joined = "".join(p if i % 2 else tr(p, lang) for i, p in enumerate(parts))
-        if joined != core:
-            return text.replace(core, joined)
-    return text
+        n = len(_HANGUL.findall(joined))
+        if joined != core and (left is None or n < left):
+            best, left = joined, n
+    return text if best is None else text.replace(core, best)
 
 
 _SEPS = [re.compile(r"(\n)"), re.compile(r"(?<=[.?!)])(\s+)(?=\S)"), re.compile(r"( — )"), re.compile(r"( · )")]

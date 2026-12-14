@@ -22,6 +22,7 @@ import subprocess
 from pathlib import Path
 
 from beom_workbench.core import inbox
+from beom_workbench.common import fswalk
 
 _NO_WINDOW = {"creationflags": 0x08000000} if os.name == "nt" else {}
 
@@ -136,7 +137,7 @@ def _claude_restore(store: Path, sid: str, home: Path) -> bool:
 # ---------------------------------------------------------------- Codex
 
 def _codex_rollouts(sid: str, home: Path) -> list[Path]:
-    return [p for sub in ("sessions", "archived_sessions") for p in (home / sub).rglob(f"rollout-*{sid}.jsonl")]
+    return [p for sub in ("sessions", "archived_sessions") for p in fswalk.rglob((home / sub), f"rollout-*{sid}.jsonl")]
 
 
 def _codex_stash(store: Path, sid: str, codex: list[str] | None, home: Path) -> list[str]:
@@ -152,8 +153,8 @@ def _codex_stash(store: Path, sid: str, codex: list[str] | None, home: Path) -> 
     _note(store, {"rollout": src.name})
     if codex:
         try:
-            subprocess.run([*codex, "delete", "--force", sid], capture_output=True, timeout=60,
-                           env={**os.environ, "CODEX_HOME": str(home)}, **_NO_WINDOW)
+            from beom_workbench.core import procjob
+            procjob.run_live([*codex, "delete", "--force", sid], env={**os.environ, "CODEX_HOME": str(home)}, **_NO_WINDOW)
         except (OSError, subprocess.SubprocessError):
             pass
     if any(p.exists() for p in _codex_rollouts(sid, home)):
@@ -252,7 +253,7 @@ def stash(settings, run: dict, codex: list[str] | None = None) -> list[str]:
         elif agent == "gemini":
             out = _agy_stash(store, sid)
     except Exception as e:  # noqa: BLE001
-        inbox.log(settings, run["id"], "note", tone="", text=f"에이전트 대화 기록을 옮기지 못했습니다 — {e}"[:200])
+        inbox.log(settings, run["id"], "note", tone="", text=f"에이전트 대화 기록을 옮기지 못했습니다. {e}"[:200])
     return out
 
 
@@ -277,7 +278,7 @@ def restore(settings, run: dict, codex: list[str] | None = None) -> bool:
         if agent == "gemini":
             return _agy_restore(store, sid)
     except Exception as e:  # noqa: BLE001
-        inbox.log(settings, run["id"], "note", tone="warn", text=f"에이전트 대화를 되돌리지 못했습니다 — 새 대화로 이어 갑니다 ({e})"[:200])
+        inbox.log(settings, run["id"], "note", tone="warn", text=f"에이전트 대화를 되돌리지 못했습니다. 새 대화로 이어 갑니다 ({e})"[:200])
     return False
 
 

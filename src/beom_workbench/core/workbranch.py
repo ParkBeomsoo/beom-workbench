@@ -24,7 +24,7 @@ import tempfile
 from pathlib import Path
 
 from beom_workbench.common.response import ToolError
-from beom_workbench.core.checkpoints import MANUAL_GLOBS
+from beom_workbench.core.checkpoints import MANUAL_GLOBS, unreadable
 
 _NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
 # 툴킷 작업 폴더(.beom — 합격 케이스·기획 문서·임시 파일)는 커밋하지 않는다. 사용자 저장소에는 프로그램 자체만 담는다
@@ -59,15 +59,16 @@ def _no_hooks() -> Path:
     return d
 
 
-def _git(cwd: str | Path, *args: str, timeout: int = 60) -> subprocess.CompletedProcess:
+def _git(cwd: str | Path, *args: str) -> subprocess.CompletedProcess:
     # 앱이 하는 git(브랜치·라운드 커밋)은 저장소의 훅·fsmonitor 를 돌리지 않는다 — 에이전트가 .git 에 심어 둔 명령이
     # 에이전트 샌드박스 밖(앱)에서 실행되지 않게. 라운드 커밋은 작업 중 기록이라 린트 훅이 필요 없다.
     _NO_HOOKS = _no_hooks()
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
-    return subprocess.run(["git", "-c", "core.quotepath=off", "-c", f"core.hooksPath={_NO_HOOKS}", "-c", "core.fsmonitor=false",
-                           *args], cwd=str(cwd), env=env, capture_output=True,
-                          text=True, encoding="utf-8", errors="replace", timeout=timeout, stdin=subprocess.DEVNULL,
-                          **_NO_WINDOW)
+    # no clock: a commit, worktree or merge in a big repository can take long — it runs while git works (CPU, disk, output) and
+    # is ended only when it does nothing at all for the person's idle rule (raised as TimeoutExpired with .stalled)
+    from beom_workbench.core import procjob
+    return procjob.run_live_text(["git", "-c", "core.quotepath=off", "-c", f"core.hooksPath={_NO_HOOKS}", "-c", "core.fsmonitor=false",
+                                  *args], cwd=str(cwd), env=env, **_NO_WINDOW)
 
 
 def repo_top(path: str | Path) -> Path | None:
@@ -156,7 +157,7 @@ def refresh_base(top: Path) -> None:
     for b in BASES:
         if _git(top, "show-ref", "--verify", "--quiet", f"refs/remotes/origin/{b}").returncode == 0:
             try:
-                _git(top, "fetch", "--quiet", "--no-tags", "origin", f"+refs/heads/{b}:refs/remotes/origin/{b}", timeout=45)
+                _git(top, "fetch", "--quiet", "--no-tags", "origin", f"+refs/heads/{b}:refs/remotes/origin/{b}")
             except (OSError, subprocess.SubprocessError):
                 pass
             return
@@ -174,7 +175,7 @@ def _mixed(top: Path) -> bool:
 def _stash(top: Path, run_id: str) -> str | None:
     """커밋 안 된 변경(새 파일 포함)을 stash 에 보관 — 이름을 붙여 둔다. 보관한 stash 의 이름, 없거나 실패하면 None."""
     msg = f"beom-workbench: {current(top) or 'HEAD'} 에서 하던 변경 (작업 {run_id} 시작 전 보관)"
-    out = _git(top, *_identity(top), "stash", "push", "-u", "-m", msg, "--", ".", *EXCLUDE, timeout=120)
+    out = _git(top, *_identity(top), "stash", "push", "-u", "-m", msg, "--", ".", *EXCLUDE)
     if out.returncode != 0 or "No local changes" in out.stdout:
         return None
     return msg
@@ -227,14 +228,16 @@ def _identity(top: Path) -> list[str]:
 def _commit(top: Path, message: str, path: str | list[str] = ".") -> str | None:
     """path(대상 폴더 — 또는 그 목록, 저장소 맨 위 기준) 안에서 바뀐 것이 있으면 커밋하고 짧은 해시를, 없으면 None. 훅이 막으면 ToolError."""
     paths = [path] if isinstance(path, str) else list(path)
-    add = _git(top, "add", "-A", "--", *paths, *COMMIT_EXCLUDE, timeout=120)
-    if add.returncode == 0:  # 캐시 제외는 새 파일에만 — 저장소가 일부러 추적하는 파일의 변경은 그대로 담는다
-        add = _git(top, "add", "-u", "--", *paths, *EXCLUDE, timeout=120)
-    if add.returncode != 0:
+    # --ignore-errors: a file another program holds open (a document open in Word) is left for the next commit instead of failing
+    # the whole round's commit; it stays changed in the folder, so nothing is lost
+    add = _git(top, "add", "-A", "--ignore-errors", "--", *paths, *COMMIT_EXCLUDE)
+    if unreadable(add) is not None:  # 캐시 제외는 새 파일에만 — 저장소가 일부러 추적하는 파일의 변경은 그대로 담는다
+        add = _git(top, "add", "-u", "--ignore-errors", "--", *paths, *EXCLUDE)
+    if unreadable(add) is None:
         raise ToolError("engine_error", f"git add 실패: {add.stderr.strip()[-300:]}")
     if _git(top, "diff", "--cached", "--quiet").returncode == 0:
         return None
-    out = _git(top, *_identity(top), "commit", "-q", "-m", message, timeout=300)
+    out = _git(top, *_identity(top), "commit", "-q", "-m", message)
     if out.returncode != 0:
         _git(top, "reset", "-q")  # 담아 둔 것은 풀어 둔다 (파일은 그대로)
         raise ToolError("engine_error", f"커밋 실패: {(out.stderr or out.stdout).strip()[-300:]}")
@@ -275,13 +278,13 @@ def _branch_repo(top: Path, branch: str, rel: str, *, from_base: bool) -> dict:
     base = _base_ref(top) if (from_base or mixed) else None
     if mixed and not base:
         raise ToolError("invalid_request", f"{top.name}: {cur or 'HEAD'} 에 develop 이 섞여 있는데 main 이 없어 깨끗한 작업 브랜치를 만들 곳이 없습니다",
-                        recovery="main(또는 master) 브랜치를 만들거나 받아 온 뒤 시작하세요 — develop 은 feature 의 기준으로 쓰지 않습니다")
+                        recovery="main(또는 master) 브랜치를 만들거나 받아 온 뒤 시작하세요. develop 은 feature 의 기준으로 쓰지 않습니다")
     used = base if base and base != cur else None
     out = _git(top, "switch", "--no-track", "-c", name, used) if used else _git(top, "switch", "-c", name)
     if out.returncode != 0 and used:
         if mixed:  # develop 위에서 생긴 변경을 main 기반으로 옮기지 못함 — develop 에서 만들면 오염되므로 멈춘다
             raise ToolError("invalid_request", f"{top.name}: {cur} 의 변경을 main 기반 작업 브랜치로 옮기지 못했습니다 (develop 의 코드에 기대는 변경)",
-                            recovery="변경을 그 브랜치에 커밋하거나 stash 한 뒤 다시 하세요 — 작업 브랜치는 main 에서 만듭니다")
+                            recovery="변경을 그 브랜치에 커밋하거나 stash 한 뒤 다시 하세요. 작업 브랜치는 main 에서 만듭니다")
         used = None  # 깨끗한 브랜치에서 하던 변경이 main 과 충돌 — 지금 브랜치(깨끗함)에서
         out = _git(top, "switch", "-c", name)
     if out.returncode != 0:  # 오래된 git (switch 없음)
@@ -316,7 +319,7 @@ def start(target_root: str | Path, name: str | None, run_id: str) -> dict | None
         # main 에서 깨끗한 feature 를 만든다 (보관한 변경은 그 브랜치에서 git stash pop 으로 되살린다)
         if not _base_ref(top):
             raise ToolError("invalid_request", f"{top.name}: main(또는 master) 브랜치가 없어 깨끗한 작업 브랜치를 만들 곳이 없습니다",
-                            recovery="main 브랜치를 만들거나 받아 온(fetch) 뒤 시작하세요 — develop 은 feature 의 기준으로 쓰지 않습니다")
+                            recovery="main 브랜치를 만들거나 받아 온(fetch) 뒤 시작하세요. develop 은 feature 의 기준으로 쓰지 않습니다")
         stashed = _stash(top, run_id)
         if not stashed:
             raise ToolError("engine_error", f"{top.name}: {current(top)} 의 커밋 안 된 변경을 보관(stash)하지 못했습니다",
@@ -372,12 +375,12 @@ def isolate(src: Path, repos: list[str], dest: Path, name: str | None, run_id: s
             reuse = _exists(top, branch) and branch not in busy and not develop_commits(top, branch)
             if reuse:  # 같은 기능의 기존 feature 브랜치 — 이어서 (main 기준 여부는 브랜치가 만들어질 때 정해졌다)
                 b, new = branch, False
-                out = _git(top, "worktree", "add", str(where), b, timeout=600)
+                out = _git(top, "worktree", "add", str(where), b)
             else:  # 없거나, 다른 곳에서 쓰는 중이거나, develop 이 섞였다 — 최신 main 에서 새로 (이름이 겹치면 -2, -3 …)
                 b, k, new = branch, 2, True
                 while _exists(top, b):
                     b, k = f"{branch}-{k}", k + 1
-                out = _git(top, "worktree", "add", "--no-track", "-b", b, str(where), base, timeout=600)
+                out = _git(top, "worktree", "add", "--no-track", "-b", b, str(where), base)
             if out.returncode != 0:
                 raise ToolError("engine_error", f"{top.name}: 작업 폴더를 열지 못했습니다: {out.stderr.strip()[-300:]}")
             _ignore_tmp(where)
@@ -385,7 +388,7 @@ def isolate(src: Path, repos: list[str], dest: Path, name: str | None, run_id: s
                          "base_commit": _head(where), "from_main": True, "carried": 0, "source_repo": str(top), "created": new})
     except Exception:
         for m in made:  # 이번에 연 작업 폴더를 거두고, 이번에 만든 브랜치만 지운다 (이어서 쓰려던 기존 브랜치는 그대로)
-            _git(Path(m["source_repo"]), "worktree", "remove", "--force", m["repo"], timeout=120)
+            _git(Path(m["source_repo"]), "worktree", "remove", "--force", m["repo"])
             if m.get("created"):
                 _git(Path(m["source_repo"]), "branch", "-D", m["branch"])
         raise
@@ -421,7 +424,7 @@ def release_isolated(wb: dict | None) -> list[str]:
             kept = True
             notes.append(f"{r['name']}: 커밋 안 된 변경이 있어 작업 폴더를 그대로 둡니다 ({top}, 브랜치 {r['branch']})")
             continue
-        _git(src, "worktree", "remove", str(top), timeout=300)
+        _git(src, "worktree", "remove", str(top))
     dest = Path(wb.get("workspace") or "")
     if not kept and dest.is_dir() and all(p.name == ".beom" for p in dest.iterdir()):
         import shutil
@@ -458,9 +461,9 @@ def adopt(wb: dict) -> list[dict]:
             entry = _branch_repo(top, wb["branch"], ".", from_base=ahead not in ("", "0"))
         if before:  # 원래 있던 변경은 첫 커밋 '작업 전 변경'으로 따로 (같은 파일을 에이전트도 고쳤으면 함께 담긴다)
             try:
-                _git(top, "add", "--", *before, timeout=120)
+                _git(top, "add", "--", *before)
                 if _git(top, "diff", "--cached", "--quiet").returncode != 0 and \
-                        _git(top, *_identity(top), "commit", "-q", "-m", "작업 전 변경 (커밋하지 않은 채 있던 것)", timeout=300).returncode == 0:
+                        _git(top, *_identity(top), "commit", "-q", "-m", "작업 전 변경 (커밋하지 않은 채 있던 것)").returncode == 0:
                     entry["carried"] = len(before)
                 else:
                     _git(top, "reset", "-q")
@@ -479,7 +482,7 @@ def ensure(wb: dict) -> list[str]:
                 and _exists(Path(r["source_repo"]), r["branch"]):
             # 격리 작업의 작업 폴더가 없다(휴지통에서 되살린 실행·정리된 폴더) — 남아 있는 작업 브랜치로 다시 연다
             _git(Path(r["source_repo"]), "worktree", "prune")
-            out = _git(Path(r["source_repo"]), "worktree", "add", str(top), r["branch"], timeout=600)
+            out = _git(Path(r["source_repo"]), "worktree", "add", str(top), r["branch"])
             if out.returncode != 0:
                 raise ToolError("engine_error", f"{r['name']}: 작업 브랜치 {r['branch']} 로 작업 폴더를 다시 열지 못했습니다: "
                                                 f"{out.stderr.strip()[-200:]}")
@@ -569,7 +572,7 @@ def merge_status(top: str | Path, branch: str) -> dict:
 
 def _merge_tree(top: Path, into: str, branch: str) -> tuple[str | None, list[str]]:
     """합친 트리 — (트리, []) 또는 (None, 충돌 파일). git 2.38 이상."""
-    out = _git(top, "merge-tree", "--write-tree", "--name-only", "--no-messages", into, branch, timeout=300)
+    out = _git(top, "merge-tree", "--write-tree", "--name-only", "--no-messages", into, branch)
     lines = out.stdout.splitlines()
     if out.returncode == 0 and lines:
         return lines[0].strip(), []
@@ -582,11 +585,11 @@ def _merge_in_worktree(top: Path, into: str, branch: str, message: str) -> tuple
     """오래된 git(merge-tree 없음) — 임시 작업 폴더에서 합친다 (사용자 폴더는 그대로)."""
     tmp = Path(tempfile.mkdtemp(prefix="beom-merge-"))
     try:
-        add = _git(top, "worktree", "add", "-q", "--detach", str(tmp / "w"), into, timeout=300)
+        add = _git(top, "worktree", "add", "-q", "--detach", str(tmp / "w"), into)
         if add.returncode != 0:
             raise ToolError("engine_error", f"임시 작업 폴더를 만들지 못했습니다: {add.stderr.strip()[-300:]}")
         w = tmp / "w"
-        out = _git(w, *_identity(top), "merge", "--no-ff", "--no-edit", "-m", message, branch, timeout=600)
+        out = _git(w, *_identity(top), "merge", "--no-ff", "--no-edit", "-m", message, branch)
         if out.returncode != 0:
             files = _git(w, "diff", "--name-only", "--diff-filter=U").stdout.split()
             _git(w, "merge", "--abort")
@@ -604,9 +607,9 @@ def merge(top: str | Path, branch: str, into: str) -> dict:
     top = Path(top)
     low = into.lower()
     if low not in DEVELOP + BASES:
-        raise ToolError("invalid_request", f"{into} 에는 합치지 않습니다 — 시험은 develop, 적용은 main 입니다")
+        raise ToolError("invalid_request", f"{into} 에는 합치지 않습니다. 시험은 develop, 적용은 main 입니다")
     if branch.lower() in DEVELOP + BASES:
-        raise ToolError("invalid_request", f"{branch} 는 작업 브랜치가 아닙니다 — develop·main 은 다른 브랜치에 합치지 않습니다")
+        raise ToolError("invalid_request", f"{branch} 는 작업 브랜치가 아닙니다. develop·main 은 다른 브랜치에 합치지 않습니다")
     if not _exists(top, branch):
         raise ToolError("not_found", f"{top.name}: 작업 브랜치 {branch} 가 없습니다")
     if not _exists(top, into):
@@ -618,7 +621,7 @@ def merge(top: str | Path, branch: str, into: str) -> dict:
         mixed = develop_commits(top, branch)
         if mixed:
             raise ToolError("invalid_request", f"{top.name}: {branch} 에 develop 의 커밋 {len(mixed)}개가 섞여 있어 {into} 에 합치지 않습니다",
-                            recovery="develop 의 실험이 main 에 들어가게 됩니다 — main 에서 새 브랜치를 만들어 필요한 커밋만 옮기세요")
+                            recovery="develop 의 실험이 main 에 들어가게 됩니다. main 에서 새 브랜치를 만들어 필요한 커밋만 옮기세요")
     if _ancestor(top, branch, into):
         return {"repo": top.name, "into": into, "merged": False, "already": True, "commit": None, "conflicts": []}
     message = f"Merge {branch} into {into}"
@@ -627,7 +630,7 @@ def merge(top: str | Path, branch: str, into: str) -> dict:
         if changed(top):
             raise ToolError("invalid_request", f"{top.name}: 지금 {into} 에 커밋 안 된 변경이 있어 합치지 않았습니다",
                             recovery="변경을 커밋하거나 stash 한 뒤 다시 누르세요")
-        out = _git(top, *_identity(top), "merge", "--no-ff", "--no-edit", "-m", message, branch, timeout=600)
+        out = _git(top, *_identity(top), "merge", "--no-ff", "--no-edit", "-m", message, branch)
         if out.returncode != 0:
             files = _git(top, "diff", "--name-only", "--diff-filter=U").stdout.split()
             _git(top, "merge", "--abort")

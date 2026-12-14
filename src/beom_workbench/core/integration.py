@@ -19,6 +19,7 @@ from importlib import resources
 from pathlib import Path
 
 from beom_workbench import __version__
+from beom_workbench.common import fswalk
 
 SKILL_NAME = "beom-workbench"
 MCP_NAME = "beom-workbench"
@@ -31,7 +32,7 @@ def bundled_skill() -> Path:
 
 
 def skill_files(root: Path) -> list[Path]:
-    return sorted(p for p in root.rglob("*") if p.is_file() and p.name != MANIFEST)
+    return sorted(p for p in fswalk.rglob(root, "*") if p.is_file() and p.name != MANIFEST)
 
 
 def skill_digest(root: Path) -> str:
@@ -122,11 +123,14 @@ def _norm(s: str) -> str:
     return s.replace("\\", "/").lower()
 
 
-def _claude(args: list[str], cwd: Path | None, timeout: int = 60) -> subprocess.CompletedProcess | None:
+def _claude(args: list[str], cwd: Path | None) -> subprocess.CompletedProcess | None:
+    """The Claude CLI with no clock: its first start (or an update it runs) is slow, not broken — it runs while it works and is
+    ended only when nothing moves for the person's idle rule (TimeoutExpired, reported as a failed call)."""
     claude = shutil.which("claude")
     if not claude:
         return None
-    return subprocess.run([claude, *args], capture_output=True, timeout=timeout, cwd=cwd)
+    from beom_workbench.core import procjob
+    return procjob.run_live([claude, *args], cwd=cwd)
 
 
 def mcp_status(scope: str = "user", project_dir: Path | None = None) -> dict:
@@ -154,7 +158,7 @@ def register_mcp(scope: str = "user", project_dir: Path | None = None) -> dict:
     if st["state"] != "missing":
         return {"ok": False, "error": st.get("note", st["state"])}
     cwd = Path(project_dir or Path.cwd()) if scope == "project" else None
-    proc = _claude(["mcp", "add", "-s", scope, MCP_NAME, "--", *mcp_command()], cwd, timeout=120)
+    proc = _claude(["mcp", "add", "-s", scope, MCP_NAME, "--", *mcp_command()], cwd)
     return {"ok": proc.returncode == 0, "scope": scope, "exit_code": proc.returncode,
             "output": (proc.stdout + proc.stderr).decode("utf-8", "replace")[-800:],
             "note": "Claude Code 를 다시 시작해야 도구가 보인다"
@@ -168,7 +172,7 @@ def unregister_mcp(scope: str = "user", project_dir: Path | None = None) -> dict
     if st["state"] != "current":
         return {"ok": False, "error": st.get("note", "이 설치의 등록이 아님 — 지우지 않는다")}
     cwd = Path(project_dir or Path.cwd()) if scope == "project" else None
-    proc = _claude(["mcp", "remove", "-s", scope, MCP_NAME], cwd, timeout=120)
+    proc = _claude(["mcp", "remove", "-s", scope, MCP_NAME], cwd)
     return {"ok": proc.returncode == 0, "exit_code": proc.returncode}
 
 

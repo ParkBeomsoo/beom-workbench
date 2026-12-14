@@ -277,7 +277,7 @@ def delete_project(settings: Settings, project_id: str) -> bool:
     if not re.fullmatch(r"[\w.-]+", project_id or "") or project_id.startswith("."):
         raise ToolError("invalid_request", f"원장 이름이 아님: {project_id}")
     if project_id in _used_projects(settings):
-        raise ToolError("invalid_request", "실행이 쓰고 있는 원장은 지울 수 없습니다 — 그 실행을 먼저 휴지통에서 비우세요")
+        raise ToolError("invalid_request", "실행이 쓰고 있는 원장은 지울 수 없습니다. 그 실행을 먼저 휴지통에서 비우세요")
     d = settings.projects_dir / project_id
     if not d.is_dir():
         return False

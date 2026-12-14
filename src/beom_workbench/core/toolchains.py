@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from beom_workbench.core import procjob  # long or cold commands: no clock, judged by activity
 
 def _arch() -> str:
     from beom_workbench.common.arch import is_arm64
@@ -369,12 +370,15 @@ def installed(tool: str) -> str | None:
     if tool == "java" and sys.platform == "darwin" and str(argv[0]) in ("javac", "/usr/bin/javac"):
         # macOS 의 /usr/bin/javac 는 JDK 가 없어도 있는 껍데기 — 실행하면 설치 창을 띄운다 (prereqs._has 와 같게 먼저 본다)
         try:
-            if subprocess.run(["/usr/libexec/java_home"], capture_output=True, timeout=10).returncode != 0:
+            from beom_workbench.core import procjob
+            if procjob.run_live(["/usr/libexec/java_home"]).returncode != 0:
                 return None
         except (OSError, subprocess.SubprocessError):
             return None
     try:
-        r = subprocess.run(argv, capture_output=True, timeout=60, shell=os.name == "nt" and tool in ("mvn", "gradle"))
+        # no clock: a first run may set itself up (dotnet's first-use, a cold JVM) — a slow answer must not read as "not installed"
+        from beom_workbench.core import procjob
+        r = procjob.run_live(argv, shell=os.name == "nt" and tool in ("mvn", "gradle"))
     except (OSError, subprocess.SubprocessError):
         return None
     text = (r.stdout + r.stderr).decode("utf-8", "replace")
@@ -394,7 +398,7 @@ def _user_python() -> str:
         # macOS 의 /usr/bin/python3 는 개발 도구(Command Line Tools)가 없으면 설치 창을 띄우는 껍데기다
         import subprocess
         try:
-            if subprocess.run(["xcode-select", "-p"], capture_output=True, timeout=10).returncode != 0:
+            if procjob.run_live(['xcode-select', '-p']).returncode != 0:
                 return sys.executable
         except (OSError, subprocess.SubprocessError):
             return sys.executable
@@ -408,7 +412,7 @@ def _py_version(exe: str) -> str | None:
     key = os.path.normcase(exe)
     if key not in _PYV:
         try:
-            r = subprocess.run([exe, "-c", "import sys; print('%d.%d.%d' % sys.version_info[:3])"], capture_output=True, timeout=30)
+            r = procjob.run_live([exe, '-c', "import sys; print('%d.%d.%d' % sys.version_info[:3])"])
             _PYV[key] = r.stdout.decode().strip() if r.returncode == 0 else None
         except (OSError, subprocess.SubprocessError):
             _PYV[key] = None
@@ -432,7 +436,7 @@ def _scan_pythons() -> list[str]:
     out = [_user_python()]
     if os.name == "nt" and shutil.which("py"):
         try:
-            r = subprocess.run(["py", "-0p"], capture_output=True, timeout=30)
+            r = procjob.run_live(['py', '-0p'])
             out += re.findall(r"^\s*-V?:?\S+\s+\*?\s*(\S.*?python[w]?\.exe)\s*$", r.stdout.decode("utf-8", "replace"), re.M | re.I)
         except (OSError, subprocess.SubprocessError):
             pass
@@ -522,11 +526,12 @@ def _bin(tool: str, d: Path) -> Path:
     return d  # dotnet: 맨 위에 dotnet.exe
 
 
-def choose(tool: str, root: Path) -> tuple[str, str, Path | None] | None:
+def choose(tool: str, root: Path, req: dict | None = None) -> tuple[str, str, Path | None] | None:
     """이 프로젝트에서 그 도구로 무엇을 쓰나 — ("system", 버전, None) · ("managed", 버전, 폴더) · None(맞는 것이 없다).
     준비됐는지(ok)와 PATH 에 무엇을 두는지(env_for)가 이 하나를 본다 — 따로 판단해서, 버전이 적혀 있지 않은 프로젝트에 받아 둔
     Node 는 '있다'고 하고 PATH 에는 두지 않아 'npm 을 찾을 수 없음'으로 멈췄다."""
-    spec = (required(root).get(tool) or {}).get("spec")
+    # req: required(root) already read by the caller (env_for asks for every tool — reading the project files once, not per tool)
+    spec = ((required(root) if req is None else req).get(tool) or {}).get("spec")
     if tool == "dotnet":
         sdks = _dotnet_sdks()
         if spec and re.fullmatch(r"\d+\.\d+", spec) and sdks and _ver(max(sdks, key=_ver)) >= _ver(spec) and _dotnet_runtime(spec):
@@ -592,8 +597,9 @@ def env_for(root: Path, base: dict | None = None) -> dict:
     src = base if base is not None else os.environ
     path_key = next((k for k in src if k.upper() == "PATH"), "PATH")
     front = []
-    for tool in sorted(set(required(root)) & set(FETCH) | uses(root)):
-        c = choose(tool, root)
+    req = required(root)
+    for tool in sorted(set(req) & set(FETCH) | uses(root)):
+        c = choose(tool, root, req)
         if not c:
             continue
         if c[0] == "system":
@@ -644,7 +650,7 @@ def _dotnet_sdks() -> list[str]:
     vs: list[str] = []
     if shutil.which("dotnet"):
         try:
-            r = subprocess.run(["dotnet", "--list-sdks"], capture_output=True, timeout=30)
+            r = procjob.run_live(['dotnet', '--list-sdks'])
             vs = re.findall(r"^(\d+\.\d+\.\d+)", r.stdout.decode("utf-8", "replace"), re.M)
         except (OSError, subprocess.SubprocessError):
             pass
@@ -654,13 +660,25 @@ def _dotnet_sdks() -> list[str]:
 
 def _dotnet_runtime(major_minor: str) -> bool:
     """시스템 dotnet 에 그 런타임(Microsoft.NETCore.App X.Y)이 있나 — 더 새 SDK 와 함께 깔려 있으면 따로 받지 않는다."""
-    if not shutil.which("dotnet"):
-        return False
-    try:
-        r = subprocess.run(["dotnet", "--list-runtimes"], capture_output=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return bool(re.search(r"^Microsoft\.NETCore\.App " + re.escape(major_minor) + r"\.", r.stdout.decode("utf-8", "replace"), re.M))
+    return any(v.startswith(major_minor + ".") for v in _dotnet_runtimes())
+
+
+def _dotnet_runtimes() -> list[str]:
+    """Microsoft.NETCore.App versions of the system dotnet — remembered for a minute like _dotnet_sdks, so the
+    per-command env_for does not start `dotnet --list-runtimes` each time, yet a runtime installed meanwhile shows up soon."""
+    import time
+    hit = _SYS.get("dotnet-runtimes")
+    if hit and time.monotonic() - hit[0] < 60:
+        return list(hit[1] or [])
+    vs: list[str] = []
+    if shutil.which("dotnet"):
+        try:
+            r = procjob.run_live(['dotnet', '--list-runtimes'])
+            vs = re.findall(r"^Microsoft\.NETCore\.App (\d+\.\d+\.\S+)", r.stdout.decode("utf-8", "replace"), re.M)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    _SYS["dotnet-runtimes"] = (time.monotonic(), vs)  # type: ignore[assignment]
+    return vs
 
 
 def ok(tool: str, root: Path) -> bool:
@@ -686,10 +704,12 @@ def forget() -> None:
 # ---------------------------------------------------------------- 공식 배포처에서 받기
 
 
-def _get(url: str, timeout: float = 60) -> bytes:
+def _get(url: str) -> bytes:
     import urllib.request
+    from beom_workbench.core import procjob
     req = urllib.request.Request(url, headers={"User-Agent": "beom-workbench"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 — 아래 고정한 공식 주소만
+    # the socket's timeout is per read: a download fails only when no byte arrives for the person's idle rule, never by its length
+    with urllib.request.urlopen(req, timeout=procjob.idle_seconds()) as r:  # noqa: S310 — 아래 고정한 공식 주소만
         return r.read()
 
 
@@ -767,7 +787,7 @@ def describe(tool: str, spec: str) -> str:
     return f"{NAMES.get(tool, tool)} ({spec}) 공식 배포본({src})을 받아 체크섬을 확인하고 툴킷 폴더에 둠 — 시스템에는 설치하지 않음"
 
 
-def fetch(tool: str, spec: str, timeout: float = 1800) -> dict:
+def fetch(tool: str, spec: str) -> dict:
     """요구에 맞는 버전을 받아 툴킷 폴더에 — {ok, version, error?}."""
     try:
         info = FETCH[tool](spec)
@@ -779,7 +799,7 @@ def fetch(tool: str, spec: str, timeout: float = 1800) -> dict:
     dest.parent.mkdir(parents=True, exist_ok=True)
     lock = dest.with_name(dest.name + ".lock")
     import time
-    deadline = time.monotonic() + timeout
+    # bound: the other run's lock goes stale when it stops refreshing it or its process dies (_lock_stale) — waiting ends then, not by a clock
     while True:  # 두 실행이 같은 버전을 함께 받으면 서로의 .part 를 지운다 — 하나가 받는 동안 다른 하나는 기다렸다가 그 결과를 쓴다
         try:
             fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -792,12 +812,10 @@ def fetch(tool: str, spec: str, timeout: float = 1800) -> dict:
             if _lock_stale(lock):
                 lock.unlink(missing_ok=True)  # 받던 쪽이 멈췄거나 죽었다 — 30분을 기다리지 않는다
                 continue
-            if time.monotonic() > deadline:
-                return {"ok": False, "error": f"다른 실행이 {NAMES[tool]} {info['version']} 을(를) 받는 중이라 기다리다 멈춤"}
             time.sleep(1)
     try:
         _sweep(dest.parent)
-        return _fetch_locked(tool, info, dest, timeout, lock)
+        return _fetch_locked(tool, info, dest, lock)
     finally:
         lock.unlink(missing_ok=True)
 
@@ -853,7 +871,7 @@ def _sweep(folder: Path) -> None:
         pass
 
 
-def _fetch_locked(tool: str, info: dict, dest: Path, timeout: float, lock: Path | None = None) -> dict:
+def _fetch_locked(tool: str, info: dict, dest: Path, lock: Path | None = None) -> dict:
     import hashlib
     import tarfile
     import tempfile
@@ -865,12 +883,13 @@ def _fetch_locked(tool: str, info: dict, dest: Path, timeout: float, lock: Path 
     dest.parent.mkdir(parents=True, exist_ok=True)
     try:
         import urllib.request
+        from beom_workbench.core import procjob  # the download's socket waits per read for the person's idle rule
         with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
             arch = Path(tmp) / ("dist.zip" if info["url"].endswith(".zip") else "dist.tar.gz")
             req = urllib.request.Request(info["url"], headers={"User-Agent": "beom-workbench"})
             import time
             beat = time.monotonic()
-            with urllib.request.urlopen(req, timeout=timeout) as r, arch.open("wb") as f:  # noqa: S310
+            with urllib.request.urlopen(req, timeout=procjob.idle_seconds()) as r, arch.open("wb") as f:  # noqa: S310
                 while chunk := r.read(1 << 20):
                     h.update(chunk)
                     f.write(chunk)

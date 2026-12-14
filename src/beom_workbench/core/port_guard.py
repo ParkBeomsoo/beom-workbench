@@ -24,6 +24,7 @@ from pathlib import Path, PurePosixPath
 
 from beom_workbench.core import ledger
 from beom_workbench.core.checkpoints import hidden
+from beom_workbench.core import procjob  # long or cold commands: no clock, judged by activity
 
 SKIP_DIRS = {".git", "node_modules", "target", "__pycache__", ".venv", "venv", "dist", "build",
              ".pytest_cache", ".mypy_cache", ".next", ".gradle"}
@@ -47,8 +48,7 @@ def _sha(obj) -> str:
 
 def _git_files(root: Path) -> list[str] | None:
     try:
-        out = subprocess.run(["git", "-C", str(root), "ls-files", "-co", "-t", "--exclude-standard", "-z"],
-                             capture_output=True, timeout=60)
+        out = procjob.run_live(['git', '-C', str(root), 'ls-files', '-co', '-t', '--exclude-standard', '-z'])
     except (OSError, subprocess.TimeoutExpired):
         return None
     if out.returncode != 0:
@@ -111,8 +111,7 @@ def _scan_files(root: Path) -> tuple[list[str], dict]:
                 meta[rel] = os.stat(e.path) if e.is_symlink() else e.stat()
             except OSError:
                 pass
-            if len(files) >= MAX_FILES:
-                return False
+            # no count cap — this list feeds the verify/finish fingerprint, and a file past a cap could change unseen
         for d in dirs:
             try:
                 if d.is_symlink():  # os.walk 처럼 링크된 폴더는 내려가지 않는다
@@ -189,7 +188,9 @@ def _fingerprint(root: Path, listing: bool = False) -> str:
         files, meta = _scan_files(root)
     files = [f for f in files if not f.lower().endswith(DOC_ONLY)]  # 검증 뒤에 README·사전을 맞춰도 검증이 낡지 않는다
     h = hashlib.sha256()
-    for rel in files[:MAX_FILES]:
+    # every file counts: the first MAX_FILES by content, the rest by (size, mtime) like big files — cheap, and a change to a
+    # file past the content budget still makes the verification stale (a cut list let it pass unseen)
+    for i, rel in enumerate(files):
         p = root / rel
         st = meta.get(rel) if listing else None
         if st is None:
@@ -198,7 +199,7 @@ def _fingerprint(root: Path, listing: bool = False) -> str:
             except OSError:
                 continue
         h.update(rel.encode() + b"\0")
-        if st.st_size > MAX_FILE_BYTES:
+        if st.st_size > MAX_FILE_BYTES or i >= MAX_FILES:
             h.update(f"size:{st.st_size}:{st.st_mtime_ns}".encode())
         else:
             try:
@@ -343,6 +344,17 @@ def is_approved(conn, port_id: str, item_id: str, fp: str) -> bool:
 BASELINE_FILE_MAX, BASELINE_TOTAL_MAX = 100_000, 2_000_000
 
 
+def _blob_dir(conn, store: Path | None) -> Path | None:
+    """Where originals too big for the record are kept — beside the sources file, else beside the ledger database."""
+    if store is not None:
+        return Path(store).parent / "blobs"
+    try:
+        db = next((r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main" and r[2]), None)
+    except Exception:  # noqa: BLE001
+        db = None
+    return Path(db).parent / "blobs" if db else None
+
+
 def record_baseline(conn, port_id: str, root: Path, store: Path | None = None) -> None:
     """작업을 시작할 때(첫 요구사항·슬라이스 단계, 코드를 고치기 전) 원래 있던 테스트 파일을 기록 사슬에 남긴다 — 한 번만.
     원래 테스트는 '예전 동작' 을 기대한다. 요청으로 동작이 바뀌면 고쳐야 하지만, 맞추려고 고치거나 지우면 회귀를 가린다.
@@ -350,9 +362,10 @@ def record_baseline(conn, port_id: str, root: Path, store: Path | None = None) -
     store: 원래 소스를 둘 파일 (원장 폴더) — 바꾼 함수를 부르는 기존 코드(연관된 곳)를 찾을 때 쓴다 (impact). 사슬에는 지문만."""
     if any(lg["action"] == "baseline_tests" for lg in _logs(conn, port_id)):
         return
-    from beom_workbench.core import layout
+    from beom_workbench.core import impact, layout
     root = Path(root)
     files, total = {}, 0
+    blobs = _blob_dir(conn, store)
     for f in sorted(layout.test_files(root)):
         try:
             data = Path(f).read_bytes()
@@ -362,11 +375,12 @@ def record_baseline(conn, port_id: str, root: Path, store: Path | None = None) -
         if len(data) <= BASELINE_FILE_MAX and total + len(data) <= BASELINE_TOTAL_MAX:
             ent["text"] = data.decode("utf-8", "replace")
             total += len(data)
+        elif (b := impact.keep_blob(blobs, data, ent["sha"])):  # past the record's inline budget: kept beside it, never lost
+            ent["blob"] = b
         files[os.path.relpath(f, root).replace("\\", "/")] = ent
     extra = {}
     if store is not None:
-        from beom_workbench.core import impact
-        text = json.dumps(impact.snapshot(root), ensure_ascii=False)
+        text = json.dumps(impact.snapshot(root, blobs), ensure_ascii=False)
         store.parent.mkdir(parents=True, exist_ok=True)
         store.write_text(text, encoding="utf-8")
         extra = {"sources_file": store.name, "sources_sha": hashlib.sha256(text.encode("utf-8")).hexdigest()}
@@ -531,7 +545,8 @@ def reviews(conn, port_id: str, last_diff: dict | None, last_capture: dict | Non
             items.append({"item_id": "impact", "kind": "impact", "fingerprint": _sha(left),
                           "summary": f"바꾼 함수를 부르는 기존 코드 {len(left)}곳을 합격 케이스가 거치지 않음 — 이 동작들이 그대로인지 "
                                      "확인되지 않았습니다. 영향이 없거나 따로 확인했으면 승인하세요",
-                          "detail": {"files": [f"{c['target']} {c['caller']} → {', '.join(c['calls'])}" for c in left[:20]]}})
+                          "detail": {"files": [f"{c['target']} {c['caller']} → {', '.join(c['calls'])}" for c in left[:20]]
+                                              + ([f"… 그 밖에 {len(left) - 20}곳 더 (모두 {len(left)}곳)"] if len(left) > 20 else [])}})
     rules = conn.execute("SELECT detail FROM port_check WHERE port_id = ? AND kind = 'screen_rules' ORDER BY rowid DESC LIMIT 1",
                          (port_id,)).fetchone()
     if rules:
@@ -544,13 +559,20 @@ def reviews(conn, port_id: str, last_diff: dict | None, last_capture: dict | Non
             # 개수가 든 요약(공백만 바꾼 줄 N곳 등)은 숫자를 빼고 — 개수만 바뀌어도 승인한 카드가 다시 떴다
             fp = _sha(sorted({(f["at"].rsplit(":", 1)[0], re.sub(r"\d+", "#", f["summary"])) for f in found}))
             reuse = sum(1 for f in found if f.get("kind") == "reuse")
-            parts = ([f"다른 화면들과 다르게 만든 곳 {len(found) - reuse}개"] if len(found) > reuse else []) +                     ([f"이미 있는 문구·함수·클래스·값 목록을 다시 만든 곳 {reuse}개"] if reuse else [])
+            tone = sum(1 for f in found if f.get("kind") == "tone")
+            rest = len(found) - reuse - tone
+            parts = (([f"다른 화면들과 다르게 만든 곳 {rest}개"] if rest else [])
+                     + ([f"이미 있는 문구·함수·클래스·값 목록을 다시 만든 곳 {reuse}개"] if reuse else [])
+                     + ([f"기존 화면 문구의 말투·언어·번역 목록과 다르게 쓴 곳 {tone}개"] if tone else []))
             items.append({"item_id": "screen_rules", "kind": "screen_rules", "fingerprint": fp,
                           "summary": " · ".join(parts) + " — 이 프로젝트의 기존 코드(근거)와 견준 결과입니다. 일부러 그렇게 한 것이 "
                                      "맞으면 승인하세요",
                           "detail": {"files": [f"{f['at']} {f['summary']}" + (f" ← {f['evidence'][0]}" if f.get("evidence") else "")
                                                + (f" — 그대로 둔 까닭: {f['kept']}" if f.get("kept") else "")
-                                               for f in found[:20]]}})
+                                               for f in found[:20]]
+                                     # the card shows 20 lines; the approval (fingerprint) covers every finding — say how many more
+                                     + ([f"… 그 밖에 {len(found) - 20}곳 더 (모두 {len(found)}곳 — wb_port_verify 의 screen_rules 결과에 전부 있다)"]
+                                        if len(found) > 20 else [])}})
     gap = coverage_gap(conn, port_id)
     if gap:
         items.append({"item_id": "coverage", "kind": "coverage_unmeasured", "fingerprint": _sha(gap),

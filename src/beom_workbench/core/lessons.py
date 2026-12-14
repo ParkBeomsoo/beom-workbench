@@ -16,8 +16,6 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
-MAX_RULES = 30
-MAX_PICKS = 20
 _LOCK = threading.Lock()
 
 
@@ -59,7 +57,6 @@ def add_rule(settings, root: str | Path, text: str, run_id: str = "") -> dict:
         if not any(r.get("text") == text for r in data["rules"]):
             rid = hashlib.sha1((text + _now()).encode("utf-8")).hexdigest()[:10]
             data["rules"].append({"id": rid, "text": text, "run": run_id, "at": _now()})
-            data["rules"] = data["rules"][-MAX_RULES:]
             _save(settings, root, data)
         return data
 
@@ -83,7 +80,6 @@ def add_picks(settings, root: str | Path, picks: list[dict], run_id: str = "") -
             data["picks"] = [x for x in data["picks"] if x.get("topic") != p["topic"]]
             data["picks"].append({"topic": str(p["topic"])[:120], "choice": str(p["choice"])[:200],
                                   "recommended": str(p.get("recommended") or "")[:200], "run": run_id, "at": _now()})
-        data["picks"] = data["picks"][-MAX_PICKS:]
         _save(settings, root, data)
 
 

@@ -33,7 +33,7 @@ _UESC = re.compile(r"\\u([0-9a-fA-F]{4})")
 _CORPUS: dict[str, tuple[tuple, str]] = {}
 
 
-def program_text(root: Path) -> str:
+def program_text(root: Path) -> str | None:
     """프로그램 소스의 글 (소문자, HTML·\\u 이스케이프를 푼 것). 파일 목록·수정 시각이 그대로면 다시 읽지 않는다."""
     from beom_workbench.core import port_guard as guard
     root = Path(root)
@@ -55,7 +55,10 @@ def program_text(root: Path) -> str:
     parts, total = [], 0
     for rel, size, _ in stamp:
         if total + size > _MAX_BYTES:
-            break
+            # a partial corpus would call a program word found only in an unread file 'data' and fold that button away — say
+            # 'could not read the program' instead (None: buttons are counted by their text, as before), never judge on a part
+            _CORPUS[key] = (tuple(stamp), None)
+            return None
         try:
             text = (root / rel).read_text(encoding="utf-8", errors="replace")
         except OSError:

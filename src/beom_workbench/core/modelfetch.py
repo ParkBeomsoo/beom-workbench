@@ -265,7 +265,9 @@ def run_plan(state_path: Path, plan_path: Path, tok: str | None = None) -> int:
                     have = 0
                 h = hashlib.sha256()
                 try:
-                    resp = _open(f["url"], _auth(tok), start=have, timeout=60)
+                    # per read: the download fails only when no byte arrives for the person's idle rule (a big file is not slow-killed)
+                    from beom_workbench.core import procjob
+                    resp = _open(f["url"], _auth(tok), start=have, timeout=procjob.idle_seconds())
                 except urllib.error.HTTPError as e:
                     if e.code == 416 and attempt == 0:  # 서버가 이어 받기를 거절 — 조각을 버리고 처음부터 한 번
                         part.unlink(missing_ok=True)

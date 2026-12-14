@@ -14,11 +14,12 @@ import json
 import os
 import re
 from pathlib import Path
+from beom_workbench.common import fswalk
 
 # 스킬이 스스로 적은 설명에 이런 말이 있으면 화면(UI) 디자인 스킬로 본다 — 고르는 것은 에이전트다. '화면'·'design' 만으로는 보지 않는다
 # (화면 기획서를 쓰는 스킬, 그림·포스터를 만드는 스킬이 함께 잡혔다)
 _DESIGN = re.compile(r"front-?end|user interface|\bui\b|\bux\b|web design|interface design|design system|ui 디자인|화면 디자인", re.I)
-_MAX_FILE = 200_000
+_MAX_FILE = 200_000  # characters handed over per read (the rest follows with next_offset) — a reply size, not a cut
 
 
 def _frontmatter(text: str) -> dict:
@@ -109,14 +110,18 @@ def _entry(d: Path) -> dict:
     return {"name": meta.get("name") or d.name, "description": " ".join(str(meta.get("description") or "").split())[:300], "path": str(d)}
 
 
-def read(skill: dict, file: str = "") -> dict:
-    """스킬의 지침 — SKILL.md (또는 그 폴더 안의 file) 글과 함께 읽을 수 있는 다른 글 파일 목록."""
+def read(skill: dict, file: str = "", offset: int = 0) -> dict:
+    """스킬의 지침 — SKILL.md (또는 그 폴더 안의 file) 글과 함께 읽을 수 있는 다른 글 파일 목록. 한 번에 _MAX_FILE 글자씩 —
+    더 있으면 next_offset 으로 이어 읽는다 (예전에는 뒤를 말없이 잘랐다)."""
     base = Path(skill["path"]).resolve()
     target = (base / (file or "SKILL.md")).resolve()
     if not target.is_relative_to(base) or not target.is_file():
         return {"ok": False, "error": f"스킬 폴더 안에 그 파일이 없음: {file}", "files": _files(base)}
-    text = target.read_text(encoding="utf-8", errors="replace")[:_MAX_FILE]
-    return {"ok": True, "skill": skill["name"], "file": target.relative_to(base).as_posix(), "text": text, "files": _files(base)}
+    whole = target.read_text(encoding="utf-8", errors="replace")
+    start = max(0, int(offset or 0))
+    end = start + _MAX_FILE
+    return {"ok": True, "skill": skill["name"], "file": target.relative_to(base).as_posix(), "text": whole[start:end], "files": _files(base),
+            **({"next_offset": end, "total_chars": len(whole)} if end < len(whole) else {})}
 
 
 # 건넬 수 있는 글 파일 — 지침(md·txt)과 자료(csv·json), 스킬이 출발점으로 주는 시안 조각(css·html). 스크립트는 디자이너가 돌릴 수 없어 뺀다
@@ -127,7 +132,7 @@ _LIST_MAX = 200
 def _files(base: Path) -> list[str]:
     """읽을 수 있는 다른 글 파일 — 지침 글(md·txt)을 먼저, 얕은 곳부터. 이름 차례로 잘라 내면 'assets/' 의 데이터 수백 개가 앞을 채워
     'references/' 의 지침이 목록에서 빠졌다 (스킬 비교 검토). 다 싣지 못하면 남은 수를 알린다."""
-    found = [p for p in base.rglob("*") if p.is_file() and p.suffix.lower() in _TEXT and p.stat().st_size < _MAX_FILE
+    found = [p for p in fswalk.rglob(base, "*") if p.is_file() and p.suffix.lower() in _TEXT
              and not any(part.startswith(".") for part in p.relative_to(base).parts)]
     docs_first = sorted(found, key=lambda p: (p.suffix.lower() not in (".md", ".txt"), len(p.relative_to(base).parts),
                                               p.relative_to(base).as_posix()))
@@ -252,8 +257,6 @@ def pin(repo: str, commit: str, path: str, name: str, license: str) -> dict:
         rel = e["path"]
         notice = Path(rel).name.upper().startswith(("LICENSE", "NOTICE"))  # 라이선스 고지는 스킬과 함께 둔다
         if e.get("type") != "blob" or (Path(rel).suffix.lower() not in _TEXT and not notice) or any(p.startswith(".") for p in Path(rel).parts):
-            continue
-        if int(e.get("size") or 0) >= _MAX_FILE:
             continue
         files[rel] = hashlib.sha256(setup._get(f"https://raw.githubusercontent.com/{repo}/{commit}/{path}/{rel}")).hexdigest()
     return {"name": name, "repo": repo, "commit": commit, "path": path, "license": license, "files": files}

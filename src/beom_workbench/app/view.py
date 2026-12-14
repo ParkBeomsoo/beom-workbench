@@ -84,6 +84,8 @@ def _status(run: dict, asks: int, reviews: int, alive: bool = True) -> tuple[str
         return "내 차례", "turn"
     if s == "waiting_limit":
         return ("한도 대기", "wait") if alive else ("중단됨", "idle")
+    if s == "waiting_retry":
+        return ("서비스 오류 재시도 대기", "wait") if alive else ("중단됨", "idle")
     if s == "needs_login":
         return "로그인 필요", "check"
     if s == "running":
@@ -438,7 +440,7 @@ def feed(settings, run: dict, live: bool = False) -> list[dict]:
             if e.get("auto"):
                 # 승인 카드에서 바꾼 결정의 결과 — 무엇 때문에 무엇을 고쳤는지 보이게 (전엔 '기준 변경 8건'만 보여 왜 나오는지 몰랐다)
                 why = "; ".join(changed_decisions) or "승인할 때 바꾼 결정"
-                out.append({"type": "note", "tone": "ok", "text": f"승인할 때 바꾼 결정에 맞춰 고쳤습니다 ({what}) — 직접 고른 결정의 결과라 다시 묻지 않습니다",
+                out.append({"type": "note", "tone": "ok", "text": f"승인할 때 바꾼 결정에 맞춰 고쳤습니다 ({what}): 직접 고른 결정의 결과라 다시 묻지 않습니다",
                             "list": [f"바꾼 결정: {why}"] + ([f"고친 합격 기준: {', '.join(cases[:30])}"] if cases else [])
                             + ((["지금 요구사항:"] + [str(x) for x in e["reqs"]]) if "requirements" in items and e.get("reqs")
                                else (["요구사항 목록을 그 결정에 맞게 다시 저장"] if "requirements" in items else [])),
@@ -460,11 +462,11 @@ def feed(settings, run: dict, live: bool = False) -> list[dict]:
                 item["answered_at"] = e.get("at")
             elif item:
                 out.append({"type": "note", "tone": "" if a.get("allow") else "warn",
-                            "text": f"권한 확인 — {'허용' if a.get('allow') else '거절'}{' (앞으로 항상)' if a.get('always') else ''} · {item['question'][:140]}"})
+                            "text": f"권한 확인, {'허용' if a.get('allow') else '거절'}{' (앞으로 항상)' if a.get('always') else ''} · {item['question'][:140]}"})
         elif k == "plan_approved":
             changed_decisions = [str(x) for x in e.get("changed") or []]
             # 승인한 카드는 사라져도 무엇을 승인했는지 펼쳐 볼 수 있게 남긴다
-            out.append({"type": "note", "text": "계획 승인함" + (f" — 결정 바꿈: {', '.join(e['changed'])}" if e.get("changed") else ""),
+            out.append({"type": "note", "text": "계획 승인함" + (f", 결정 바꿈: {', '.join(e['changed'])}" if e.get("changed") else ""),
                         **({"list": e["summary"]} if e.get("summary") else {})})
         elif k == "handoff" and e.get("summary"):
             lines = []
@@ -472,7 +474,7 @@ def feed(settings, run: dict, live: bool = False) -> list[dict]:
                 v = e.get(key)
                 for x in (v if isinstance(v, list) else [v] if v else []):
                     lines.append(f"{label}: {x}")
-            out.append({"type": "note", "tone": "ok", "text": "인수인계 — " + str(e["summary"])[:300], **({"list": lines} if lines else {}),
+            out.append({"type": "note", "tone": "ok", "text": "인수인계: " + str(e["summary"])[:300], **({"list": lines} if lines else {}),
                         "fold": "인계 내용", "handoff": True})
         elif k == "accepted":
             out.append({"type": "note", "tone": "ok", "text": "인수인계 수락함"})
@@ -484,7 +486,7 @@ def feed(settings, run: dict, live: bool = False) -> list[dict]:
             kind = inbox.KINDS.get(e.get("permission_kind"), e.get("permission_kind") or "")
             what = _inner_command(str(e.get("what") or ""))[:120]
             out.append({"type": "note", "tone": "warn",
-                        "text": f"권한 규칙으로 막음 — {kind}{' · ' + what if what else ''} (에이전트는 다른 방법으로 이어 갑니다)"})
+                        "text": f"권한 규칙으로 막음: {kind}{' · ' + what if what else ''} (에이전트는 다른 방법으로 이어 갑니다)"})
         elif k == "agent_result" and e.get("is_error"):
             continue  # 원인은 바로 뒤 round_error 가 사람이 읽는 말로 보여 준다
         elif k == "round_error":
@@ -493,13 +495,20 @@ def feed(settings, run: dict, live: bool = False) -> list[dict]:
         elif k == "limit_wait":
             when = _clock(e.get("until"))
             out.append({"type": "note", "tone": "wait", "until": e.get("until"),
-                        "text": (f"{e.get('agent') or '에이전트'} 사용 한도에 걸렸습니다 — {when}에 이 라운드를 다시 시작합니다"
-                                 if e.get("known") else f"{e.get('agent') or '에이전트'} 사용 한도에 걸린 것으로 보입니다 — {when}에 다시 시도합니다")
+                        "text": (f"{e.get('agent') or '에이전트'} 사용 한도에 걸렸습니다. {when}에 이 라운드를 다시 시작합니다"
+                                 if e.get("known") else f"{e.get('agent') or '에이전트'} 사용 한도에 걸린 것으로 보입니다. {when}에 다시 시도합니다")
                                 + " (라운드는 쓰지 않습니다. 메시지를 보내면 바로 다시 시도)", "detail": e.get("text")})
+        elif k == "tool_stuck":
+            # the toolkit tool shows no CPU or disk activity — not ended by the toolkit; the person decides
+            out.append({"type": "note", "tone": "warn",
+                        "text": f"툴킷 도구 {e.get('tool') or ''} 가 {e.get('minutes')}분째 아무 일도 하지 않습니다 (CPU·디스크 변화 없음): "
+                                "멈춘 것 같으면 실행을 멈추고, 큰 작업이 무언가를 기다리는 중이면 그대로 두세요"})
         elif k == "retry_wait":
-            out.append({"type": "note", "tone": "warn", "text": f"연결 오류로 {e.get('seconds')}초 뒤 다시 시도합니다 ({e.get('attempt')}번째) · {e.get('text') or ''}"[:300]})
+            out.append({"type": "note", "tone": "warn", "text": (f"서비스 오류(과부하·연결)로 {e.get('seconds')}초 뒤 다시 시도합니다 ({e.get('attempt')}번째"
+                                                       + (f" / 라운드 규칙상 최대 {e['limit']}번" if e.get("limit") is not None else "")
+                                                       + f") · {e.get('text') or ''}")[:300]})  # cut: one display line; the whole error stays in the event
         elif k == "auth_needed":
-            out.append({"type": "note", "tone": "fail", "text": f"{e.get('agent') or '에이전트'} 로그인이 필요합니다 — {e.get('hint') or '터미널에서 로그인한 뒤'} 이어서 진행을 누르세요"[:300],
+            out.append({"type": "note", "tone": "fail", "text": f"{e.get('agent') or '에이전트'} 로그인이 필요합니다. {e.get('hint') or '터미널에서 로그인한 뒤'} 이어서 진행을 누르세요"[:300],
                         "detail": e.get("text")})
         elif k == "agent_crash_continue":
             # 바로 앞 agent_error 줄을 이 줄로 바꾼다 — 툴킷이 이어 갔는데 '로그인을 확인하라'가 마지막 말로 남아 멈춘 것처럼 보였다
@@ -508,30 +517,30 @@ def feed(settings, run: dict, live: bool = False) -> list[dict]:
             pct = e.get("context_pct")
             out.append({"type": "note", "tone": "warn",
                         "text": f"에이전트가 일하던 중에 꺼졌습니다 (종료 코드 {e.get('exit_code')}"
-                                + (f", 대화가 기억 한도의 {pct}%" if pct is not None else "") + ") — 한 일은 저장했고 새 대화로 이어 갑니다"})
+                                + (f", 대화가 기억 한도의 {pct}%" if pct is not None else "") + "): 한 일은 저장했고 새 대화로 이어 갑니다"})
         elif k in ("agent_error", "error"):
             msg = (e.get("message") or e.get("stderr") or "").strip()
             if not msg and k == "agent_error":  # 에이전트가 까닭을 남기지 않고 끝났다 — '오류' 한 단어로는 무엇을 해야 할지 모른다
                 msg = (f"에이전트가 까닭을 남기지 않고 끝났습니다 (종료 코드 {e.get('exit_code')})"
-                       + (f" — 마지막 출력: {str(e.get('last_output'))[-200:]}" if e.get("last_output") else "")
+                       + (f", 마지막 출력: {str(e.get('last_output'))[-200:]}" if e.get("last_output") else "")
                        + " · 이어서 진행을 누르거나, 터미널에서 claude/codex 를 한 번 실행해 로그인·업데이트 상태를 확인하세요")
             out.append({"type": "note", "tone": "fail", "text": (msg or "오류")[-600:], **({"crash": True} if k == "agent_error" else {})})
         elif k == "finished":
-            out.append({"type": "note", "tone": "ok", "text": "완료 조건을 모두 채웠습니다 — 완료 판정 기록"})
+            out.append({"type": "note", "tone": "ok", "text": "완료 조건을 모두 채웠습니다. 완료 판정 기록"})
         elif k == "max_rounds":
-            out.append({"type": "note", "tone": "warn", "text": "정한 반복 횟수를 모두 썼습니다 — 메시지를 보내면 이어서 진행합니다"})
+            out.append({"type": "note", "tone": "warn", "text": "정한 반복 횟수를 모두 썼습니다. 메시지를 보내면 이어서 진행합니다"})
         elif k == "tampered":
-            out.append({"type": "note", "tone": "fail", "text": "승인·규칙이 앱을 거치지 않고 바뀌어 되돌리고 멈췄습니다 — " + " / ".join(e.get("what") or [])
+            out.append({"type": "note", "tone": "fail", "text": "승인·규칙이 앱을 거치지 않고 바뀌어 되돌리고 멈췄습니다. " + " / ".join(e.get("what") or [])
                         + ". 에이전트가 실행한 코드가 툴킷 기록을 고친 것일 수 있습니다. 바뀐 내용(변경 탭)을 확인한 뒤 '확인했음'을 누르면 이어 갈 수 있습니다."})
         elif k == "tamper_ack":
-            out.append({"type": "note", "text": "앱 밖에서 바뀐 결정을 확인했습니다 — 이어 갈 수 있습니다"})
+            out.append({"type": "note", "text": "앱 밖에서 바뀐 결정을 확인했습니다. 이어 갈 수 있습니다"})
         elif k == "branch_commit":
             out.append({"type": "note", "text": f"{(e.get('repo') + ': ') if e.get('repo') else ''}작업 브랜치 {e.get('branch')} 에 커밋 · {e.get('sha')} (라운드 {e.get('round')})"})
         elif k == "note" and e.get("text"):
             out.append({"type": "note", "tone": e.get("tone") or "", "text": str(e["text"])[:1000], "at": e.get("at")})
         elif k == "stalled":
-            out.append({"type": "note", "tone": "warn", "text": "인수인계를 남긴 뒤 더 진행할 것이 없어 멈췄습니다 — 인수인계의 남은 일(설치·결정 등)을 해결하거나 메시지를 보내면 이어 갑니다"
-                        if e.get("handoff") else f"{e.get('rounds') or runner.STALL_ROUNDS}라운드 연속 진행이 없어 멈췄습니다 — 에이전트 응답을 확인하고 지시를 보내 주세요"})
+            out.append({"type": "note", "tone": "warn", "text": "인수인계를 남긴 뒤 더 진행할 것이 없어 멈췄습니다. 인수인계의 남은 일(설치·결정 등)을 해결하거나 메시지를 보내면 이어 갑니다"
+                        if e.get("handoff") else f"{e.get('rounds') or runner.STALL_ROUNDS}라운드 연속 진행이 없어 멈췄습니다. 에이전트 응답을 확인하고 지시를 보내 주세요"})
         for item in out[before:]:
             item.setdefault("at", e.get("at"))
     return _fold_work(_drop_chatter(out), live)[-400:]
@@ -635,7 +644,7 @@ GATE_HELP = {
     port.GATE_MAPPED: "요구사항(또는 옮길 항목)마다 구현했는지·뺐는지 정해졌다",
     port.GATE_TARGETS: "구현했다고 적은 코드 위치(파일:줄)가 지금도 그대로 있다",
     port.GATE_DIFF: "승인된 합격 케이스를 지금 코드로 실제 실행해 기대 결과와 모두 같았다",
-    port.GATE_ADEQUACY: "케이스를 돌리는 동안 구현한 코드가 실제로 실행됐다 (커버리지) — 케이스가 헛돌지 않았다",
+    port.GATE_ADEQUACY: "케이스를 돌리는 동안 구현한 코드가 실제로 실행됐다 (커버리지): 케이스가 헛돌지 않았다",
     port.GATE_HUMAN: "사람이 확인해야 할 항목(요구사항·합격 기준·차이 허용)이 모두 승인됐다",
     port.GATE_INTEGRITY: "원장·골든 기록이 툴킷 밖에서 고쳐지지 않았다 (해시 사슬)",
     port.GATE_LICENSE: "가져온 코드의 라이선스 문제가 없다",
@@ -660,9 +669,9 @@ def failure_cause(case: dict) -> dict | None:
         text = err or first
         if _NO_SERVER.search(text):
             return {"key": "no_server", "title": "서버에 연결하지 못함",
-                    "hint": "검증할 때 대상 서버가 떠 있지 않았습니다 — 빌드·실행이 안 됐거나 주소·포트가 다릅니다. 서버를 띄울 수 있게 되면 다시 검증합니다."}
+                    "hint": "검증할 때 대상 서버가 떠 있지 않았습니다. 빌드·실행이 안 됐거나 주소·포트가 다릅니다. 서버를 띄울 수 있게 되면 다시 검증합니다."}
         if _TIMEOUT.search(text):
-            return {"key": "timeout", "title": "응답 시간 초과", "hint": "정해진 시간 안에 응답이 오지 않았습니다 — 서버가 멈췄거나 너무 느립니다."}
+            return {"key": "timeout", "title": "응답 시간 초과", "hint": "정해진 시간 안에 응답이 오지 않았습니다. 서버가 멈췄거나 너무 느립니다."}
         short = re.sub(r"^대상 오류:\s*", "", text).split("\n")[0][:160]
         return {"key": "run_error:" + short[:40], "title": "실행 오류", "detail": short, "hint": "명령·요청을 실행하지 못했습니다."}
     m = re.match(r"status (\S+) != 기대 (\S+)", first)
@@ -673,7 +682,7 @@ def failure_cause(case: dict) -> dict | None:
         return {"key": "missing", "title": "응답에 기대한 값이 없음", "detail": f"{m.group(1)} (기대 {m.group(2)})"}
     m = re.match(r"(.+?): (.*) != 기대 (.*)$", first)
     if m:
-        return {"key": "value", "title": "값이 다름", "detail": f"{m.group(1)} — 기대 {m.group(3)} · 실제 {m.group(2)}"[:240]}
+        return {"key": "value", "title": "값이 다름", "detail": f"{m.group(1)}: 기대 {m.group(3)} · 실제 {m.group(2)}"[:240]}
     m = re.match(r"(.+?): (.*) 가 기대 /", first)
     if m:
         return {"key": "pattern", "title": "응답 내용이 기대 형식과 다름", "detail": f"{m.group(1)} 에서 기대한 내용을 찾지 못함"}
@@ -919,35 +928,35 @@ def _activity(run: dict, asks: list, reviews: int = 0, license_open: bool = Fals
     """지금 하는 일 한 줄 — 사람을 기다리는 동안에는 에이전트가 마지막에 남긴 '…하는 중'이 아니라 기다리는 이유를 보여 준다."""
     s = run.get("status")
     if s == "done":  # 끝난 작업에 '…하는 중'(마지막 활동)을 남겨 두지 않는다
-        return None if run.get("accepted") else {"text": "끝났습니다 — 인수인계를 보고 수락하거나, 고칠 점을 보내 주세요"}
+        return None if run.get("accepted") else {"text": "끝났습니다. 인수인계를 보고 수락하거나, 고칠 점을 보내 주세요"}
     if s == "stopped" and not asks:  # 멈춘 작업에 마지막 '검증하는 중' 같은 한 줄이 남으면 아직 도는 것처럼 보인다
-        return {"text": "멈췄습니다 — '이어서'를 누르거나 메시지를 보내면 이어서 진행합니다"}
+        return {"text": "멈췄습니다. '이어서'를 누르거나 메시지를 보내면 이어서 진행합니다"}
     if s == "stopped_max_rounds":  # 한도에 닿아 멈춤 — 지난 '…정리했습니다'가 남으면 왜 멈췄는지 모른다
         why = run.get("stop_reason")
         if why == "budget":
-            return {"text": "비용 한도에 닿아 멈췄습니다 — '이어서'를 누르면 다시 한도까지 진행합니다 (한도는 라운드 규칙에서)"}
+            return {"text": "비용 한도에 닿아 멈췄습니다. '이어서'를 누르면 다시 한도까지 진행합니다 (한도는 라운드 규칙에서)"}
         if why == "hard_rounds":
-            return {"text": "안전용 최대 라운드에 닿아 멈췄습니다 — 결과를 보고 '이어서'를 누르거나 고칠 점을 보내 주세요"}
+            return {"text": "안전용 최대 라운드에 닿아 멈췄습니다. 결과를 보고 '이어서'를 누르거나 고칠 점을 보내 주세요"}
         if run.get("stalled"):  # 횟수 한도가 아니라 진전 없이 같은 라운드를 되풀이해서 멈춤
-            return {"text": "몇 라운드째 진전이 없어 멈췄습니다 — 마지막 보고에서 막힌 점(설치·결정 등)을 보고 답하거나 '이어서'를 누르세요"}
-        return {"text": "반복 횟수 한도({0}회)에 닿아 멈췄습니다 — 실행 옵션에서 횟수를 늘리거나 끄고 '이어서'를 누르세요".replace(
+            return {"text": "몇 라운드째 진전이 없어 멈췄습니다. 마지막 보고에서 막힌 점(설치·결정 등)을 보고 답하거나 '이어서'를 누르세요"}
+        return {"text": "반복 횟수 한도({0}회)에 닿아 멈췄습니다. 실행 옵션에서 횟수를 늘리거나 끄고 '이어서'를 누르세요".replace(
             "{0}", str(run.get("max_rounds") or run.get("round") or 0))}
     if s == "waiting_approval" and license_open and not reviews:
-        return {"text": "원본 라이선스 확인을 기다리는 중 — 아래 카드를 보고 옮겨도 되는지 확인해 주세요"}
+        return {"text": "원본 라이선스 확인을 기다리는 중: 아래 카드를 보고 옮겨도 되는지 확인해 주세요"}
     plan_open = bool((run.get("plan") or {}).get("steps")) and not (run.get("plan") or {}).get("approved") \
         and run.get("plan_approval", True) and run.get("confirm_at", "start") != "end"
     if s == "waiting_approval" and not reviews and not license_open and not plan_open and not asks:
-        return {"text": "확인할 것을 모두 처리했습니다 — 곧 이어서 진행합니다 (멈춰 있으면 '이어서'를 누르세요)"}
+        return {"text": "확인할 것을 모두 처리했습니다. 곧 이어서 진행합니다 (멈춰 있으면 '이어서'를 누르세요)"}
     if s in ("waiting_approval", "waiting_plan"):
         if run.get("confirm_at") == "end":  # 다 만든 뒤 한 번 받는 확인
-            return {"text": "완성 후 확인을 기다리는 중 — 다 만든 결과를 아래 카드에서 보고 보고 승인하거나 고칠 점을 보내 주세요"}
+            return {"text": "완성 후 확인을 기다리는 중: 다 만든 결과를 아래 카드에서 보고 승인하거나 고칠 점을 보내 주세요"}
         if (run.get("plan") or {}).get("approved"):  # 시작한 뒤의 확인 (추가 요청으로 바뀐 기준 등) — '시작 전 확인' 카드가 아니다
-            return {"text": "확인을 기다리는 중 — 아래 카드를 보고 승인하거나 고칠 점을 보내 주세요"}
-        return {"text": "확인을 기다리는 중 — 아래 '시작 전 확인'을 보고 승인하거나 고칠 점을 보내 주세요"}
+            return {"text": "확인을 기다리는 중: 아래 카드를 보고 승인하거나 고칠 점을 보내 주세요"}
+        return {"text": "확인을 기다리는 중: 아래 '시작 전 확인'을 보고 승인하거나 고칠 점을 보내 주세요"}
     if s == "waiting_answer" or asks:
-        return {"text": "답을 기다리는 중 — 아래 카드에 답해 주세요"}
+        return {"text": "답을 기다리는 중: 아래 카드에 답해 주세요"}
     if _holds_for_plan(run, reviews):  # 화면도 이 두 모드에서만 기준을 계획과 함께 띄운다
-        return {"text": "기준을 정리했습니다 — 계획까지 세우면 한 번에 확인하도록 보여 드립니다"}
+        return {"text": "기준을 정리했습니다. 계획까지 세우면 한 번에 확인하도록 보여 드립니다"}
     if s == "running" and reviews and run.get("confirm_at") == "end" and not run.get("activity"):
-        return {"text": "기준을 정리했습니다 — 추천안대로 만든 뒤 한 번에 확인을 요청합니다"}
+        return {"text": "기준을 정리했습니다. 추천안대로 만든 뒤 한 번에 확인을 요청합니다"}
     return run.get("activity")

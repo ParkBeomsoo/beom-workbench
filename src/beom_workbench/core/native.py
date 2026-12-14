@@ -73,7 +73,7 @@ def _kill(proc: subprocess.Popen) -> None:
     subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=30)
 
 
-def capture(spec: dict, cwd: Path, out: str, *, visible=(), selectors=(), timeout: float = 120) -> dict:
+def capture(spec: dict, cwd: Path, out: str, *, visible=(), selectors=(), timeout: float | None = None) -> dict:
     """한 앱을 띄워 확인한다. 결과: {ok, title, found, missing, selectors_missing, errors, out, controls}."""
     if not available():
         raise ToolError("capability_unavailable", "네이티브 앱 화면 확인은 지금 Windows 에서만 됩니다",
@@ -91,8 +91,11 @@ def capture(spec: dict, cwd: Path, out: str, *, visible=(), selectors=(), timeou
     try:
         from beom_workbench.core.sandbox import _ps_quote, ps_run_file
         # 툴킷의 스크립트도 실행 정책을 풀지 않고 '친 명령'처럼 돌린다 (-ExecutionPolicy Bypass 를 쓰지 않는다)
-        p = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                            ps_run_file(str(PROBE)) + " -SpecFile " + _ps_quote(spec_file)], capture_output=True, timeout=timeout)
+        # no whole-check clock: the case's own timeout_ms bounds the wait for its window inside the probe; the probe itself (reading
+        # a large accessibility tree, many actions) runs while it works and is ended only when it does nothing at all
+        from beom_workbench.core import procjob
+        argv = ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_run_file(str(PROBE)) + " -SpecFile " + _ps_quote(spec_file)]
+        p = procjob.run_live(argv) if timeout is None else procjob.run(argv, timeout=timeout)
         for line in reversed(jsonlines.split(p.stdout.decode("utf-8", "replace"))):
             if line.strip().startswith("{"):
                 try:
@@ -102,15 +105,26 @@ def capture(spec: dict, cwd: Path, out: str, *, visible=(), selectors=(), timeou
                     continue
         if not got:
             got = {"ok": False, "errors": [f"확인 스크립트 실패: {p.stderr.decode('utf-8', 'replace').strip()[-300:]}"]}
-    except subprocess.TimeoutExpired:
-        got = {"ok": False, "errors": ["시간 초과"]}
+    except subprocess.TimeoutExpired as e:
+        from beom_workbench.core import procjob
+        got = {"ok": False, "errors": [f"확인 스크립트가 {procjob.stalled_text(e)}"]}
     finally:
         exited = proc.poll()
         _kill(proc)
         time.sleep(0.2)
         Path(spec_file).unlink(missing_ok=True)
+    # the whole log, streamed line by line — reading only its last 20,000 bytes missed an error printed early in a long log,
+    # and a case that expects no errors passed on it
     log.seek(0)
-    tail = log.read()[-20000:].decode("utf-8", "replace")
+    err_lines: list[str] = []
+    err_n = 0
+    for raw in log:
+        s = raw.decode("utf-8", "replace")
+        m = _ERR_LINE.search(s)
+        if m:
+            err_n += 1
+            if len(err_lines) < 1:
+                err_lines.append(s[m.start():].strip())
     log.close()
     ko = {"app window not found (timeout or app exited)": "앱 창을 찾지 못함 (시간 초과 또는 앱 종료)",
           "action target not found": "동작 대상을 찾지 못함", "cannot click": "누를 수 없는 컨트롤",
@@ -121,10 +135,8 @@ def capture(spec: dict, cwd: Path, out: str, *, visible=(), selectors=(), timeou
         errors.append(ko.get(str(e)) or (f"{ko[head]}:{rest}" if head in ko and sep else str(e)))
     if exited is not None and exited != 0:
         errors.append(f"앱이 확인 도중 종료됨 (exit {exited})")
-    for m in _ERR_LINE.finditer(tail):
-        line = tail[m.start():].splitlines()[0].strip()
-        errors.append(f"표준 오류: {line[:200]}")
-        break
+    for line in err_lines:
+        errors.append(f"표준 오류: {line[:200]}" + (f" (오류 줄 모두 {err_n}개)" if err_n > 1 else ""))
     texts = [str(t) for t in got.get("texts") or []]
     hay = "\n".join(texts)
     controls = got.get("controls") or []
@@ -140,10 +152,15 @@ def capture(spec: dict, cwd: Path, out: str, *, visible=(), selectors=(), timeou
     pressable = [c for c in controls if str(c.get("type") or "") in PRESSABLE and (c.get("name") or c.get("id"))]
     clicked = [str(a.get("click")) for a in spec.get("actions") or [] if isinstance(a, dict) and a.get("click")]
     used = sorted({key(c) for c in pressable for sel in clicked if _matches(c, sel)})
-    buttons = {"seen": {key(c): str(c.get("name") or c.get("id")) for c in pressable[:200]}, "used": used}
+    buttons = {"seen": {key(c): str(c.get("name") or c.get("id")) for c in pressable}, "used": used}
+    # other windows the app had open (a dialog, a second window) — read with the main one; their pictures sit next to it
+    windows = [{"title": w.get("title"), "out": w.get("out")} for w in got.get("windows") or [] if isinstance(w, dict)]
+    unread = [str(u) for u in got.get("unread") or []]
     return {"ok": bool(got.get("ok")), "title": got.get("title"), "found": [v for v in visible if v in hay],
             "missing": [v for v in visible if v not in hay], "selectors_missing": [s for s in selectors if not has(s)],
-            "errors": errors[:5], "out": got.get("out") if got.get("ok") else None, "controls": len(controls),
+            "errors": errors[:5] + ([f"(오류 {len(errors) - 5}개 더)"] if len(errors) > 5 else []),
+            "out": got.get("out") if got.get("ok") else None, "controls": len(controls),
+            **({"windows": windows} if windows else {}), **({"unread": unread} if unread else {}),
             **({"buttons": buttons} if pressable else {})}
 
 
@@ -160,7 +177,9 @@ def to_result(r: dict) -> dict:
     loaded = bool(r.get("ok"))
     return {"status": 200 if loaded else None,
             "body": {"title": r.get("title"), "visible": r.get("found", []), "missing": r.get("missing", []),
-                     "selectors_missing": r.get("selectors_missing", []), "errors": (r.get("errors") or [])[:5], "native": True},
+                     "selectors_missing": r.get("selectors_missing", []), "errors": r.get("errors") or [], "native": True,
+                     **({"windows": r["windows"]} if r.get("windows") else {}),
+                     **({"unread": r["unread"]} if r.get("unread") else {})},
             "screenshot": r.get("out") if loaded else None,
             **({"controls": r["buttons"]} if loaded and r.get("buttons") else {}),
             **({} if loaded else {"error": "; ".join(r.get("errors") or ["앱 창을 찾지 못함"])[:300]})}

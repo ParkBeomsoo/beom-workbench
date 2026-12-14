@@ -35,14 +35,11 @@ EXT = {".py": "python", ".js": "javascript", ".jsx": "javascript", ".mjs": "java
        ".cs": "csharp", ".html": "web", ".jsp": "web", ".sql": "sql", ".xml": "sql"}
 MAX_DIFF = 60_000  # 리뷰어 한 번이 읽는 diff 길이 — 넘으면 파일 경계에서 나눠 여러 번 돌린다 (split_diff)
 SCREEN_BATCH = 8  # screens one screen reviewer opens (a PC and a phone picture each)
-MAX_SCREEN_REVIEWS = 3  # screen reviewers per call — screens past them are named back (screens_unreviewed), never dropped quietly
-MAX_REVIEWS = 4    # 한 번 부를 때 돌리는 리뷰어 수 (시간·비용 한도) — 넘는 묶음의 파일은 건너뛰고 이름으로 알린다 (unreviewed)
-# A reviewer call is judged by its progress, not by a clock: it is ended as stalled when its streamed output stops for IDLE seconds and
-# tried once more; one still working runs up to TIMEOUT. A fixed 420/240-second clock was set from sonnet reviews of 1-2 minutes — an opus
-# review of four brand boards took 274 s and was cut twice, failing the whole design studio after 15 minutes of designer work.
-IDLE = 150
-MAX_TURNS = 20  # 리뷰어 한 번의 턴 한도 — 그림을 여러 장 보는 리뷰는 부르는 쪽이 그 수만큼 늘린다 (designreview)
-TIMEOUT = 1800
+PARALLEL = 4  # reviewers running at once (this PC's load) — every chunk and every screen batch is reviewed, in turns of this many;
+              # what stops reviewing is the person's cost cap (a chunk not started for it is named back as unreviewed)
+# A reviewer call is judged by its progress, not by a clock: it is ended as stalled only when nothing moves (no stream event, no
+# CPU/I-O in its tree, no open card) for the person's idle rule — the one rule that judges every quiet agent and job. A fixed
+# 420/240-second clock was set from sonnet reviews of 1-2 minutes — an opus review of four brand boards took 274 s and was cut twice.
 
 PROMPT = """너는 이 저장소를 처음 보는 시니어 리뷰어다. 아래 diff 는 다른 개발자가 방금 만든 변경이다. 이 변경이 들여온 결함만 찾는다.
 
@@ -332,12 +329,11 @@ def _clip(text, limit: int) -> str:
     return t if len(t) <= limit else t[:limit].rstrip() + " …(줄임)"
 
 
-def _argv(settings, run: dict, prompt: str, out_file: Path, plan: bool = False, stream: bool = False,
-          max_turns: int = MAX_TURNS) -> tuple[list[str], dict, str | None]:
+def _argv(settings, run: dict, prompt: str, out_file: Path, plan: bool = False, stream: bool = False) -> tuple[list[str], dict, str | None]:
     """리뷰어 명령 — 실행의 에이전트 그대로, 읽기만. 표준 입력으로 줄 글(Codex)과 함께.
     stream: Claude prints its progress as it works (stream-json, with partial messages where the CLI has them) — so a caller can
     tell a stalled reviewer from a slow one by whether output still grows."""
-    from beom_workbench.core import agenthome, agents
+    from beom_workbench.core import agenthome, agents, rounds
     agent_id = run.get("agent") or "claude"
     agent = agents.get(agent_id)
     env = agent.env(run)
@@ -358,7 +354,9 @@ def _argv(settings, run: dict, prompt: str, out_file: Path, plan: bool = False, 
                      *hookgate.scoped_settings(getattr(settings, "home", None), run.get("id"), out_file.parent)]
         argv = [*agent.base(), "-p", "표준 입력의 리뷰 요청을 따른다.", *(["--output-format", "stream-json", "--verbose"]
                   + (["--include-partial-messages"] if "--include-partial-messages" in agents._claude_flags(agent.exe) else [])
-                  if stream else ["--output-format", "json"]), "--max-turns", str(max_turns),
+                  if stream else ["--output-format", "json"]),
+                # bounded by the person's cost cap, not by a turn count of ours (a review of many screens needs many turns)
+                *rounds.helper_limit_flags(settings, run, agents._claude_flags(agent.exe)),
                 "--allowedTools", tools, *extra, "--no-session-persistence", *(["--model", model] if model else [])]
         return argv, env, prompt
     if agent_id == "codex":
@@ -488,9 +486,18 @@ def run_review(settings, run: dict, diff: str, files: list[str], others: list[st
     # 리뷰어 한 번이 읽는 길이에는 한도가 있다 — 넘는 diff 를 앞부분만 보여 주고 '리뷰 받음'으로 처리하면 뒷부분은 아무도 보지 않은 채
     # 깨끗하게 통과한다. 파일 경계에서 나눠 묶음마다 리뷰어를 돌리고, 못 본 파일은 이름으로 돌려준다 (말없이 넘기지 않는다)
     chunks, cut = split_diff(diff)
-    run_now, skipped = chunks[:MAX_REVIEWS], chunks[MAX_REVIEWS:]
+    run_now, skipped = chunks, []
+    from beom_workbench.core import rounds
+
+    def spent() -> dict | None:
+        left = rounds.budget_left(settings, run) if run.get("id") else None
+        if left is not None and left <= 0:
+            return {"ok": False, "findings": [], "budget": True, "error": "비용 상한에 닿아 이 묶음의 리뷰를 시작하지 않음"}
+        return None
 
     def one(chunk: str) -> dict:
+        if (stop := spent()):
+            return stop
         names = naming_checklist(run, chunk)
         mine = [f for f in cut if f in _diff_files(chunk)]
         note = (f"\n이 묶음의 {', '.join(mine)} 는 diff 가 길어 뒤쪽이 이 리뷰에 없다 (없는 부분은 '문제 없음'이라 하지 않는다)." if mine else "")
@@ -499,21 +506,21 @@ def run_review(settings, run: dict, diff: str, files: list[str], others: list[st
         return _run(settings, run, build_prompt(chunk, files, body, run.get("target_root"), f"intent-{abs(hash(chunk)) % 10**8}"))
 
     # Screens go to the screen reviewers in batches of SCREEN_BATCH — every built screen is seen (a cap of 8 dropped the screens opened
-    # by a click without a word, while the prompt called the list the product's screens). Batches past MAX_SCREEN_REVIEWS are named back.
+    # by a click without a word, while the prompt called the list the product's screens); no count of batches is cut off
     batches = [screens[i:i + SCREEN_BATCH] for i in range(0, len(screens or []), SCREEN_BATCH)]
-    batches, screens_left = batches[:MAX_SCREEN_REVIEWS], [s.get("label") for b in batches[MAX_SCREEN_REVIEWS:] for s in b]
+    screens_left: list = []
 
     def on_screens(batch: list[dict]) -> dict:
-        pics = sum(bool(s.get("pc")) + bool(s.get("mobile")) for s in batch)
-        pics += sum(len(look.get(f"{k}_parts") or []) or bool(look.get(k)) for k in ("pc", "mobile")) if look else 0
+        if (stop := spent()):
+            return stop
         # one turn per picture on top, as the design reviews count it — a reviewer that runs out of turns stops before it has seen them all
-        r = _run(settings, run, build_screen_prompt(intent, batch, look, run.get("target_root")), max_turns=MAX_TURNS + pics)
+        r = _run(settings, run, build_screen_prompt(intent, batch, look, run.get("target_root")))
         for f in r.get("findings") or []:
             f["screen"] = True  # 화면 리뷰어의 지적 — 인계 카드에서 코드 지적과 가른다
         return r
 
     from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=len(run_now) + len(batches)) as pool:
+    with ThreadPoolExecutor(max_workers=max(1, min(PARALLEL, len(run_now) + len(batches)))) as pool:
         sides = [pool.submit(on_screens, b) for b in batches]
         results = list(pool.map(one, run_now))
         shown_all = [x.result() for x in sides]
@@ -556,16 +563,16 @@ def _diff_files(diff: str) -> list[str]:
 
 
 def split_diff(diff: str, limit: int = MAX_DIFF) -> tuple[list[str], list[str]]:
-    """diff 를 파일 경계(diff --git)에서 limit 자 안의 묶음으로 나눈다 → (묶음들, 한 파일만으로 limit 를 넘어 앞부분만 담긴 파일들)."""
+    """diff 를 파일 경계(diff --git)에서 limit 자 안의 묶음으로 나눈다 → (묶음들, 앞부분만 담긴 파일들 — 이제 늘 빈 목록).
+    한 파일만으로 limit 를 넘으면 그 파일을 변경 덩어리(@@) 경계에서, 덩어리 하나가 넘으면 줄 경계에서 나눠 조각마다 파일 머리를 붙인다 —
+    예전에는 앞 limit 자만 리뷰어에게 주고 뒤는 아무도 보지 않았다."""
     chunks, cut, cur = [], [], ""
     for p in (x for x in re.split(r"(?m)^(?=diff --git )", diff or "") if x.strip()):
         if len(p) > limit:
             if cur:
                 chunks.append(cur)
                 cur = ""
-            names = _diff_files(p)
-            cut.append(names[0] if names else "(이름을 알 수 없는 파일)")
-            chunks.append(p[:limit])
+            chunks.extend(_split_file(p, limit))
             continue
         if cur and len(cur) + len(p) > limit:
             chunks.append(cur)
@@ -574,6 +581,39 @@ def split_diff(diff: str, limit: int = MAX_DIFF) -> tuple[list[str], list[str]]:
     if cur:
         chunks.append(cur)
     return chunks or [""], cut
+
+
+def _split_file(p: str, limit: int) -> list[str]:
+    """One file's diff over the limit → pieces at hunk (@@) boundaries, each with the file's header; a hunk over the limit is split
+    at line boundaries (its piece keeps the @@ line so the reviewer knows where it is)."""
+    m = re.search(r"(?m)^@@", p)
+    if not m:  # no hunks (binary, rename): lines, each piece with the first line as header
+        head, body = p.split(chr(10), 1)[0] + chr(10), p.split(chr(10), 1)[1] if chr(10) in p else ""
+        hunks = [body]
+    else:
+        head, body = p[:m.start()], p[m.start():]
+        hunks = [h for h in re.split(r"(?m)^(?=@@)", body) if h]
+    room = max(limit - len(head), 1000)
+    out, cur = [], ""
+    for h in hunks:
+        parts = [h]
+        if len(h) > room:  # one hunk alone is too long: by lines, each piece keeps the hunk's @@ line
+            at = h.split(chr(10), 1)[0] + chr(10) if h.startswith("@@") else ""
+            parts, piece = [], ""
+            for line in h.splitlines(keepends=True):
+                if piece and len(piece) + len(line) > room:
+                    parts.append(piece)
+                    piece = at + "(같은 덩어리 이어서)" + chr(10)
+                piece += line
+            parts.append(piece)
+        for x in parts:
+            if cur and len(cur) + len(x) > room:
+                out.append(head + cur)
+                cur = ""
+            cur += x
+    if cur:
+        out.append(head + cur)
+    return out
 
 
 def _result_of(stdout: str) -> dict:
@@ -606,25 +646,27 @@ def _streams_progress(run: dict) -> bool:
         return False
 
 
-def _run(settings, run: dict, prompt: str, plan: bool = False, timeout: int | None = None, idle: int | None = None,
-         max_turns: int = MAX_TURNS) -> dict:
-    """One reviewer call, judged by progress where the agent shows it: ended as stalled when its output stops for `idle` seconds (IDLE by
-    default) and tried once more; `timeout` (TIMEOUT by default) caps the whole call. Without visible progress only the cap applies."""
-    idle = (idle or IDLE) if _streams_progress(run) else None
-    out = _run_once(settings, run, prompt, plan, timeout or TIMEOUT, idle, max_turns)
+def _run(settings, run: dict, prompt: str, plan: bool = False, timeout: int | None = None, idle: int | None = None) -> dict:
+    """One reviewer call with no clock: it runs while it shows progress — stream events, or CPU / I-O in its process tree — and is
+    ended as stalled only when nothing at all moves for the person's idle rule. Time spent waiting on a person's card never counts.
+    A stall is tried once more (a hung connection is often one-off); the same stall again is the same failure — reported, not
+    repeated. timeout: a caller's own limit (none by default)."""
+    from beom_workbench.core import procjob
+    idle = idle or procjob.idle_seconds(settings)
+    out = _run_once(settings, run, prompt, plan, timeout, idle)
     if out.get("stalled"):
         spent = float(out.get("cost_usd") or 0)  # the cut try's tokens were spent — keep its estimate in the call's cost
-        out = _run_once(settings, run, prompt, plan, timeout or TIMEOUT, idle, max_turns)
+        out = _run_once(settings, run, prompt, plan, timeout, idle)
         out["cost_usd"] = round(float(out.get("cost_usd") or 0) + spent, 4)
     return out
 
 
-def _run_once(settings, run: dict, prompt: str, plan: bool, timeout: int, idle: int | None, max_turns: int = MAX_TURNS) -> dict:
+def _run_once(settings, run: dict, prompt: str, plan: bool, timeout: int | None, idle: float) -> dict:
     from beom_workbench.core import agenthome
     tmp = Path(tempfile.mkdtemp(prefix="wb-review-"))
     out_file = tmp / "last.txt"
     try:
-        argv, env, stdin = _argv(settings, run, prompt, out_file, plan, stream=idle is not None, max_turns=max_turns)
+        argv, env, stdin = _argv(settings, run, prompt, out_file, plan, stream=_streams_progress(run))
     except RuntimeError as e:
         shutil.rmtree(tmp, ignore_errors=True)
         return {"ok": False, "error": str(e), "findings": []}
@@ -634,8 +676,12 @@ def _run_once(settings, run: dict, prompt: str, plan: bool, timeout: int, idle: 
     try:
         # The reviewer's whole process tree ends with the call (its tool server and anything it started): subprocess.run's limit stops
         # only the direct child and then waits, with no limit, for pipes a grandchild may still hold (procjob.run)
+        from beom_workbench.core import inbox
+
+        def on_card() -> bool:
+            return bool(run.get("id")) and bool(inbox.pending(settings, run["id"]))
         done = procjob.run(argv, input=stdin.encode("utf-8") if isinstance(stdin, str) else stdin, cwd=run["target_root"], env=env,
-                           timeout=timeout or TIMEOUT, idle=idle)
+                           timeout=timeout, idle=idle, live=True, waiting=on_card)
         cp = subprocess.CompletedProcess(argv, done.returncode, (done.stdout or b"").decode("utf-8", "replace"),
                                          (done.stderr or b"").decode("utf-8", "replace"))
         text = out_file.read_text(encoding="utf-8", errors="replace") if out_file.is_file() else cp.stdout
@@ -657,9 +703,9 @@ def _run_once(settings, run: dict, prompt: str, plan: bool, timeout: int, idle: 
         from beom_workbench.core import meter
         spent = meter.from_stream(settings, e.output)[1] if agent_id == "claude" else 0.0
         if getattr(e, "stalled", False):
-            return {"ok": False, "error": f"리뷰어의 출력이 {idle}초 동안 멈춤", "findings": [], "timeout": True, "stalled": True,
-                    "cost_usd": spent, "estimated": True}
-        return {"ok": False, "error": f"{timeout or TIMEOUT}초 안에 끝나지 않음", "findings": [], "timeout": True, "cost_usd": spent,
+            return {"ok": False, "error": f"리뷰어가 {int(idle)}초 동안 출력도 CPU·디스크 사용도 없어 멈춘 것으로 봄", "findings": [],
+                    "timeout": True, "stalled": True, "cost_usd": spent, "estimated": True}
+        return {"ok": False, "error": f"{timeout}초 안에 끝나지 않음", "findings": [], "timeout": True, "cost_usd": spent,
                 "estimated": True}
     except OSError as e:
         return {"ok": False, "error": str(e), "findings": []}

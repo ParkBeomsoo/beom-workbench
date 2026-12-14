@@ -504,7 +504,12 @@ AUDIT_JS = r"""(() => {
             else if (cv) out.clipped.push({ el: name(el), text: txt(el) });
           }
           // 한두 글자씩 줄이 바뀜 (칸이 좁아 '꽃다/발'처럼 낱말이 쪼개짐) — 글 줄 상자를 실제로 센다
-          for (const n of el.childNodes) {
+          // A bold word or a link inside a paragraph that crosses a line end ('시험 / 모드') is the sentence wrapping, not a
+          // squeezed box: an inline element whose block holds many characters a line is not counted.
+          const flowing = s.display === "inline" && (() => { let b = el.parentElement;
+            while (b && getComputedStyle(b).display === "inline") b = b.parentElement;  // bound: up the tree
+            return !!b && b.clientWidth >= parseFloat(s.fontSize) * 10; })();
+          if (!flowing) for (const n of el.childNodes) {
             if (n.nodeType !== 3) continue;
             const t = n.textContent.replace(/\s+/g, "");
             if (t.length < 3) continue;
@@ -731,7 +736,7 @@ AUDIT_JS = r"""(() => {
         if (same.length >= 3 && iconish.length >= 3) tell("card_grid", par, same.length + "개의 같은 아이콘·제목·글 카드");
       }
       for (const e of everyEl) { const t = ownText(e); if (t && EMOJI.test(t)) tell("emoji_icon", e); }
-      for (const e of everyEl.slice(0, 1500)) {
+      for (const e of everyEl) {  // every element — a capped walk missed a bounce further down the page
         const st = getComputedStyle(e), tf = st.transitionTimingFunction + " " + st.animationTimingFunction;
         for (const m of tf.matchAll(/cubic-bezier\(([^)]+)\)/g)) {
           const v = m[1].split(",").map(parseFloat);
@@ -760,7 +765,8 @@ AUDIT_JS = r"""(() => {
           .filter((c) => Math.max(c.r, c.g, c.b) - Math.min(c.r, c.g, c.b) > 40);  // 흰색·검정·회색은 어느 화면에나 맞는다
         if (hexes.length) {
           const used = new Set();
-          for (const e of everyEl.slice(0, 1500)) { const st = getComputedStyle(e); [st.color, st.backgroundColor, st.borderTopColor, st.fill, st.stroke].forEach((v) => used.add(v)); }
+          // every element's colours — with the first 1500 only, a favicon colour used further down read as "off the page's palette"
+          for (const e of everyEl) { const st = getComputedStyle(e); [st.color, st.backgroundColor, st.borderTopColor, st.fill, st.stroke].forEach((v) => used.add(v)); }
           const pc = [...used].map(parse).filter((c) => c && c.a > 0.3);
           const near = (a, b) => Math.abs(a.r - b.r) + Math.abs(a.g - b.g) + Math.abs(a.b - b.b) <= 60;
           if (!hexes.some((x) => pc.some((c) => near(x, c)))) tell("favicon_off_palette", null, [...new Set(hexes.map((x) => x.hex))].slice(0, 3).join(" "));
@@ -951,7 +957,7 @@ AUDIT_JS = r"""(() => {
                                 const hits = (e, sels, onError) => sels.some((b) => { try { return e.matches(b); } catch (x) { return onError; } });
                                 // the page draws its own controls: a rule giving a border, background or shadow reaches one of its fields or
                                 // buttons. A page left all in the browser's look is one look, not a mix
-                                if (![...document.querySelectorAll("button,input,select,textarea")].filter(seen).slice(0, 80).some((e) => hits(e, look, false))) return [];
+                                if (![...document.querySelectorAll("button,input,select,textarea")].filter(seen).some((e) => hits(e, look, false))) return [];  // every control — one styled past the first 80 counts too
                                 const out = [];
                                 for (const [kind, sel, parts, own] of PARTS) {
                                   const ruled = parts.flatMap((x) => bases[x] || []);
@@ -1194,6 +1200,11 @@ def main() -> int:
         guard.timeout.connect(timed_out)
         guard.start(int(p.get("timeout_ms") or 30000))
         state["timer"] = guard
+        # the page's time is a progress window, not a whole-page clock: each finished stage (the page check, the audit, a width,
+        # a slice) restarts it, so a page that keeps measuring is never cut; one stage that hangs for timeout_ms is. (The caller
+        # has no whole-capture clock any more — screens.capture ends the engine only when it does nothing at all.)
+        import time as _time
+        state["deadline"] = _time.monotonic() + int(p.get("timeout_ms") or 30000) / 1000
         url = p["url"]
         target = QUrl(url) if "://" in url else QUrl.fromLocalFile(url)
         if state["i"] > 0:
@@ -1231,6 +1242,14 @@ def main() -> int:
         else:
             view.load(target)
 
+    def progressed():
+        """A stage of the current page finished — its time window starts again (see the page guard)."""
+        import time as _time
+        ms = int(pages[state["i"]].get("timeout_ms") or 30000)
+        if state.get("timer") is not None:
+            state["timer"].start(ms)
+        state["deadline"] = _time.monotonic() + ms / 1000
+
     def timed_out():
         """The page's time ran out part-way. Whatever was done stays in the result, marked as partial with what was left
         undone — before, the picture's slices or the in-between widths stopped where the timer fired and read as complete."""
@@ -1256,6 +1275,7 @@ def main() -> int:
         if cur.get("_checked"):
             return
         cur["_checked"] = True
+        progressed()
         try:
             res = json.loads(raw) if isinstance(raw, str) else None
         except ValueError:
@@ -1271,7 +1291,8 @@ def main() -> int:
         cur.update(ok=True, title=res.get("title"), found=res.get("found", []) + [t for t in res.get("missing", []) if t not in miss],
                    missing=miss, selectors_missing=res.get("smissing", []))
         if cur.get("_seen"):
-            cur["controls"] = {"seen": dict(list(cur["_seen"].items())[:200]), "used": sorted(cur.get("_used") or [])[:200]}
+            # every control seen and pressed — the untouched-controls gate reads these; a cut list hid controls past the cap
+            cur["controls"] = {"seen": dict(cur["_seen"]), "used": sorted(cur.get("_used") or [])}
         w, h = int(p.get("width") or 1280), int(p.get("height") or 800)
         real = max(h, int(res.get("height") or h)) if p.get("full_page", True) else h
         # 창 하나는 이 높이까지 (그래픽 버퍼 한계) — 더 긴 페이지는 조각 그림으로 이어 찍는다. scroll: 창을 화면 높이 그대로 두고 사람이
@@ -1319,6 +1340,7 @@ def main() -> int:
                         cur["audit"] = None
                     if cur["audit"] is None:
                         partial(cur, ["화면 점검(audit) 결과를 읽지 못함 (페이지가 이동 중이었을 수 있음)"])
+                    progressed()
                     shoot()
                 view.page().runJavaScript(AUDIT_JS, 0, audited)
                 return
@@ -1360,6 +1382,7 @@ def main() -> int:
                             part = f"{stem}-part{len(cur['parts']) + 1}.png"
                             slab.copy(0, y, w, min(h, real - top - y, full - y)).save(part)
                             cur["parts"].append(part)
+                        progressed()
 
                     def next_slab(top):
                         if idx != state["i"]:
@@ -1426,8 +1449,25 @@ def main() -> int:
                     QTimer.singleShot(200, done)
                     return
                 n = ws[0]
-                if state["timer"]:  # each width is a fresh layout pass — the page's own guard still catches a hang
-                    state["timer"].start(int(p.get("timeout_ms") or 30000))
+                if cur["between"]:
+                    progressed()  # the width before this one was measured
+                import time as _time
+                now = _time.monotonic()
+                cur.setdefault("_between_t0", now)
+                done_n = len(cur["between"])
+                per = (now - cur["_between_t0"]) / done_n if done_n else 1.0  # measured cost of one width so far
+                timeout_s = int(p.get("timeout_ms") or 30000) / 1000
+                reserve = min(10.0, timeout_s * 0.25)  # time kept for the picture after the widths
+                if now + per + reserve > state.get("deadline", float("inf")):
+                    # out of the page's time: the widths left are not measured — reported as unread, never a killed capture
+                    for left in ws:
+                        cur["between"].append({"width": left, "issues": {}, "unread": True, "not_measured": True})
+                    partial(cur, [f"페이지 시간 안에 중간 폭 {len(ws)}개({', '.join(f'{x}px' for x in ws[:6])}"
+                                  f"{' …' if len(ws) > 6 else ''})를 재지 못함 — 읽지 않은 폭으로 남김"])
+                    cur["_between_done"] = True
+                    view.resize(w + cur.get("_sb", 0), full)
+                    QTimer.singleShot(200, done)
+                    return
                 view.resize(n, full)
 
                 def sized(sb):

@@ -220,8 +220,10 @@ def refresh_path(max_age: float = 30) -> None:
             return
         shell = os.environ.get("SHELL") or ("/bin/zsh" if sys.platform == "darwin" else "/bin/bash")
         try:
-            out = subprocess.run([shell, "-ilc", 'printf "__OSS_PATH__%s" "$PATH"'], capture_output=True, timeout=8,
-                                 stdin=subprocess.DEVNULL).stdout.decode("utf-8", "replace")
+            # no clock (this runs off the UI thread): a heavy profile (nvm, conda) can take longer than any fixed wait, and a
+            # cut read left tools on the login PATH looking "not installed" — ended only when the shell does nothing at all
+            from beom_workbench.core import procjob
+            out = procjob.run_live([shell, "-ilc", 'printf "__OSS_PATH__%s" "$PATH"']).stdout.decode("utf-8", "replace")
         except (OSError, subprocess.SubprocessError):
             return
         if "__OSS_PATH__" in out:
@@ -310,7 +312,7 @@ def _claude_flags(exe) -> set[str]:
     hit = _CLAUDE_FLAGS.get(key)
     if hit and hit[0] == stamp:
         return hit[1]
-    proc = _run_quiet([*(exe if isinstance(exe, list) else [exe]), "--help"], timeout=30)
+    proc = _run_quiet([*(exe if isinstance(exe, list) else [exe]), "--help"])
     text = (proc.stdout + proc.stderr).decode("utf-8", "replace") if proc else ""
     flags = set(re.findall(r"(--[a-z][a-z-]+)", text))
     _CLAUDE_FLAGS[key] = (stamp, flags)  # 못 읽었어도 기억한다 — 라운드마다 다시 돌리지 않게 (실행 파일이 바뀌면 다시 본다)
@@ -320,12 +322,64 @@ def _claude_flags(exe) -> set[str]:
 _CLAUDE_FLAGS: dict[str, tuple[int, set[str]]] = {}
 
 
-def _run_quiet(argv: list[str], timeout: int = 60) -> subprocess.CompletedProcess | None:
+def _run_quiet(argv: list[str]) -> subprocess.CompletedProcess | None:
+    """An agent CLI's quick question (--help, sign-in status) with no clock: a cold start or a self-update is slow, and a cut answer
+    read as "not signed in" / "old version". Ended only when it does nothing at all for the person's idle rule."""
+    from beom_workbench.core import procjob
     try:
-        # 표준 입력은 닫는다 — 물려받으면 입력을 기다리는 프로그램(옛 버전·대화형 프롬프트)이 멈춘다
-        return subprocess.run(argv, capture_output=True, timeout=timeout, env=quiet_env(), stdin=subprocess.DEVNULL)
+        # 표준 입력은 닫는다 (procjob: 입력이 없으면 DEVNULL) — 물려받으면 입력을 기다리는 프로그램(옛 버전·대화형 프롬프트)이 멈춘다
+        return procjob.run_live(argv, env=quiet_env())
     except (OSError, subprocess.TimeoutExpired):
         return None
+
+
+_LOGIN_TTL = 30.0  # seconds a successful sign-in check is reused
+_LOGIN: dict[tuple, tuple[float, tuple[str, str]]] = {}
+
+
+def _file_sig(p: Path | None) -> tuple | None:
+    try:
+        st = p.stat() if p else None
+    except OSError:
+        return None
+    return (str(p), st.st_size, st.st_mtime_ns) if st else None
+
+
+def _codex_auth_file() -> Path | None:
+    from beom_workbench.core import agenthome
+    u = agenthome.user_home("codex")
+    return u / "auth.json" if u else None
+
+
+def auth_probe(argv: list[str], auth: Path | None = None, ready=None) -> tuple[bool, str, str]:
+    """Run an agent's sign-in check — (signed in, stdout, stderr). ready(returncode, stdout, stderr) decides 'signed in' (default: exit 0).
+    A success is reused for a short while, keyed on the command, the executable's file stamp and the sign-in file's stamp (a new
+    login or logout changes them), so a status poll and every round start do not each start the CLI. A failure (or a check that
+    could not run) is never kept: the next check after `login` runs again."""
+    import time
+    key = (tuple(argv), _file_sig(Path(argv[0])) if argv else None, _file_sig(auth))
+    hit = _LOGIN.get(key)
+    if hit and time.monotonic() - hit[0] < _LOGIN_TTL:
+        return True, hit[1][0], hit[1][1]
+    proc = _run_quiet(argv)
+    if proc is None:
+        _LOGIN.pop(key, None)
+        return False, "", ""
+    out, err = proc.stdout.decode("utf-8", "replace"), proc.stderr.decode("utf-8", "replace")
+    ok = bool(ready(proc.returncode, out, err)) if ready else proc.returncode == 0
+    if ok:
+        if len(_LOGIN) > 32:
+            _LOGIN.clear()
+        _LOGIN[key] = (time.monotonic(), (out, err))
+    else:
+        _LOGIN.pop(key, None)
+    return ok, out, err
+
+
+def _login_status(argv: list[str], auth: Path | None = None) -> tuple[bool, str]:
+    """(signed in, first 200 characters of the check's output) — see auth_probe."""
+    ok, out, err = auth_probe(argv, auth)
+    return ok, (out + err).strip()[:200]
 
 
 class Agent:
@@ -622,9 +676,7 @@ class Codex(Agent):
             return {"id": self.id, "name": self.name, "ready": False, "exe": None,
                     "hint": f"Codex CLI 가 없음 — '설치'를 누르면 공식 단독 설치(Node 필요 없음): `{install_command('codex')}` 뒤 `codex login`",
                     "install": install_command("codex")}
-        proc = _run_quiet([*self.base(), "login", "status"])
-        ok = proc is not None and proc.returncode == 0
-        text = (proc.stdout + proc.stderr).decode("utf-8", "replace").strip()[:200] if proc else ""
+        ok, text = _login_status([*self.base(), "login", "status"], _codex_auth_file())
         out = {"id": self.id, "name": self.name, "ready": ok, "exe": self.exe, "detail": text,
                "hint": None if ok else "로그인 필요 — 터미널에서 `codex login`", "login": [*self.base(), "login"]}
         if "node_modules" in str(self.exe):  # npm 패키지 안의 네이티브 실행 파일을 직접 쓰는 중 — Node 버전과 상관없이 돈다
@@ -878,9 +930,10 @@ class GeminiCLI(Agent):
         if self.legacy:
             return {"id": self.id, "name": "Gemini CLI", "ready": True, "exe": self.exe,
                     "detail": "예전 Gemini CLI — 로그인 상태는 실행할 때 확인됩니다 (개인 요금제는 2026-06 종료, agy 설치 권장)"}
-        proc = _run_quiet([*self.base(), "models"], timeout=60)  # 로그인해야 목록이 나온다 — 로그인 확인 대신
-        text = (proc.stdout + proc.stderr).decode("utf-8", "replace") if proc else ""
-        ok = bool(proc) and proc.returncode == 0 and not re.search(r"sign ?in|log ?in|not authenticated|unauthori", text, re.I)
+        # 로그인해야 목록이 나온다 — 로그인 확인 대신 (a success is reused briefly, see auth_probe)
+        ok, out, err = auth_probe([*self.base(), "models"], ready=lambda rc, o, e: rc == 0 and not re.search(
+            r"sign ?in|log ?in|not authenticated|unauthori", o + e, re.I))
+        text = out + err
         return {"id": self.id, "name": self.name, "ready": ok, "exe": self.exe, "detail": text.strip()[:200],
                 "hint": None if ok else "로그인 필요 — 터미널에서 `agy` 를 한 번 실행해 Google 계정으로 로그인 (API 키는 GEMINI_API_KEY)",
                 "login": [*self.base()]}

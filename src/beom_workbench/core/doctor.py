@@ -7,10 +7,22 @@ import subprocess
 from beom_workbench.adapters import git
 from beom_workbench.adapters.astgrep import AstGrep
 from beom_workbench.adapters.cbm import CodebaseMemory
+
+
+def _cbm_version(settings) -> str | None:
+    cbm = CodebaseMemory(settings)
+    cbm.forget_refusals()  # the doctor re-checks from scratch — a folder permission the person fixed is tried again
+    try:
+        from beom_workbench.core import designlint
+        designlint.forget_failure(settings)  # and a detector install that failed (network, npm) is tried again
+    except Exception:  # noqa: BLE001
+        pass
+    return cbm.version()
 from beom_workbench.adapters.lsp import language_available
 from beom_workbench.config import Settings
 from beom_workbench.core import container, runtime
 from beom_workbench.core.levels import LSP_LANGUAGES
+from beom_workbench.core import procjob  # long or cold commands: no clock, judged by activity
 
 INSTALL_HINTS = {
     "git": ("xcode-select --install (macOS — 명령줄 도구에 git 이 들어 있다)" if __import__("sys").platform == "darwin"
@@ -39,7 +51,7 @@ def _version(cmd: list[str]) -> str | None:
     if not shutil.which(cmd[0]):
         return None
     try:
-        proc = subprocess.run(cmd, capture_output=True, timeout=30)
+        proc = procjob.run_live(cmd)
     except (OSError, subprocess.TimeoutExpired):
         return None
     text = (proc.stdout or proc.stderr).decode("utf-8", "replace").strip().splitlines()
@@ -61,7 +73,7 @@ def run(settings: Settings, languages: list[str] | None = None) -> dict:
 
     checks = {
         "git": git.version(),
-        "codebase-memory-mcp": CodebaseMemory(settings).version(),
+        "codebase-memory-mcp": _cbm_version(settings),
         "ast-grep": AstGrep(settings).version(),
         "joern": Joern(settings.home).version(),
         "docker": _version(["docker", "--version"]),

@@ -141,7 +141,7 @@ def prepare_cases(cases: list[dict]) -> list[dict]:
         name = c.get("name") or f"#{i + 1}"
         if not c.get("expect"):
             raise ToolError("invalid_request", f"케이스 {name}: 요청사항 모드에서는 expect(기대값)가 필요함",
-                            recovery="요구사항에서 정한 결과를 expect 로 적는다 — 대상 코드의 출력을 베껴 쓰지 않는다")
+                            recovery="요구사항에서 정한 결과를 expect 로 적는다. 대상 코드의 출력을 베껴 쓰지 않는다")
         reqs = c.get("req")
         if isinstance(reqs, str):
             reqs = [reqs]

@@ -17,6 +17,7 @@ import itertools
 import os
 import sys
 from pathlib import Path
+from beom_workbench.core import procjob  # long or cold commands: no clock, judged by activity
 
 _COUNTER = itertools.count(1)
 
@@ -138,7 +139,7 @@ def _bwrap_blocked() -> str | None:
     if hit and (hit[0] is None or time.monotonic() - hit[1] < 30):
         return hit[0]
     try:
-        p = subprocess.run(_bwrap_probe(), capture_output=True, text=True, timeout=20)
+        p = procjob.run_live_text(_bwrap_probe())
         ok, err = p.returncode == 0, (p.stderr or "").strip()
     except (OSError, subprocess.SubprocessError) as e:
         ok, err = False, str(e)
@@ -219,7 +220,7 @@ def _iso_ok(node: str) -> str:
             probe = {k: v for k, v in os.environ.items() if k.upper() != "NODE_OPTIONS"}
             probe["NODE_OPTIONS"] = flag
             try:
-                if subprocess.run([node, "-e", "0"], capture_output=True, timeout=20, env=probe).returncode == 0:
+                if procjob.run_live([node, '-e', '0'], env=probe).returncode == 0:
                     _NODE_ISO[key] = flag
                     break
             except (OSError, subprocess.SubprocessError):

@@ -15,6 +15,7 @@ from typing import Any
 from beom_workbench.common.response import ToolError
 from beom_workbench.config import Settings
 from beom_workbench.common import jsonlines
+from beom_workbench.core import procjob  # long or cold commands: no clock, judged by activity
 
 # 엔진이 폴더 권한 때문에 거부할 때 내는 문구 (엔진 0.12 에서 직접 확인함)
 _UNTRUSTED = re.compile(r"untrusted identity|could not load saved runtime settings|secure CLI coordination", re.I)
@@ -25,6 +26,36 @@ SYMBOL_LABELS = ["Function", "Method", "Class", "Struct", "Interface", "Enum", "
 
 class CodebaseMemory:
     _refused: set = set()  # 엔진이 조정용 폴더로 거부한 자리 (권한) — 프로세스 안에서 다시 시도하지 않는다
+    # the refusal is also written next to the folder: every new process (each run, each MCP server) otherwise paid one refused
+    # engine call before moving on. It holds while what decided it is the same — the engine binary (an update may accept the
+    # folder) and the folder's parent permissions (wb_doctor clears the marks when it re-checks the engine)
+
+    @staticmethod
+    def _mark(run_dir: Path) -> Path:
+        return run_dir.parent / f".{run_dir.name}.refused"
+
+    def _engine_sig(self) -> str:
+        try:
+            st = os.stat(self.settings.cbm_bin)
+            return f"{self.settings.cbm_bin}|{st.st_size}|{st.st_mtime_ns}"
+        except (OSError, TypeError):
+            return ""
+
+    def _is_refused(self, run_dir: Path) -> bool:
+        if run_dir in CodebaseMemory._refused:
+            return True
+        try:
+            return json.loads(self._mark(run_dir).read_text(encoding="utf-8")).get("engine") == self._engine_sig()
+        except (OSError, ValueError, AttributeError):
+            return False
+
+    def forget_refusals(self) -> None:
+        """Called by the doctor before it re-checks the engine — a permission the person fixed is picked up again."""
+        CodebaseMemory._refused.clear()
+        for d in (self.settings.home / "cbm-run",):
+            self._mark(d).unlink(missing_ok=True)
+        for m in (Path.home() / ".beom-workbench").glob(".cbm-run-*.refused"):
+            m.unlink(missing_ok=True)
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -33,7 +64,9 @@ class CodebaseMemory:
     def available(self) -> bool:
         return bool(self.settings.cbm_bin) and Path(self.settings.cbm_bin).exists()
 
-    def _run(self, tool: str, args: dict[str, Any], timeout: int = 1800) -> Any:
+    def _run(self, tool: str, args: dict[str, Any]) -> Any:
+        """One engine call with no clock: indexing a big repository can take long — it runs while the engine works (CPU, disk,
+        output) and is ended only when nothing moves for the person's idle rule (reported as stuck)."""
         if not self.available:
             raise ToolError(
                 "capability_unavailable", "codebase-memory-mcp 가 없음",
@@ -49,19 +82,26 @@ class CodebaseMemory:
             # 옮긴 자리는 홈마다 따로 — 조정용 폴더에 엔진의 프로젝트 목록이 있어, 기본 홈의 cbm-run 을 함께 쓰면 두 홈의 분석이 섞였다
             import hashlib
             own = Path.home() / ".beom-workbench" / f"cbm-run-{hashlib.sha1(str(self.settings.home.resolve()).encode()).hexdigest()[:10]}"
-            tries = [d for d in (self.settings.home / "cbm-run", own) if d not in CodebaseMemory._refused] or [own]
+            tries = [d for d in (self.settings.home / "cbm-run", own) if not self._is_refused(d)] or [own]
         for run_dir in tries:
             if run_dir is not None:
                 run_dir.mkdir(parents=True, exist_ok=True)
                 env["CBM_RUNTIME_DIR"] = str(run_dir)
-            proc = subprocess.run(
-                [self.settings.cbm_bin, "cli", "--quiet", tool],
-                input=json.dumps(args).encode("utf-8"), capture_output=True, timeout=timeout, env=env,
-            )
+            from beom_workbench.core import procjob
+            try:
+                proc = procjob.run_live([self.settings.cbm_bin, "cli", "--quiet", tool], input=json.dumps(args).encode("utf-8"),
+                                        env=env, settings=self.settings)
+            except subprocess.TimeoutExpired as e:
+                raise ToolError("engine_error", f"codebase-memory-mcp {tool}: {procjob.stalled_text(e)}") from e
             stdout = proc.stdout.decode("utf-8", "replace").strip()
             err = proc.stderr.decode("utf-8", "replace")
             if run_dir is not None and not stdout and "(endpoint)" in err and _UNTRUSTED.search(err):
                 CodebaseMemory._refused.add(run_dir)  # 이 프로세스에서는 다시 시도하지 않는다
+                try:
+                    CodebaseMemory._mark(run_dir).write_text(json.dumps({"engine": self._engine_sig(), "error": err.strip()[-300:]}),
+                                                             encoding="utf-8")
+                except OSError:
+                    pass
                 continue
             break
         if proc.returncode != 0 or (not stdout and _UNTRUSTED.search(err)):
@@ -82,7 +122,7 @@ class CodebaseMemory:
     def version(self) -> str | None:
         if not self.available:
             return None
-        proc = subprocess.run([self.settings.cbm_bin, "--version"], capture_output=True, timeout=60)
+        proc = procjob.run_live([self.settings.cbm_bin, '--version'])
         return proc.stdout.decode().strip() or None
 
     def index(self, repo_dir: Path, project: str, exclude: list[str] | None = None) -> dict:
@@ -126,10 +166,12 @@ class CodebaseMemory:
                 args["cursor"] = cursor
             page = self._run("query_graph", args)
             rows.extend(page.get("rows", []))
-            cursor = page.get("next_cursor") or page.get("cursor")
+            prev, cursor = cursor, page.get("next_cursor") or page.get("cursor")
+            if page.get("has_more") and cursor and cursor == prev:  # the engine handed back the same page — would loop forever
+                raise ToolError("engine_error", "query_graph 가 같은 cursor 를 다시 돌려줌, 결과를 끝까지 받지 못함")
             if not page.get("has_more") or not cursor:
                 if page.get("has_more") and not cursor:
-                    raise ToolError("engine_error", "query_graph 결과가 잘렸는데 cursor 가 없음 — page_rows 조정 필요")
+                    raise ToolError("engine_error", "query_graph 결과가 잘렸는데 cursor 가 없음, page_rows 조정 필요")
                 return rows
 
     def symbols(self, project: str) -> list[dict]:

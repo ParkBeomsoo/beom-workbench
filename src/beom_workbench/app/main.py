@@ -123,7 +123,7 @@ def _mark_orphan_runs(settings) -> None:
             if r.get("status") in active and runner.lock_owner(settings, r["id"]) is None:
                 inbox.update_run(settings, r["id"], lambda x: x.update(status="stopped"))
                 inbox.log(settings, r["id"], "note", tone="warn",
-                          text="앱이 꺼져 멈춘 작업입니다 — 이어서 진행하거나 메시지를 보내면 계속합니다 (승인할 카드가 있으면 승인하면 이어 갑니다)")
+                          text="앱이 꺼져 멈춘 작업입니다. 이어서 진행하거나 메시지를 보내면 계속합니다 (승인할 카드가 있으면 승인하면 이어 갑니다)")
     except Exception:  # noqa: BLE001 — 표시를 못 바꿔도 앱은 뜬다
         pass
 
@@ -345,7 +345,7 @@ class Window(QMainWindow):
                     self.api.runners[rid].stop()
                 try:  # 대화창에 까닭을 남긴다 — 다시 켰을 때 왜 멈췄는지 보이게
                     from beom_workbench.core import inbox as _ib
-                    _ib.log(self.settings, rid, "note", tone="warn", text="앱을 닫아 멈췄습니다 — 이어서 진행하거나 메시지를 보내면 계속합니다")
+                    _ib.log(self.settings, rid, "note", tone="warn", text="앱을 닫아 멈췄습니다. 이어서 진행하거나 메시지를 보내면 계속합니다")
                 except Exception:  # noqa: BLE001
                     pass
             until = time.monotonic() + 15

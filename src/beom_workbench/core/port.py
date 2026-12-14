@@ -55,6 +55,7 @@ from beom_workbench.core import project as project_mod
 from beom_workbench.core.customize import _enclosing, _symbols, feature_symbol, fingerprint, resolve_targets
 from beom_workbench.core.loop import WEAK_EDGE
 from beom_workbench.core.mask import mask_line
+from beom_workbench.common import fswalk
 
 STATUSES = {"pending", "ported", "omitted", "replaced"}
 ROUTE_RE = re.compile(r"^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|\*)\s+(/\S*)$", re.I)
@@ -304,7 +305,11 @@ def slice_(conn, proj: dict, targets: list[str], depth: int = 10, within: list[s
         # 가까운 폴더부터, 같은 폴더면 알아본 판정 먼저 — 짧게 줄인 LICENSE(알 수 없음)가 package.json 의 "MIT" 를 가리지 않게
         dirs = sorted([x for x in lic if x["scope"].startswith("dir:") and (x["scope"] == "dir:" or path.startswith(x["scope"][4:] + "/"))],
                       key=lambda x: (-len(x["scope"]), x["category"] == "unknown"))
-        pick = own or dirs[:1]
+        # every source that applies (file header and each enclosing folder's licence), not just the nearest one — the gate
+        # then sees the most restrictive of them. An unknown (shortened LICENSE) counts only when no source is known
+        srcs = own + dirs
+        known = [x for x in srcs if x["category"] != "unknown"]
+        pick = list({(x["license"], x["category"], x["source"]): x for x in (known or srcs[:1])}.values())
         licenses[path] = [{"license": x["license"], "category": x["category"], "source": x["source"]} for x in pick] or [
             {"license": "unknown", "category": "unknown", "source": "none"}]
     unknown_lic = sorted(p for p, ls in licenses.items() if any(x["category"] == "unknown" for x in ls))
@@ -358,10 +363,10 @@ def _copyright_lines(proj: dict, findings: list[dict]) -> list[str]:
             lines = evidence.read_lines(proj, fd["path"])
         except (OSError, ToolError):
             continue
-        for ln in lines[:60]:
+        for ln in lines:  # every line — a notice file can list many holders, and each must be kept with the code
             if _COPYRIGHT.match(ln) and "<" not in ln and "[" not in ln:  # 템플릿 자리표시('[year] [fullname]')는 뺀다
                 out.append(" ".join(ln.split()))
-    return list(dict.fromkeys(out))[:10]
+    return list(dict.fromkeys(out))
 
 
 def missing_notices(root: Path, notices: list[str]) -> list[str]:
@@ -941,7 +946,7 @@ def finish(conn, port_id: str, actor: str = "agent") -> dict:
     st = status_(conn, port_id, brief=True)
     if not st["complete"]:
         unmet = [k for k, v in st["gates"].items() if not v]
-        raise ToolError("gates_unmet", f"완료 불가 — 미충족 게이트 {len(unmet)}개: " + " / ".join(unmet),
+        raise ToolError("gates_unmet", f"완료 불가, 미충족 게이트 {len(unmet)}개: " + " / ".join(unmet),
                         recovery=st["next_step"], data={"gates": st["gates"], "next_step": st["next_step"]})
     port = _port(conn, port_id)
     fp = guard.target_fingerprint(Path(port["target_root"]), fresh=True, extra=_outside_refs(conn, port["id"], Path(port["target_root"])))
@@ -1126,7 +1131,7 @@ class _Side:
         # cmd.exe 는 따옴표 밖의 & | < > ^ 를 명령 구분으로 본다 — 언제나 큰따옴표로 감싸고, 따옴표 안에서도 특별한
         # " % ! 줄바꿈은 받지 않는다 (케이스 argv·앞선 응답으로 채운 값이 명령을 이어 붙이지 못하게)
         if re.search(r'["%!\r\n]', a):
-            raise ToolError("invalid_request", f"Windows 에서 argv 값에 \" % ! 줄바꿈은 쓸 수 없음 — stdin 으로 넘긴다: {a[:60]!r}")
+            raise ToolError("invalid_request", f"Windows 에서 argv 값에 \" % ! 줄바꿈은 쓸 수 없음, stdin 으로 넘긴다: {a[:60]!r}")
         return '"' + re.sub(r"(\\+)$", r"\1\1", a) + '"'  # 끝의 \ 가 닫는 따옴표를 먹지 않게 (두 배로)
 
     @property
@@ -1140,10 +1145,14 @@ class _Side:
         e = self.engine
         return e.argv("run", "--rm", "-v", f"{e.path(self.cwd)}:/work", "-v", f"{e.path(self.harness)}:/harness:ro", "-w", "/work")
 
-    def shell(self, cmd: str, *, stdin: bytes = b"", timeout: float = 30, outside: bool = False) -> subprocess.CompletedProcess:
-        """outside: 격리 밖에서 — 툴킷이 직접 짠 측정 명령 중 Node 빌드 도구(vitest 등)만, 권한 규칙을 거친 뒤 (_outside_ok)."""
+    def shell(self, cmd: str, *, stdin: bytes = b"", timeout: float = 30, outside: bool = False, live: bool = False) -> subprocess.CompletedProcess:
+        """outside: 격리 밖에서 — 툴킷이 직접 짠 측정 명령 중 Node 빌드 도구(vitest 등)만, 권한 규칙을 거친 뒤 (_outside_ok).
+        live: a build or coverage run — no clock, ended only when it does nothing at all (procjob.run_live)."""
         if self.image:
             argv = self.docker_base() + ["-i", "--network", "none", self.image, "sh", "-c", cmd]
+            if live:
+                from beom_workbench.core import procjob
+                return procjob.run_live(argv, input=stdin)
             return subprocess.run(argv, input=stdin, capture_output=True, timeout=timeout)
         run = _auto_run()
         from beom_workbench.core import execenv, sandbox
@@ -1155,15 +1164,15 @@ class _Side:
             # 허락으로 격리 밖에서 (검증 케이스의 tsx·go run 이 spawn EPERM·접근 거부로 멈췄다)
             why = execenv.outside_reason(cmd, env)
             if why and tasks.permit_outside(load_settings(), run, cmd, why=why):
-                return run_tree(cmd, shell=True, cwd=self.cwd, stdin=stdin, timeout=timeout, env=env)
+                return run_tree(cmd, shell=True, cwd=self.cwd, stdin=stdin, timeout=timeout, env=env, live=live)
             # 자동 실행 중 툴킷이 대신 돌리는 검증 명령도 같은 샌드박스 안에서 (대상 폴더·임시·도구 캐시·그 명령의 자리 밖에는 못 쓴다)
             cp = run_tree(sandbox.wrap_argv(["cmd", "/d", "/c", cmd], run, self.cwd), cwd=self.cwd, stdin=stdin, timeout=timeout,
-                          env=sandbox.node_test_env(dict(env)))
+                          env=sandbox.node_test_env(dict(env)), live=live)
             out = (cp.stdout + cp.stderr).decode("utf-8", "replace")
             if not why and execenv.denied(cp.returncode, out) and tasks.permit_outside(load_settings(), run, cmd, why="denied"):
-                return run_tree(cmd, shell=True, cwd=self.cwd, stdin=stdin, timeout=timeout, env=env)  # 격리 탓 — 밖에서 한 번 더
+                return run_tree(cmd, shell=True, cwd=self.cwd, stdin=stdin, timeout=timeout, env=env, live=live)  # 격리 탓 — 밖에서 한 번 더
             return cp
-        return run_tree(cmd, shell=True, cwd=self.cwd, stdin=stdin, timeout=timeout, env=env)
+        return run_tree(cmd, shell=True, cwd=self.cwd, stdin=stdin, timeout=timeout, env=env, live=live)
 
     def env(self) -> dict:
         # 파이썬 표준 입출력을 UTF-8 로 — 파이프로 돌리면 Windows 는 cp949 라 한글·✓ 가 깨지거나 쓰다가 죽는다
@@ -1176,11 +1185,15 @@ class _Side:
         return env
 
 
-def run_tree(args, *, shell: bool = False, cwd=None, stdin: bytes = b"", timeout: float = 30, env=None) -> subprocess.CompletedProcess:
+def run_tree(args, *, shell: bool = False, cwd=None, stdin: bytes = b"", timeout: float = 30, env=None,
+             live: bool = False) -> subprocess.CompletedProcess:
     """subprocess.run(capture_output, timeout) 과 같되, 시간이 넘으면 프로세스 트리 전체를 끝낸다.
     subprocess.run 은 직접 띄운 프로세스만 끝내서, 그 아래 손자(테스트가 띄운 서버·하위 pytest)가 출력 파이프를 쥐고 있으면
     손자가 끝날 때까지 기다린다 — 실험에서 검증 도구가 30분 동안 돌아오지 않았다. (procjob.run: the shared implementation)"""
+    # live: long work (build, test, install) — no time limit while its tree does anything; ended only when stuck (procjob.run_live).
     from beom_workbench.core import procjob
+    if live:
+        return procjob.run_live(args, shell=shell, cwd=cwd, env=env, input=stdin)
     return procjob.run(args, shell=shell, cwd=cwd, env=env, input=stdin, timeout=timeout)
 
 
@@ -1208,7 +1221,8 @@ def _node_major(env: dict | None = None) -> int:
     if not node:
         return 0
     try:
-        out = subprocess.run([node, "--version"], capture_output=True, timeout=20).stdout.decode().strip().lstrip("v")
+        from beom_workbench.core import procjob  # no clock: a cold node start is slow, and 0 here meant "too old" for options
+        out = procjob.run_live([node, "--version"]).stdout.decode().strip().lstrip("v")
         return int(out.split(".")[0])
     except (OSError, ValueError, subprocess.SubprocessError):
         return 0
@@ -1802,7 +1816,7 @@ def check_url(url: str) -> None:
         from beom_workbench.core import inbox
         run = inbox.load_run(load_settings(), rid)
         if (run.get("policy") or {}).get("web") != "allow":
-            raise ToolError("denied", f"자동 실행 중 검증 주소는 이 PC(localhost)만 — 웹 허용 규칙이 아님: {u.hostname}",
+            raise ToolError("denied", f"자동 실행 중 검증 주소는 이 PC(localhost)만, 웹 허용 규칙이 아님: {u.hostname}",
                             recovery="로컬에 띄운 서버로 검증하거나, 사용자에게 웹 허용을 요청한다")
 
 
@@ -1853,7 +1867,7 @@ def _gradle_install(side: _Side, cmd: str, m, timeout: float) -> str:
         hit = re.search(r"rootProject\.name\s*=\s*['\"]([^'\"]+)", settings.read_text(encoding="utf-8", errors="replace")) if settings else None
         name = hit.group(1) if hit else base.name
     task = f":{proj}:installDist" if proj else "installDist"
-    cp = side.shell(f"{m.group('exe')} -q {task}", timeout=max(timeout, 600))
+    cp = side.shell(f"{m.group('exe')} -q {task}", live=True)
     script = base / "build" / "install" / name / "bin" / (f"{name}.bat" if os.name == "nt" else name)
     if cp.returncode != 0 or not script.is_file():
         return cmd
@@ -1871,7 +1885,7 @@ def _cli_binary(side: _Side, cmd: str, timeout: float) -> str:
     x = _MVN_EXEC.match(cmd or "")
     if x:  # mvn exec:exec 은 0 이 아닌 코드를 빌드 실패(1)로 바꾼다 (exec:java 는 그대로 넘긴다 — 직접 확인함)
         if cmd not in built:
-            cp = side.shell(f"{x.group('exe')} -q compile", timeout=max(timeout, 600))
+            cp = side.shell(f"{x.group('exe')} -q compile", live=True)
             args = x.group("args") or ""
             built[cmd] = f"{x.group('prog')} {args}".strip() if cp.returncode == 0 else cmd
         return built[cmd]
@@ -1886,7 +1900,7 @@ def _cli_binary(side: _Side, cmd: str, timeout: float) -> str:
     if cmd not in built:
         out = Path(side.cwd) / ".beom" / "tmp" / f"cli-{hashlib.sha1(cmd.encode()).hexdigest()[:8]}{'.exe' if os.name == 'nt' else ''}"
         out.parent.mkdir(parents=True, exist_ok=True)
-        cp = side.shell(f"go build -o {side.quote(str(out))} {m.group('flags')}{m.group('pkg')}", timeout=max(timeout, 300))
+        cp = side.shell(f"go build -o {side.quote(str(out))} {m.group('flags')}{m.group('pkg')}", live=True)
         built[cmd] = f"{side.quote(str(out))}{m.group('rest')}" if cp.returncode == 0 and out.is_file() else cmd
     return built[cmd]
 
@@ -1965,7 +1979,7 @@ def _call(side: _Side, case: dict, timeout: float) -> dict:
             cmd = f"{exe} {side.quote(side.harness_path('harness.cjs'))} {side.quote(side.root)} {side.quote(file)} {side.quote(fn)}"
         else:
             raise ToolError("capability_unavailable", f"{ext} 함수 직접 호출용 내장 하네스 없음",
-                            recovery=f'call.{side.name} 에 {{"cmd": "..."}} — stdin JSON {{args, kwargs}} 를 받아 '
+                            recovery=f'call.{side.name} 에 {{"cmd": "..."}}, stdin JSON {{args, kwargs}} 를 받아 '
                                      'stdout 에 {"ok": true, "return": 값} 을 내는 작은 명령을 지정')
     req = json.dumps({"args": side_value(case.get("args"), side.name, []),
                       "kwargs": side_value(case.get("kwargs"), side.name, {})}).encode()
@@ -2181,7 +2195,6 @@ def _port_in_use(url: str) -> str | None:
         return None
 
 
-SERVER_START_MAX = 20 * 60  # runaway guard only — a server still printing or compiling is waited for up to this
 SERVER_SAMPLE_S = 5.0
 SERVER_BUSY_CPU = 0.05  # share of one core over a sample that counts as working
 
@@ -2258,9 +2271,13 @@ class _Server:
 
     def _wait_up(self, cmd: str, url: str, wait: float) -> None:
         """Wait until the url answers. `wait` is how long the server may sit idle (no output, no CPU) before we give up — not a cap on
-        how long it may take: a first gradle or webpack build working for minutes is not stuck. SERVER_START_MAX only stops a runaway."""
+        how long it may take: a first gradle or webpack build working for minutes is not stuck. A server that keeps working without
+        ever answering (wrong address, a watch loop) is not ended by a clock either: after the person's idle rule the person is told
+        once, in the run's feed, and decides (stop the run) — the program does not guess when 'long' became 'never'."""
+        from beom_workbench.core import procjob
         start = time.monotonic()
         quiet_since = sample_at = start
+        told, tell_after = False, procjob.idle_seconds()
         sample = self._progress()
         while True:
             now = time.monotonic()
@@ -2270,8 +2287,17 @@ class _Server:
                 if seen[0] > sample[0] or seen[1] - sample[1] >= SERVER_BUSY_CPU * (now - sample_at):
                     quiet_since = now
                 sample, sample_at = seen, now
-            if now - quiet_since >= wait or now - start >= SERVER_START_MAX:
+            if now - quiet_since >= wait:
                 break
+            if not told and now - start >= tell_after:
+                told = True
+                run = _auto_run()
+                if run:
+                    from beom_workbench.config import load_settings
+                    from beom_workbench.core import inbox
+                    inbox.log(load_settings(), run["id"], "note", tone="warn",
+                              text=f"검증용 서버가 {int((now - start) // 60)}분째 일하고(출력·CPU) 있지만 {url} 에 응답하지 않습니다. 주소가 "
+                                   f"틀렸거나 서버가 끝나지 않는 작업 중일 수 있습니다. 계속 기다립니다. 멈추려면 실행을 멈추세요: {cmd}")
             if self.proc.poll() is not None:
                 raise ToolError("engine_error", f"서버가 바로 종료됨 (exit {self.proc.returncode}): {cmd}",
                                 data={"output_tail": self.tail()})
@@ -2285,13 +2311,12 @@ class _Server:
             if up:
                 time.sleep(0.3)
                 if self.proc.poll() is not None:  # 응답은 왔는데 우리 서버는 끝났다 — 다른 프로그램이 대답한 것
-                    raise ToolError("conflict", f"서버가 끝났는데 {url} 는 응답합니다 — 다른 프로그램이 그 포트를 쓰고 있습니다: {cmd}",
+                    raise ToolError("conflict", f"서버가 끝났는데 {url} 는 응답합니다. 다른 프로그램이 그 포트를 쓰고 있습니다: {cmd}",
                                     data={"output_tail": self.tail()})
                 return
             time.sleep(0.5)
         took = int(time.monotonic() - start)
-        msg = (f"{int(SERVER_START_MAX // 60)}분 동안 {url} 가 응답하지 않음: {cmd}" if took >= SERVER_START_MAX
-               else f"{took}초 동안 {url} 가 응답하지 않았고 마지막 {int(wait)}초 동안 출력도 CPU 사용도 없음: {cmd}")
+        msg = f"{took}초 동안 {url} 가 응답하지 않았고 마지막 {int(wait)}초 동안 출력도 CPU 사용도 없음: {cmd}"
         raise ToolError("timeout", msg, data={"output_tail": self.tail()})
 
     def alive(self) -> bool:
@@ -2416,7 +2441,7 @@ def _load_cases(path: Path) -> tuple[dict, list[dict]]:
         data = json.loads(text)
     except json.JSONDecodeError as e:  # 깨진 케이스 파일은 툴킷 오류가 아니다 — 어디가 깨졌는지 그 줄을 보여 준다 (실험 197: 'internal' 로 돌아갔다)
         line = text.splitlines()[e.lineno - 1] if 0 < e.lineno <= len(text.splitlines()) else ""
-        raise ToolError("invalid_request", f"{path.name} 의 JSON 이 깨졌다 — {e.lineno}줄 {e.colno}칸: {e.msg} (그 줄: {line.strip()[:120]!r}). "
+        raise ToolError("invalid_request", f"{path.name} 의 JSON 이 깨졌다. {e.lineno}줄 {e.colno}칸: {e.msg} (그 줄: {line.strip()[:120]!r}). "
                                            "앞 줄 끝의 쉼표·따옴표·괄호를 확인해 고친다") from e
     defaults = data.get("defaults", {}) if isinstance(data, dict) else {}
     cases = data["cases"] if isinstance(data, dict) else data
@@ -2432,11 +2457,11 @@ def _load_cases(path: Path) -> tuple[dict, list[dict]]:
         unknown = set(c) - CASE_KEYS
         if unknown:
             hints = [CASE_KEY_HINTS[k] for k in sorted(unknown) if k in CASE_KEY_HINTS]
-            raise ToolError("invalid_request", f"케이스 {name}: 모르는 키 {sorted(unknown)} — 무시하면 다른 입력으로 실행된다"
+            raise ToolError("invalid_request", f"케이스 {name}: 모르는 키 {sorted(unknown)}, 무시하면 다른 입력으로 실행된다"
                             + (f" ({'; '.join(hints)})" if hints else ""), recovery=f"쓸 수 있는 키: {sorted(CASE_KEYS)}")
         if isinstance(c.get("call"), str):  # "calc.js:total" 한 줄이면 대상(내 코드) 쪽 함수
             if not re.fullmatch(r".+\.\w+:[\w.$]+", c["call"]):
-                raise ToolError("invalid_request", f"케이스 {name}: call 은 '파일:함수' 형식 (예: \"calc.js:calculateOrder\") — "
+                raise ToolError("invalid_request", f"케이스 {name}: call 은 '파일:함수' 형식 (예: \"calc.js:calculateOrder\"), "
                                 f"받은 값 {c['call']!r}")
             c["call"] = {"target": c["call"]}
         if "call" in c and not isinstance(c["call"], dict):
@@ -2444,31 +2469,31 @@ def _load_cases(path: Path) -> tuple[dict, list[dict]]:
         if "runtime" in c and not isinstance(c["runtime"], dict):
             raise ToolError("invalid_request", f"케이스 {name}: runtime 은 {{\"target\": \"python3\"}} 처럼 쪽별로")
         if "args" in c and not isinstance(c["args"], list) and not per_side(c["args"]):
-            raise ToolError("invalid_request", f"케이스 {name}: args 는 목록 — 원본과 대상의 인자가 다르면 "
+            raise ToolError("invalid_request", f"케이스 {name}: args 는 목록, 원본과 대상의 인자가 다르면 "
                             '{"source": [...], "target": [...]} 처럼 쪽별로')
         if ("args" in c or "kwargs" in c) and "call" not in c:
-            raise ToolError("invalid_request", f"케이스 {name}: args·kwargs 는 함수 호출(call) 케이스용 — CLI 인자는 argv 로 적는다")
+            raise ToolError("invalid_request", f"케이스 {name}: args·kwargs 는 함수 호출(call) 케이스용, CLI 인자는 argv 로 적는다")
         if c.get("new") and not c.get("expect") and not c.get("invariant"):
             raise ToolError("invalid_request", f"케이스 {name}: new(원본에 없는 동작)는 expect(기대값)가 필요함")
         if "expect" in c and (not isinstance(c["expect"], dict) or not EXPECT_KEYS & set(c["expect"])):
             raise ToolError("invalid_request", f"케이스 {name}: expect 는 {sorted(EXPECT_KEYS)} 중 하나 이상을 가진 객체")
         # 모르는 기대값 키는 거절 — "stdout" 같은 오타가 조용히 무시되면 그 기대는 확인되지 않은 채 통과한다
         if isinstance(c.get("expect"), dict) and set(c["expect"]) - EXPECT_KEYS:
-            raise ToolError("invalid_request", f"케이스 {name}: expect 의 모르는 키 {sorted(set(c['expect']) - EXPECT_KEYS)} — "
+            raise ToolError("invalid_request", f"케이스 {name}: expect 의 모르는 키 {sorted(set(c['expect']) - EXPECT_KEYS)}, "
                             f"쓸 수 있는 키는 {sorted(EXPECT_KEYS)}")
         files = c["expect"].get("files") if isinstance(c.get("expect"), dict) else None
         if files is not None:
             if "screen" in c or not isinstance(files, list) or not files or \
                     not all(isinstance(f, dict) and str(f.get("path") or "").strip() for f in files):
                 raise ToolError("invalid_request", f"케이스 {name}: expect.files 는 [{{\"path\": \"대상 폴더 기준 결과 파일\", \"min_bytes\"?, "
-                                "\"seconds\": [최소, 최대]?, \"audio\"?, \"video\"?, \"not_silent\"?}] — CLI·함수·HTTP 케이스에서 쓴다 "
+                                "\"seconds\": [최소, 최대]?, \"audio\"?, \"video\"?, \"not_silent\"?}], CLI·함수·HTTP 케이스에서 쓴다 "
                                 "(케이스가 실제로 그 파일을 새로 만들어야 한다)")
             bad = [f["path"] for f in files if Path(str(f["path"])).is_absolute() or ".." in Path(str(f["path"])).parts]
             if bad:
-                raise ToolError("invalid_request", f"케이스 {name}: expect.files 의 path 는 대상 폴더 안의 상대 경로 — {bad[0]}")
+                raise ToolError("invalid_request", f"케이스 {name}: expect.files 의 path 는 대상 폴더 안의 상대 경로, {bad[0]}")
         # 함수 케이스의 status 는 'ok'(정상 반환)·'raised'(예외) — 숫자를 쓰면 승인된 뒤 검증에서 늘 어긋나 케이스를 다시 고치게 된다
         if "call" in c and isinstance(c.get("expect"), dict) and "status" in c["expect"] and c["expect"]["status"] not in ("ok", "raised"):
-            raise ToolError("invalid_request", f"케이스 {name}: 함수 호출 케이스의 expect.status 는 \"ok\"(정상 반환) 또는 \"raised\"(예외) — "
+            raise ToolError("invalid_request", f"케이스 {name}: 함수 호출 케이스의 expect.status 는 \"ok\"(정상 반환) 또는 \"raised\"(예외), "
                             f"받은 값 {c['expect']['status']!r}. 반환값은 body 로 비교하므로 정상 반환이면 status 는 빼도 된다")
     return defaults, out
 
@@ -2624,6 +2649,23 @@ def _run_side(cases: list[dict], side: _Side, *, url: str | None, cli: str | Non
             code = server.proc.returncode
             res = {"status": None, "body": None, "ms": res.get("ms"), "crashed": True,
                    "error": f"{side.name} 서버가 이 케이스에서 종료됨 (exit {code}) — {server.tail(400).strip()[-300:]}"}
+            # A crash in one case says something about that case — restart and go on with the next (different) case. But a
+            # server that dies with the same exit and the same last output as its previous crash is not reacting to the cases:
+            # restarting again only repeats it. Decided by what the crashes show, not by a count
+            crash = (code, re.sub(r"\d+", "#", server.tail(400).strip()[-300:]))
+            same_crash = getattr(server, "last_crash", None) == crash
+            server.last_crash = crash
+            if same_crash:
+                out.append({"name": name, **res})
+                why = (f"{side.name} 서버가 다시 띄운 뒤에도 앞과 같은 오류로 종료되어(exit {code}) 케이스와 상관없이 죽는 것으로 보고 "
+                       "더 띄우지 않았다 — 서버 오류를 고친 뒤 다시 검증한다. 실행 못 함")
+                for j, rest in enumerate(cases[i + 1:], i + 1):
+                    rname = rest.get("name") or f"case{j + 1}"
+                    if "screen" in rest and shots.get(j):  # screen cases ran together before this loop — their results stand
+                        out.append({"name": rname, **shots[j]})
+                    else:
+                        out.append({"name": rname, "status": None, "body": None, "error": why, "not_run": True})
+                return out, saved
             try:
                 server.restart()
             except ToolError as e:
@@ -2752,7 +2794,7 @@ def _run_source_cases(conn, proj, settings, port, cases, *, url, cmd, cli, trust
         if coverage_cmd:
             if copy is None:
                 raise ToolError("invalid_request", "coverage_cmd 는 원본을 직접 실행할 때만 (source_cmd/cli/call)")
-            side.shell(coverage_cmd, timeout=300)
+            side.shell(coverage_cmd, live=True)
         if coverage_report:
             if copy is None:
                 raise ToolError("invalid_request", "coverage_report 는 원본을 직접 실행할 때만")
@@ -2844,7 +2886,7 @@ def capture(conn, proj: dict, settings: Settings, port_id: str, cases_file: str,
         no_src = [c.get("name") or f"#{i + 1}" for i, c in enumerate(cases)
                   if isinstance(c.get("call"), dict) and "source" not in c["call"] and not c.get("new")]
         if no_src:
-            raise ToolError("invalid_request", f"케이스 {len(no_src)}개의 call 에 원본(source) 쪽이 없음: {', '.join(no_src[:8])} — "
+            raise ToolError("invalid_request", f"케이스 {len(no_src)}개의 call 에 원본(source) 쪽이 없음: {', '.join(no_src[:8])}, "
                             "'파일:함수' 한 줄은 대상(내 코드) 쪽 함수로 읽는다",
                             recovery='원본과 대상을 함께 적는다: "call": {"source": "원본파일:함수", "target": "대상파일:함수"} '
                                      '(예: {"source": "textstat/__init__.py:count_words", "target": "src/index.js:countWords"}). '
@@ -2998,7 +3040,7 @@ def _needs_server(c: dict) -> bool:
 
 def _casecov_files(d: Path) -> set[str]:
     out: set[str] = set()
-    for dp, _, fs in os.walk(d):
+    for dp, _, fs in fswalk.os_walk(d):
         for f in fs:
             out.add(Path(dp, f).relative_to(d).as_posix())
     return out
@@ -3335,10 +3377,10 @@ def verify(conn, proj: dict, settings: Settings, port_id: str, *, target_url: st
             raise ToolError("not_found", "골든 파일이 없음", recovery="port-capture 로 원본 응답을 먼저 저장하거나 source_* 로 실시간 비교")
         g = json.loads(golden_file.read_text(encoding="utf-8"))
         if g["commit"] != proj["commit_sha"]:
-            raise ToolError("invalid_request", "골든이 다른 커밋에서 만들어짐 — 다시 capture")
+            raise ToolError("invalid_request", "골든이 다른 커밋에서 만들어짐: 다시 capture")
         cap = _last_check(conn, port_id, "capture")
         if cap and cap["detail"].get("golden_sha") != hashlib.sha256(golden_file.read_bytes()).hexdigest():
-            raise ToolError("tampered", "골든 파일이 capture 뒤에 바뀜 — 툴킷 밖 수정",
+            raise ToolError("tampered", "골든 파일이 capture 뒤에 바뀜, 툴킷 밖 수정",
                             recovery="사용자에게 알리고 port-capture 로 다시 저장")
         cases, src = g["cases"], g["results"]
         source_kind = "golden"
@@ -3436,7 +3478,7 @@ def verify(conn, proj: dict, settings: Settings, port_id: str, *, target_url: st
         elif target_coverage_cmd or target_coverage_report:
             # 사용자가(에이전트가) 측정 명령·리포트를 직접 준 경우 — 그대로
             if target_coverage_cmd:
-                side.shell(target_coverage_cmd, timeout=600)
+                side.shell(target_coverage_cmd, live=True)
             if target_coverage_report:
                 reports.append(target_coverage_report)
         # 프로젝트 테스트 — 코드가 지난 검사 때와 같으면 그 결과를 쓴다 (같은 코드의 테스트는 같은 결과)
@@ -3818,7 +3860,8 @@ def _screen_rules(conn, settings, proj: dict, port_id: str, root: Path, fp: str)
             "note": "새 화면이 같은 부품을 다른 화면들과 다르게 쓴다 (근거는 다른 화면들의 실제 코드) — 같은 방식으로 고치거나, 일부러 "
                     "다르게 했으면 이유를 보고에 쓴다. 원래 있던 공통 부품을 고친 곳은 다른 화면도 함께 바뀐다 — 요청이 시킨 일이 아니면 "
                     "되돌리고 새 화면 쪽에서 해결한다. kind=reuse 는 이미 있는 것(번역 키·함수·클래스·값 목록)을 다시 만든 곳 — 근거의 "
-                    "기존 것을 그 자리에서 불러 쓰게 고친다 (기존 파일을 옮기거나 다른 기능의 파일을 고치지 않는다 — 그러려면 계획의 shared_changes 로 승인받는다). "
+                    "기존 것을 그 자리에서 불러 쓰게 고친다 (기존 파일을 옮기거나 다른 기능의 파일을 고치지 않는다 — 그러려면 계획의 shared_changes 로 승인받는다). kind=tone 은 새 문구가 이 제품의 기존 화면 문구와 다른 곳 — 말투(문장 종류마다 기존 문구가 쓰는 "
+                    "말투)·화면 언어·화면 글을 메시지 목록에 두는 방식·번역 키를 모든 언어에 더하는 것을 근거의 기존 문구처럼 맞춘다. "
                     + ("고치지 않고 둘 곳은 wb_port_verify(kept=[{at: 파일, why: 까닭}]) 로 까닭을 남긴다 — 그 까닭과 함께 사용자 확인 카드에 "
                        "올라간다. 고치지도 까닭을 남기지도 않은 곳이 있으면 인계되지 않는다 (툴킷이 확인한다)" if held else
                        "고치지 않고 둔 곳은 인계의 risks 에 파일과 까닭을 적어야 인계된다 (툴킷이 확인한다). 툴킷이 사용자 확인 카드로도 올렸다")}
@@ -3998,7 +4041,7 @@ _WALK_SKIP = {".beom", ".git", "node_modules", ".venv", "venv"}
 def _files(root: Path) -> set[str] | None:
     """대상 폴더의 파일 목록(상대 경로) — 검증 전후를 비교해 검증이 만든 파일만 치우려고. 너무 크면 None (치우지 않는다)."""
     out: set[str] = set()
-    for dirpath, dirs, files in os.walk(root):
+    for dirpath, dirs, files in fswalk.os_walk(root):
         dirs[:] = [d for d in dirs if d not in _WALK_SKIP]
         rel = Path(dirpath).relative_to(root)
         out.update(str(rel / f) for f in files)
@@ -4063,7 +4106,7 @@ def hollow_calls(cases: list[dict], root: Path) -> list[str]:
             continue
         if sources is None:
             sources = {}
-            for p in root.rglob("*.py"):
+            for p in fswalk.rglob(root, "*.py"):
                 if not (_SKIP_DIRS & set(p.relative_to(root).parts)):
                     try:
                         sources[p] = p.read_text(encoding="utf-8")

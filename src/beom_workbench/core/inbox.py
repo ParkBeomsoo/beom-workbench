@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import marshal
 import os
 import re
 import sys
@@ -19,6 +20,7 @@ import secrets
 import shlex
 import subprocess
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -417,13 +419,8 @@ def _append(path: Path, data: bytes) -> None:
         os.close(fd)
 
 
-def events(settings: Settings, run_id: str, offset: int = 0) -> tuple[list[dict], int]:
-    f = run_dir(settings, run_id) / "events.jsonl"
-    if not f.exists():
-        return [], offset
-    with open(f, "rb") as fh:
-        fh.seek(offset)
-        data = fh.read()
+def _parse_lines(data: bytes) -> tuple[list[dict], int]:
+    """Parse complete JSON lines; returns (events, bytes consumed up to the last newline)."""
     cut = data.rfind(b"\n") + 1  # 쓰는 중인 마지막 줄은 다음에 — 위치는 완성된 줄 끝까지만 옮긴다
     out = []
     for line in data[:cut].splitlines():
@@ -431,7 +428,66 @@ def events(settings: Settings, run_id: str, offset: int = 0) -> tuple[list[dict]
             out.append(json.loads(line.decode("utf-8", "replace")))
         except json.JSONDecodeError:
             continue
-    return out, offset + cut
+    return out, cut
+
+
+# Whole-file event cache per events.jsonl path. The file is append-only (log() is the only writer), so a later
+# call reads only the bytes appended since the last one. Entry: (ino, offset, tail, objs, blob) where offset is
+# the byte position after the last complete line, tail the bytes just before it (to detect a rewritten file of
+# equal or larger size) and blob a marshal snapshot of objs, so every caller gets its own deep copy cheaply.
+_EV_CACHE: dict[str, tuple[int, int, bytes, list, bytes | None]] = {}
+_EV_LOCK = threading.Lock()
+_EV_TAIL = 64
+
+
+def events(settings: Settings, run_id: str, offset: int = 0) -> tuple[list[dict], int]:
+    f = run_dir(settings, run_id) / "events.jsonl"
+    if not f.exists():
+        return [], offset
+    if offset:
+        # Callers that keep their own position already read incrementally.
+        with open(f, "rb") as fh:
+            fh.seek(offset)
+            out, cut = _parse_lines(fh.read())
+        return out, offset + cut
+    key = str(f)
+    with _EV_LOCK:
+        ent = _EV_CACHE.get(key)
+        try:
+            with open(f, "rb") as fh:
+                ino = os.fstat(fh.fileno()).st_ino
+                size = os.fstat(fh.fileno()).st_size
+                if ent is not None:
+                    c_ino, c_off, c_tail, objs, blob = ent
+                    same = c_ino == ino and size >= c_off
+                    if same and c_tail:
+                        fh.seek(c_off - len(c_tail))
+                        same = fh.read(len(c_tail)) == c_tail
+                    if not same:
+                        ent = None
+                if ent is None:
+                    c_off, objs, blob = 0, [], None
+                if size > c_off:
+                    fh.seek(c_off)
+                    new, cut = _parse_lines(fh.read(size - c_off))
+                    if cut:
+                        objs = objs + new
+                        blob = None
+                        c_off += cut
+                tail = b""
+                if c_off:
+                    fh.seek(max(0, c_off - _EV_TAIL))
+                    tail = fh.read(c_off - max(0, c_off - _EV_TAIL))
+        except OSError:
+            _EV_CACHE.pop(key, None)
+            return [], offset
+        if blob is None:
+            blob = marshal.dumps(objs)
+        if len(_EV_CACHE) > 64 and key not in _EV_CACHE:
+            _EV_CACHE.clear()
+        _EV_CACHE[key] = (ino, c_off, tail, objs, blob)
+    # A fresh deep copy per call: callers may mutate the events they get without touching the cache.
+    return marshal.loads(blob), c_off
 
 
 def tighten(policy: dict, changes: dict) -> dict:
@@ -534,7 +590,7 @@ def files_at_start(settings, run: dict) -> set[str] | None:
         if parts[0] != "160000":
             files.add(path)
             continue
-        sub = workbranch._git(root / path, "ls-tree", "-r", "--name-only", parts[2], timeout=60)
+        sub = workbranch._git(root / path, "ls-tree", "-r", "--name-only", parts[2])
         if sub.returncode == 0:
             files |= {f"{path}/{x.strip()}" for x in sub.stdout.splitlines() if x.strip()}
     have = {f.split("/", 1)[0] for f in files if "/" in f}
@@ -545,7 +601,7 @@ def files_at_start(settings, run: dict) -> set[str] | None:
         ref = next((r for r in ("origin/HEAD", "origin/main", "origin/master")
                     if workbranch._git(top, "rev-parse", "-q", "--verify", r).returncode == 0), None)
         if ref:
-            sub = workbranch._git(top, "ls-tree", "-r", "--name-only", ref, timeout=60)
+            sub = workbranch._git(top, "ls-tree", "-r", "--name-only", ref)
             if sub.returncode == 0:
                 files |= {f"{rel}/{x.strip()}" for x in sub.stdout.splitlines() if x.strip()}
     try:
@@ -726,21 +782,27 @@ def writes_db(cmd: str) -> bool:
     return bool(DB_CLIENT.search(cmd) and DB_WRITE.search(cmd))
 
 
-SECRET_SCAN_MAX = 2 * 1024 * 1024
+SECRET_SCAN_MAX = 2 * 1024 * 1024  # read size per block of the secret scan (memory), not a limit on what is scanned
 
 
 def secret_content(path) -> bool:
     """파일 내용에 비밀 값(토큰·비밀번호·개인 키·접속 문자열의 비밀번호)이 보이나 — 기록·명령을 가릴 때 쓰는 규칙(mask)과 같은 기준.
     이름이 아니라 내용(사실)으로 본다: 이름만 보면 .mcp.json(토큰)·accounts.local.md(계정) 같은 파일이 빠진다.
-    폴더·없는 파일·너무 큰 파일은 볼 수 없어 False (폴더 검색의 출력은 미리 거를 수 없다 — 남는 위험)."""
+    폴더·없는 파일은 볼 수 없어 False (폴더 검색의 출력은 미리 거를 수 없다 — 남는 위험). 큰 파일도 끝까지 본다 — 예전에는 2MB 를 넘으면
+    보지 않고 '비밀 없음'으로 통과시켰다. SECRET_SCAN_MAX 씩 나눠 읽어 메모리는 그만큼만 쓴다."""
     try:
         p = Path(str(path))
-        if not p.is_file() or p.stat().st_size > SECRET_SCAN_MAX:
+        if not p.is_file():
             return False
         from beom_workbench.core import mask
-        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
         # 확실한 신호만 (guess=False) — 무작위처럼 보이는 문자열 짐작은 기획서의 긴 경로·해시에도 걸려 읽기마다 묻게 했다
-        return any(changed for _, changed in mask.mask_lines(p.as_posix(), lines, guess=False))
+        with p.open("r", encoding="utf-8", errors="replace") as fh:
+            while True:  # bound: ends at the end of the file
+                block = fh.readlines(SECRET_SCAN_MAX)
+                if not block:
+                    return False
+                if any(changed for _, changed in mask.mask_lines(p.as_posix(), [x.rstrip(chr(10)) for x in block], guess=False)):
+                    return True
     except (OSError, ValueError):
         return False
 
@@ -751,7 +813,7 @@ def git_tracked(path) -> bool:
         p = Path(str(path))
         if not p.is_file():
             return False
-        out = workbranch._git(p.parent, "ls-files", "--error-unmatch", "--", p.name, timeout=15)
+        out = workbranch._git(p.parent, "ls-files", "--error-unmatch", "--", p.name)
         return out.returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
@@ -1233,7 +1295,9 @@ def _cmd_inside(cmd: str, root: Path) -> bool:
 # ---------------------------------------------------------------- 질문함
 
 def ask(settings: Settings, run_id: str, kind: str, payload: dict, timeout: float = 24 * 3600, poll: float = 0.5) -> dict:
-    """사람에게 묻고 답을 기다린다. kind: permission | question. 답이 없으면 timeout 뒤 거절로 본다."""
+    """사람에게 묻고 답을 기다린다. kind: permission | question.
+    timeout 이 지나도 답이 없으면 묻던 쪽(에이전트 도구 호출 — 그 CLI 의 도구 시간 한도가 있다)만 기다림을 멈춘다: 카드는 닫지 않고 거절로
+    적지도 않는다. 답은 사람이 정한다 — 나중에 온 답은 실행기가 받아 다음 라운드에 그대로 적용한다 (runner._settle_orphans)."""
     rid = secrets.token_hex(6)
     d = run_dir(settings, run_id) / "inbox"
     req = {"id": rid, "kind": kind, "at": _now(), **payload}
@@ -1287,10 +1351,11 @@ def ask(settings: Settings, run_id: str, kind: str, payload: dict, timeout: floa
             log(settings, run_id, "answer", id=rid, answer=ans, via="file")
             return ans
         time.sleep(poll)
-    (d / f"{rid}.json").unlink(missing_ok=True)
-    take_answer(ans_f)  # 시간이 지난 뒤 온 답 — 남겨 두지 않는다
-    log(settings, run_id, "answer", id=rid, answer={"timeout": True}, via="timeout")
-    return {"timeout": True}
+    # the card stays open for the person; only this wait ends (not a refusal, not 'no answer' recorded as an answer)
+    log(settings, run_id, "note", tone="warn",
+        text=f"질문·권한 카드에 {int(timeout // 3600) or 1}시간 넘게 답이 없어 에이전트는 기다림을 멈췄습니다. 카드는 그대로 열려 있고, "
+             "답하시면 다음 라운드에 그대로 반영됩니다")
+    return {"timeout": True, "open": True}
 
 
 def take_answer(f: Path) -> dict | None:

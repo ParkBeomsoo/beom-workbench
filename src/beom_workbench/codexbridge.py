@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import time
 import subprocess
 import sys
 import threading
@@ -71,14 +72,33 @@ class Server:
             self.proc.stdin.write((json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8"))
             self.proc.stdin.flush()
 
-    def request(self, method: str, params: dict, timeout: float = 120) -> dict:
+    def request(self, method: str, params: dict) -> dict:
+        """Send a request and wait for its answer with no clock: the wait goes on while the server lives and works (CPU, I/O) —
+        resuming a long thread can take a while. It ends when the server exits, or does nothing at all for the person's idle rule."""
         with self._lock:
             self._id += 1
             rid = self._id
         q: queue.Queue = queue.Queue()
         self._wait[rid] = q
         self.send({"id": rid, "method": method, "params": params})
-        msg = q.get(timeout=timeout)
+        from beom_workbench.common import liveness
+        from beom_workbench.core import procjob
+        idle = procjob.idle_seconds()
+        act, moved_at = liveness.sample(self.proc.pid), time.monotonic()
+        while True:  # bound: an answer, the server's exit, or the idle rule with nothing moving
+            try:
+                msg = q.get(timeout=5)
+                break
+            except queue.Empty:
+                pass
+            if self.proc.poll() is not None:
+                raise RuntimeError(f"{method}: Codex 앱 서버가 답 없이 끝남 (종료 코드 {self.proc.returncode})")
+            nxt = liveness.sample(self.proc.pid)
+            if liveness.moved(act, nxt) is not False:
+                moved_at = time.monotonic()
+            act = nxt
+            if time.monotonic() - moved_at > idle:
+                raise RuntimeError(f"{method}: Codex 앱 서버가 답 없이 {int(idle // 60)}분 동안 아무 일도 하지 않음 (멈춤)")
         if "error" in msg:
             raise RuntimeError(f"{method}: {msg['error'].get('message') if isinstance(msg['error'], dict) else msg['error']}")
         return msg.get("result") or {}
@@ -204,7 +224,7 @@ class Turn:
             return
         try:
             self.srv.request("turn/steer", {"threadId": self.thread_id, "expectedTurnId": self.turn_id,
-                                            "input": [{"type": "text", "text": f"[툴킷] {text}", "text_elements": []}]}, timeout=30)
+                                            "input": [{"type": "text", "text": f"[툴킷] {text}", "text_elements": []}]})
         except Exception as e:  # noqa: BLE001
             note(f"turn/steer 실패: {e}")
 
@@ -276,28 +296,28 @@ def main(argv: list[str]) -> int:
     turn = Turn(srv, spec)
     try:
         srv.request("initialize", {"clientInfo": {"name": "beom-workbench", "title": "beom-workbench", "version": "1"},
-                                   "capabilities": {"experimentalApi": False}}, timeout=120)
+                                   "capabilities": {"experimentalApi": False}})
         srv.notify("initialized")
         common = {"cwd": spec["cwd"], "approvalPolicy": "on-request", "sandbox": spec.get("sandbox", "workspace-write"),
                   **({"model": spec["model"]} if spec.get("model") else {})}
         if spec.get("session_id"):
             try:  # 예전 판이 보관해 둔 스레드면 꺼낸다 (지금은 라운드마다 툴킷 폴더로 옮겼다가 되돌린다 — agentrecords)
-                srv.request("thread/unarchive", {"threadId": spec["session_id"]}, timeout=30)
+                srv.request("thread/unarchive", {"threadId": spec["session_id"]})
             except Exception:  # noqa: BLE001 — 보관하지 않은 스레드면 그대로 이어 받는다
                 pass
-            res = srv.request("thread/resume", {"threadId": spec["session_id"], **common}, timeout=120)
+            res = srv.request("thread/resume", {"threadId": spec["session_id"], **common})
         else:
-            res = srv.request("thread/start", common, timeout=120)
+            res = srv.request("thread/start", common)
         turn.thread_id = ((res.get("thread") or {}).get("id")) or spec.get("session_id") or ""
         if not spec.get("session_id") and spec.get("title"):
             try:  # 목록에 보이는 동안은 툴킷이 연 스레드라는 것을 알 수 있게
-                srv.request("thread/name/set", {"threadId": turn.thread_id, "name": spec["title"][:80]}, timeout=30)
+                srv.request("thread/name/set", {"threadId": turn.thread_id, "name": spec["title"][:80]})
             except Exception:  # noqa: BLE001
                 pass
         emit({"type": "thread.started", "thread_id": turn.thread_id})
         started = srv.request("turn/start", {"threadId": turn.thread_id,
                                              "input": [{"type": "text", "text": prompt, "text_elements": []}],
-                                             **({"effort": spec["effort"]} if spec.get("effort") else {})}, timeout=120)
+                                             **({"effort": spec["effort"]} if spec.get("effort") else {})})
         turn.turn_id = (started.get("turn") or {}).get("id") or ""
         while True:
             msg = srv.inbox.get()
