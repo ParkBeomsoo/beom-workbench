@@ -352,15 +352,16 @@ set the flow to *follow the recommendations* to have it decide by its recommenda
 
 **Round rules** — set under the run options (applies to every run, and running runs pick up a change at their next decision) or with
 `beom-workbench rounds`: `stall_rounds` (no-progress rounds before stopping, default 3), `hard_rounds` (safety cap even when unlimited, 50),
-`round_idle_min` (end a round after this many silent minutes, 30), `round_max_min` (end a round that keeps producing output but never finishes, 120 — time spent waiting for your answers is not counted), `notify` (`all`, `important` = done/failed only, or `off`; a run notifies once until you look at the window again, then only flashes the taskbar), `on_limit` (`wait` or `stop` on a usage limit), `limit_wait_max_min`
-(stop instead of waiting when the reset is later than this, or when back-to-back limit waits add up past it — e.g. a free plan's weekly limit; default 360), `transient_retries` (5), `fail_rounds` (2) and `cost_budget_usd` (stop a run once it has spent this much — Claude Code only, which reports cost; 0 = no cap; continuing counts again from there).
-`beom-workbench rounds --set stall_rounds=5 on_limit=stop`, `--reset` restores the defaults.
+`round_idle_min` (end a round after this many silent minutes, 30), `round_max_min` (end a round that keeps producing output but never finishes, 120 — time spent waiting for your answers is not counted), `notify` (`all`, `important` = done/failed only, or `off`; a run notifies once until you look at the window again, then only flashes the taskbar), `transient_retries` (5), `fail_rounds` (2) and `cost_budget_usd` (stop a run once it has spent this much — Claude Code only, which reports cost; 0 = no cap; continuing counts again from there).
+`beom-workbench rounds --set stall_rounds=5`, `--reset` restores the defaults.
+
+The agent handles its own quota and retries. A terminal usage limit preserves the unfinished round for manual continuation. Workbench never schedules a quota retry.
 
 **When a round ends in an error** — it is handled apart from "no progress", and the failed round is not counted.
 
 | Cause | Handling |
 |---|---|
-| Usage limit (usage limit · 429 · quota) | reads the reset time from the message (otherwise 5 → 10 → 20 → 30 → 60 min), waits, then **reruns the same round**. Status *waiting for limit* with time left; sending a message retries at once |
+| Usage limit | The agent handles retries. On a terminal limit, continue manually after the provider resets the quota. |
 | Transient (overloaded · 5xx · network · timeout) | retries after 30 s → 1 → 2 → 5 → 10 min, then stops and tells you |
 | Expired login · bad key | stops at once as *login needed* with how to log in; continue after logging in |
 | Conversation too long (context exceeded) | continues in a new conversation — progress is re-read from the ledger |

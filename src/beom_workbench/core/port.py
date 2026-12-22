@@ -2690,7 +2690,7 @@ def _screens_for(cases: list[dict], side: _Side, url: str | None) -> dict[int, d
         return {i: {"status": None, "body": None, "error": "화면 케이스는 컨테이너 안에서는 아직 못 돌림 — trusted 로컬 실행으로"} for i in idx}
     if str(side.cwd) in (".", "") or not Path(side.cwd).is_dir():  # 사본이 없으면 현재 폴더를 내보내지 않는다
         return {i: {"status": None, "body": None, "error": "화면 케이스를 돌릴 폴더(대상 또는 원본 사본)가 없음"} for i in idx}
-    folder = getattr(side, "screens", None) or Path(tempfile.mkdtemp(prefix="screens-"))
+    folder = screens.output_path(Path(getattr(side, "screens", None) or tempfile.mkdtemp(prefix="screens-")))
     folder.mkdir(parents=True, exist_ok=True)
     out: dict[int, dict] = {}
     from beom_workbench.core import native
@@ -2700,7 +2700,7 @@ def _screens_for(cases: list[dict], side: _Side, url: str | None) -> dict[int, d
         e = c.get("expect") or {}
         name = re.sub(r"[^\w-]+", "_", c.get("name") or f"case{i + 1}")
         try:
-            r = native.capture(c["screen"], Path(side.cwd), str(folder / f"{name}.png"),
+            r = native.capture(c["screen"], Path(side.cwd), str(screens.output_path(folder / f"{name}.png")),
                                visible=e.get("visible") or [], selectors=[*(e.get("selectors") or []), *(e.get("absent") or [])])
             out[i] = native.to_result(r)
         except ToolError as err:
@@ -2716,7 +2716,7 @@ def _screens_for(cases: list[dict], side: _Side, url: str | None) -> dict[int, d
             try:
                 scr = _expand(c["screen"])  # 화면 동작의 입력값도 ($repeat)
                 spec = screens.page_spec(scr if isinstance(scr, dict) else {"path": str(scr)}, url,
-                                         side.cwd, str(folder / f"{name}.png"), file_base=served.base)
+                                         side.cwd, str(screens.output_path(folder / f"{name}.png")), file_base=served.base)
             except ToolError as e:
                 out[i] = {"status": None, "body": None, "error": e.message}
                 continue
@@ -2759,7 +2759,9 @@ def _source_side(settings: Settings, proj: dict, cases: list[dict], *, cmd: str 
 
 
 def _port_dir(settings: Settings, proj: dict, port_id: str) -> Path:
-    d = project_mod.workspace(settings, proj["id"]) / "ports" / port_id
+    from beom_workbench.core.screens import output_path
+    # Reserve space for cache keys and result file names before creating the port directory.
+    d = output_path(project_mod.workspace(settings, proj["id"]) / "ports" / port_id, reserve=80)
     d.mkdir(parents=True, exist_ok=True)
     return d
 

@@ -16,8 +16,6 @@ FIELDS: dict[str, tuple] = {
     "round_idle_min": (30, (5, 240), "에이전트가 이 시간(분) 동안 아무 출력이 없으면 그 라운드를 끝낸다"),
     "round_max_min": (120, (10, 600), "라운드 하나가 이 시간(분)을 넘기면 끝내고 다음 라운드로 — 출력은 계속 나오는데 같은 일을 되풀이할 때 "
                                      "(사람 답을 기다리는 시간은 빼고 센다)"),
-    "on_limit": ("wait", ("wait", "stop"), "사용 한도에 걸리면 wait: 풀릴 때까지 기다렸다 같은 라운드를 다시 / stop: 멈추고 알림"),
-    "limit_wait_max_min": (360, (10, 1440), "한도 대기를 이 시간(분)보다 길게 하지 않는다 — 넘으면 멈추고 알림"),
     "transient_retries": (5, (0, 10), "일시 장애(과부하·5xx·네트워크)를 다시 시도하는 횟수 — 30초부터 두 배씩, 최대 10분 간격"),
     "fail_rounds": (2, (1, 5), "아무것도 못 하고 오류로 끝난 라운드가 이만큼 이어지면 멈춘다"),
     "notify": ("all", ("all", "important", "off"), "창이 뒤에 있을 때의 Windows 알림 — all: 확인 요청·끝남·실패 / important: 끝남·실패만 / off: 안 보냄 "
@@ -101,6 +99,21 @@ def budget_left(settings, run: dict) -> float | None:
         return None
     r = (inbox.load_run(settings, run["id"]) if run.get("id") else None) or run
     return cap - (float(r.get("cost_usd") or 0) - float(r.get("cost_base") or 0))
+
+
+def helper_exhausted(settings, run: dict) -> bool:
+    """Respect an explicit run budget between helper calls, including within a studio."""
+    from beom_workbench.core import inbox
+    if not run.get("id") or settings is None:
+        return False
+    cap = int(get(settings).get("token_budget_k") or 0) * 1000
+    if cap:
+        live = inbox.load_run(settings, run["id"]) or run
+        if int(live.get("tokens") or 0) - int(live.get("token_base") or 0) >= cap:
+            return True
+    left = budget_left(settings, run)
+    return left is not None and left <= 0
+
 
 
 def helper_limit_flags(settings, run: dict, known_flags) -> list[str]:

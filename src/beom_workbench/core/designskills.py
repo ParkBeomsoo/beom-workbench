@@ -310,7 +310,7 @@ def guide(settings, stage: str, run: dict | None = None, agent_id: str = "claude
     items = (rec.get("stages") or {}).get(stage) or []
     if not items:
         return {"text": "", "used": [], "missing": []}
-    skills = {e["name"]: e for e in find(settings, run, agent_id)}
+    skills = {e["name"]: e for e in find(settings, run, (run or {}).get("agent") or agent_id)}
     lic = {x["name"]: (x.get("license") or "", x.get("repo") or "") for x in defaults()}  # 출처 표기 (CC-BY 는 출처를 밝히라 한다)
     parts, used, missing = [], [], []
     for it in items:
@@ -343,6 +343,6 @@ def guide(settings, stage: str, run: dict | None = None, agent_id: str = "claude
     if not parts:
         return {"text": "", "used": [], "missing": missing}
     house = "\n".join(f"- {x}" for x in rec.get("house") or [])
-    text = ("<guide>\n툴킷이 이 단계에 맞게 디자인 스킬에서 골라 넣은 지침이다 — 이 단계의 방법과 점검 목록으로 쓴다 (따로 불러 읽지 않아도 된다).\n"
+    text = ("<guide>\n툴킷이 이 단계에 맞게 디자인 스킬에서 골라 넣은 지침이다 — 참고 자료다. 사용자 목표, 기존 제품 관례, 실제 제약을 먼저 따른다. 필요한 조항만 취하고 같은 검사를 중복 실행하지 않는다.\n"
             + (f"이 규칙이 스킬 글보다 앞선다:\n{house}\n" if house else "") + "\n".join(parts) + "\n</guide>\n")
     return {"text": text, "used": used, "missing": missing}

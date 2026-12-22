@@ -143,6 +143,28 @@ def needs_analysis(run: dict) -> bool:
     return run.get("mode") == "reference" or bool(run.get("context_project"))
 
 
+def opus_model(model: str | None = None) -> str:
+    """Retain a pinned Opus release, otherwise select the Claude Code Opus alias."""
+    name = (model or "").strip().lower()
+    return name if re.fullmatch(r"(?:claude-)?opus(?:-\d+)*(?:\[1m\])?", name) else "opus"
+
+
+def helper_run(run: dict, *, requested: str = "") -> dict:
+    """Explicit models for child CLI calls. Never inherit a costly or unknown account default."""
+    agent = run.get("agent") or "claude"
+    model = (requested or run.get("model") or "").strip().lower()
+    if agent == "claude":
+        # Keep Opus throughout research, design and review. Never downgrade on a limit.
+        model = opus_model(model)
+    elif agent == "codex":
+        if not re.fullmatch(r"gpt-\d+(?:\.\d+)?-(?:luna|mini)", model):
+            model = "gpt-5.6-luna"
+    else:
+        return run
+    effort = run.get("effort")
+    return {**run, "model": model, "_helper": True, "effort": effort if effort in ("low", "medium") else "medium"}
+
+
 def _claude_alias(model: str) -> str:
     """claude-opus-5-5 → opus (Claude Code 가 받는 별칭). 별칭이 없는 모델은 그대로."""
     m = model.lower()
@@ -490,8 +512,7 @@ class ClaudeCode(Agent):
             argv += ["--tools", ",".join(CLAUDE_TOOLS)]
         if "--disable-slash-commands" in known:  # 사용자 스킬·명령 목록이 지시문에 실리지 않게 (이 실행에 쓰지 않는다)
             argv.append("--disable-slash-commands")
-        if run.get("model"):
-            argv += ["--model", run["model"]]
+        argv += ["--model", opus_model(run.get("model"))]
         if run.get("effort"):
             argv += ["--effort", run["effort"]]
         if run.get("session_id"):
@@ -517,6 +538,9 @@ class ClaudeCode(Agent):
                 # 셸 명령 직후 — 승인 안 된 공통 부품이 바뀌었으면 되돌리고 알린다 (셸로 쓴 것은 편집 전 확인을 지나지 않는다)
                 cfg["hooks"].setdefault("PostToolUse", []).append(
                     {"matcher": "Bash|PowerShell", "hooks": [{"type": "command", "command": gate, "timeout": 30}]})
+        # Per invocation only. Leave the user's global and project settings untouched.
+        if os.environ.get("BEOM_WORKBENCH_KEEP_ATTRIBUTION") != "1":
+            cfg["attribution"] = {"commit": "", "pr": "", "sessionUrl": False}
         if cfg:
             sfile = d / "claude-settings.json"
             sfile.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
@@ -532,12 +556,9 @@ class ClaudeCode(Agent):
     def models(self) -> list[dict]:
         """계정에서 쓸 수 있는 모델 — Claude Code 가 받아 둔 목록에서. 목록이 없으면(한 번도 안 열었거나 오래된 버전) 별칭으로
         (별칭은 Claude Code 가 그때의 최신 모델로 풀어 준다)."""
-        base = [{"id": "", "label": "기본값", "note": "계정 설정을 따름"}]
-        cat = _claude_catalog()
-        if cat:
-            return base + cat
-        return base + [{"id": "opus", "label": "Opus", "note": "강함"}, {"id": "sonnet", "label": "Sonnet", "note": "균형"},
-                       {"id": "haiku", "label": "Haiku", "note": "빠름"}]
+        options = [{"id": "opus", "label": "Opus", "note": "설계·구현·검토에 동일하게 적용"}]
+        return options + [m for m in _claude_catalog() if m.get("id") != "opus"
+                          and opus_model(m.get("id")) == m.get("id")]
 
     def current(self) -> dict:
         home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
@@ -583,6 +604,9 @@ class ClaudeCode(Agent):
 
     def env(self, run):
         env = quiet_env()
+        for name in ("ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_MODEL"):
+            env.pop(name, None)
+        env["CLAUDE_CODE_SUBAGENT_MODEL"] = opus_model(run.get("model"))
         if run.get("auth") != "api_key":
             env.pop("ANTHROPIC_API_KEY", None)  # 키가 있으면 -p 는 항상 키를 쓴다 — 구독 로그인으로 돌게 뺀다
         # 툴킷의 대화로 기록되게 — Claude 데스크톱·Claude Code 안에서 앱을 띄우면 그 값(claude-desktop 등)을 물려받아, 툴킷과 에이전트의
@@ -643,14 +667,55 @@ class ClaudeCode(Agent):
             windows = [int(v.get("contextWindow") or 0) for v in (ev.get("modelUsage") or {}).values() if isinstance(v, dict)]
             if any(windows):
                 out.append({"kind": "context", "window": max(windows)})
+            text = ev.get("result") or ""
+            if ev.get("is_error") and ev.get("errors"):
+                text = "\n".join([str(ev["errors"]), str(text)])
             out.append({"kind": "result", "ok": not ev.get("is_error"), "subtype": ev.get("subtype"),
                         "session_id": ev.get("session_id"), "cost_usd": ev.get("total_cost_usd"), "turns": ev.get("num_turns"),
-                        "usage": ev.get("usage"), "models": ev.get("modelUsage"), "text": (ev.get("result") or "")[:2000]})
+                        "usage": ev.get("usage"), "models": ev.get("modelUsage"), "text": str(text)[:2000]})  # cut: CLI result preview
             return out
         return []
 
 
 # ---------------------------------------------------------------- Codex
+
+def codex_mcp_config(srv: dict) -> list[str]:
+    """Wait for the toolkit catalog before a main or studio agent can start."""
+    prefix = f"mcp_servers.{MCP_NAME}"
+    env = ", ".join(f'{k}={json.dumps(v)}' for k, v in srv["env"].items())
+    return [f'{prefix}.command={json.dumps(srv["command"])}', f'{prefix}.args={json.dumps(srv["args"])}',
+            f'{prefix}.env={{{env}}}', f'{prefix}.default_tools_approval_mode="approve"',
+            f'{prefix}.startup_timeout_sec={MCP_STARTUP_SEC}', f'{prefix}.tool_timeout_sec={MCP_TOOL_SEC}',
+            f'{prefix}.startup_readiness="catalog"', f"{prefix}.required=true"]
+
+
+def codex_helper_result(output: str) -> dict:
+    """A helper finishes only with a completed turn. Interim errors and partial messages never count as success."""
+    result = {"ok": False, "text": "", "calls": [], "cost_usd": 0.0, "error": "Codex 완료 기록이 없습니다"}
+    for line in output.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("type") == "thread.started":
+            result["session_id"] = ev.get("thread_id")
+        elif ev.get("type") == "item.completed":
+            item = ev.get("item") or {}
+            if item.get("type") in ("agent_message", "assistant_message"):
+                result["text"] = str(item.get("text") or "")
+            elif item.get("type") == "mcp_tool_call":
+                result["calls"].append([str(item.get("tool") or ""), str(item.get("status") or "")])
+        elif ev.get("type") in ("turn.failed", "error"):
+            err = ev.get("error") or ev.get("message")
+            result.update(ok=False, error=str(err.get("message") if isinstance(err, dict) else err)[:500])  # cut: short error for studio status
+        elif ev.get("type") == "turn.completed":
+            result.update(ok=True, usage=ev.get("usage") or {})
+            result.pop("error", None)
+    return result
+
+
 
 class Codex(Agent):
     id, name = "codex", "Codex"
@@ -691,17 +756,7 @@ class Codex(Agent):
         pol = run.get("policy") or {}
         sandboxed = sandbox.selected(run, agent=self.id)
         mode = "workspace-write" if sandboxed else "danger-full-access"
-        cfg = [f'mcp_servers.{MCP_NAME}.command={json.dumps(srv["command"])}',
-               f'mcp_servers.{MCP_NAME}.args={json.dumps(srv["args"])}',
-               "mcp_servers.%s.env={%s}" % (MCP_NAME, ", ".join(f'{k}={json.dumps(v)}' for k, v in srv["env"].items())),
-               # "auto" 는 도구마다 승인을 물어보는데 approval_policy=never 라 전부 거절된다 — 우리 도구는 항상 허용
-               f"mcp_servers.{MCP_NAME}.default_tools_approval_mode=\"approve\"",
-               # 서버 기동은 mcp SDK import 만 수 초 (기본 10초를 넘길 때가 있음), 사람에게 묻는 도구는 답을 기다린다
-               f"mcp_servers.{MCP_NAME}.startup_timeout_sec={MCP_STARTUP_SEC}",
-               f"mcp_servers.{MCP_NAME}.tool_timeout_sec={MCP_TOOL_SEC}",
-               # 기본("connection")은 도구 목록이 오기 전에 작업을 시작해 버린다 — 목록까지 기다리고, 못 붙으면 실패로 끝낸다
-               f'mcp_servers.{MCP_NAME}.startup_readiness="catalog"', f"mcp_servers.{MCP_NAME}.required=true",
-               f'sandbox_mode="{mode}"', 'approval_policy="never"']
+        cfg = codex_mcp_config(srv) + [f'sandbox_mode="{mode}"', 'approval_policy="never"']
         if sandboxed:
             cfg.append(f"sandbox_workspace_write.network_access={'true' if pol.get('web') == 'allow' else 'false'}")
         if sandboxed and sys.platform == "win32":
@@ -848,8 +903,13 @@ class Codex(Agent):
         if t == "turn.completed":
             return [{"kind": "result", "ok": True, "usage": ev.get("usage")}]
         if t in ("turn.failed", "error"):
-            msg = (ev.get("error") or {}).get("message") if isinstance(ev.get("error"), dict) else ev.get("message")
-            return [{"kind": "result", "ok": False, "text": str(msg)[:2000]}]
+            if ev.get("willRetry"):
+                return []
+            err = ev.get("error")
+            msg = (err.get("message") if isinstance(err, dict) else err) or ev.get("message") or "Codex failed"
+            if isinstance(err, dict) and err.get("codexErrorInfo") == "usageLimitExceeded":
+                msg = f"usage limit reached {msg}"
+            return [{"kind": "result", "ok": False, "text": str(msg)[:2000], "usage": ev.get("usage")}]
         return []
 
 

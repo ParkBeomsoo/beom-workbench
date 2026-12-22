@@ -408,8 +408,8 @@ body.resizing iframe { pointer-events: none; }
 .att button:hover { color: var(--text); background: var(--hover); }
 
 /* ---------------------------------------------------------------- 홈 */
-.homewrap { overflow: auto; height: 100vh; padding: 10vh 6vw 56px; }
-.homein { max-width: 820px; margin: 0 auto; }
+.homewrap { overflow: auto; height: 100vh; padding: clamp(24px, 4.4vh, 60px) 5vw 48px; container-type: inline-size; }
+.homein { max-width: 884px; margin: 0 auto; }
 .homewrap h1 { font-size: var(--fs-display); font-weight: 680; letter-spacing: -0.035em; margin: 0 0 6px; line-height: 1.25; }
 .lede { margin: 0 0 26px; color: var(--muted); font-size: var(--fs-lead); }
 /* 모드 탭 — 밑줄 하나로 고른 것을 보인다 (카드 넷을 늘어놓지 않는다) */
@@ -966,6 +966,8 @@ body.resizing iframe { pointer-events: none; }
 .dseg.looks { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
 .opt.look { display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 6px; text-align: left; white-space: normal; height: auto; }
 .opt.look .lookimg { width: 100%; aspect-ratio: 390 / 844; object-fit: cover; object-position: top; border-radius: var(--r-xs); border: 1px solid var(--line); background: var(--sunk); }
+.look-review { display: grid; gap: 3px; font-size: var(--fs-caption); line-height: 1.45; white-space: normal; overflow-wrap: anywhere; }
+.look-review span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .opt.look.on { box-shadow: inset 0 0 0 1px var(--ink); }
 .opt.look .lt { font-size: var(--fs-caption); line-height: 1.4; }
 /* 기존 화면 규칙 따름 — 규칙 한 줄, 아래에 근거 파일:줄 */
@@ -1241,3 +1243,53 @@ body.resizing iframe { pointer-events: none; }
 .bp.clamp.open { display: block; -webkit-line-clamp: unset; }
 .bp.clamp:hover { background: var(--hover); }
 .bp.clamp:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+.text-preview { padding: 4px 10px 10px; display: grid; gap: 10px; }
+.text-preview textarea { display: block; width: 100%; resize: vertical; min-height: 92px; padding: 10px; font: inherit;
+  line-height: 1.55; color: var(--text); background: var(--panel); border: 1px solid var(--line3); border-radius: var(--r-md); }
+.text-preview textarea:focus-visible { outline: 2px solid var(--ink); }
+.text-preview label { display: flex; align-items: center; gap: 8px; }
+.text-preview button { justify-self: end; }
+.text-preview .pnote { overflow-wrap: anywhere; padding: 0; margin: 0; }
+.text-preview .pnote:empty { display: none; }
+
+/* Home: align the compose area and give each starting example a complete keyboard target. */
+.homewrap h1 { display:flex; align-items:center; justify-content:space-between; gap:20px; font-size:clamp(30px,4.3cqw,44px); font-weight:740; }
+.homewrap h1::after { content:""; width:156px; height:78px; flex:none; background:center / contain no-repeat url("bench.svg"); }
+.homewrap .modetabs { margin-top:16px; gap:clamp(5px,2.8cqw,30px); flex-wrap:wrap; overflow:visible; border-bottom:1px solid var(--line2); }
+.homewrap .mtab { margin:0; border:0; border-bottom:2px solid transparent; border-radius:0; padding:12px 4px; font-size:14px; }
+.homewrap .mtab.on { color:var(--text); background:transparent; border-bottom-color:var(--ink); }
+.homewrap .mtab.on svg {color:var(--ink)}
+.homewrap .modeinfo { align-items:center; margin:14px 0 20px; flex-wrap:wrap; gap:8px 20px; justify-content:space-between }
+.homewrap .modeinfo p { flex:1 1 410px;line-height:1.6; }
+.homewrap .mflow { font-size:var(--fs-caption); gap:9px; flex-wrap:wrap; color:var(--muted); }
+.homewrap .mflow li { gap:9px; }
+.homewrap .mflow li:first-child { color:var(--ink); font-weight:650; }
+.homewrap .homehint { flex-wrap:wrap;gap:5px 14px;color:var(--muted); }
+.homewrap .ex:focus-visible, .homewrap .mtab:focus-visible { outline:2px solid var(--ink);outline-offset:3px; }
+.homewrap .homebox .box { border-radius:18px; padding:20px 17px 15px 22px; }
+.homewrap .homebox .box:focus-within { border-color:color-mix(in srgb,var(--ink) 54%,var(--line2)); box-shadow:0 2px 4px #1b1a1605,0 10px 28px #1b1a1609; }
+.homewrap .homebox textarea { min-height:100px; font-size:16px; line-height:1.7; }
+.homewrap .examples { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin-top:27px; }
+.homewrap .exh { grid-column:1/-1; margin-bottom:0; }
+.homewrap .ex { position:relative; display:flex; flex-direction:column; align-items:flex-start; gap:12px; padding:16px 17px; background:var(--panel); border:1px solid var(--line2); border-radius:var(--r-md); font-size:var(--fs-ui); color:var(--text); text-wrap:pretty; overflow-wrap:anywhere; }
+.homewrap .ex .exicon { color:var(--ink); width:30px; height:30px; flex:none; border-radius:9px; padding:6px; background:var(--signal-soft); }
+.homewrap .ex .exicon svg {width:100%;height:100%}
+.homewrap .ex:nth-of-type(2) .exicon { color:light-dark(#206958,#8ddcc8); background:color-mix(in srgb,#4da88a 15%,transparent) }
+.homewrap .ex:nth-of-type(3) .exicon { color:light-dark(#465fa4,#b9c9ff); background:color-mix(in srgb,#7393ed 14%,transparent) }
+.homewrap .exh,.homewrap .rech {font-size:14px;font-weight:680;color:var(--text)}
+.homewrap .ex {line-height:1.6; transition:background .14s, border-color .14s}
+.side .newbtn {height:39px;border-radius:10px}
+.side .brand {padding-top:9px;padding-bottom:23px}
+.homewrap .rrow {padding-block:13px}
+.homewrap .homebox textarea::placeholder {color:var(--muted)}
+.homewrap .ex .exgo { position:absolute; top:17px; right:16px; opacity:1; }
+.homewrap .ex:hover { border-color:var(--ink); background:var(--signal-soft); }
+.homewrap .recent { margin-top:28px; }
+@container (max-width:670px){
+ .homewrap h1::after{ width:116px;height:58px }
+ .homewrap .examples{grid-template-columns:1fr;gap:7px}
+ .homewrap .ex{flex-direction:row;align-items:center;padding:13px 40px 13px 14px}
+ .homewrap .mtab{padding:10px}
+}
+@container (max-width:460px){.homewrap h1::after{display:none}}

@@ -82,6 +82,8 @@ def _status(run: dict, asks: int, reviews: int, alive: bool = True) -> tuple[str
         return "중단됨", "idle"  # 진행하던 실행기가 사라짐 (앱을 닫았거나 비정상 종료) — 이어서 진행으로 재개
     if s not in ("done", "error") and (asks or reviews or s in ("waiting_approval", "waiting_plan")):
         return "내 차례", "turn"
+    if s == "stopped" and run.get("stop_reason") == "agent_limit":
+        return "사용 한도", "check"
     if s == "waiting_limit":
         return ("한도 대기", "wait") if alive else ("중단됨", "idle")
     if s == "waiting_retry":
@@ -493,6 +495,13 @@ def feed(settings, run: dict, live: bool = False) -> list[dict]:
             if e.get("cause") not in ("limit", "transient", "auth", "context"):
                 out.append({"type": "note", "tone": "fail", "text": f"라운드가 오류로 끝남 · {e.get('text') or e.get('subtype') or ''}"[:300], "crash": True})
         elif k == "limit_wait":
+            if e.get("stopped"):
+                reset = str(e.get("until") or "")[:16].replace("T", " ")  # cut: display local time to the minute, original ISO kept in event
+                out.append({"type": "note", "tone": "warn", "detail": e.get("text"),
+                            "text": f"{e.get('agent') or '에이전트'} 사용 한도로 중단됐습니다. "
+                                    + (f"에이전트가 알린 재개 시각은 {reset}입니다. " if reset else "")
+                                    + "한도가 풀리면 이어서 진행하세요."})
+                continue
             when = _clock(e.get("until"))
             out.append({"type": "note", "tone": "wait", "until": e.get("until"),
                         "text": (f"{e.get('agent') or '에이전트'} 사용 한도에 걸렸습니다. {when}에 이 라운드를 다시 시작합니다"
@@ -878,7 +887,7 @@ def _detail(settings, run_id: str) -> dict:
         accepted = bool(run.get("accepted")) and run.get("status") == "done"
         # 사용자가 수락한 작업은 완료다 — 그때의 결과로 모두 채우고, 그 뒤 폴더가 바뀐 것으로 다시 따지지 않는다.
         # 완료할 때 채워지지 않았던 조건이 있으면 '수락으로 완료'라고만 적는다.
-        out.update(gates=[{"name": k, "label": _gate_label(k, mode, bool(at_finish)), "ok": True if accepted else v,
+        out.update(gates=[{"name": k, "label": _gate_label(k, mode, bool(at_finish)), "ok": v,
                            **({"by_accept": True} if accepted and not v else {}),
                            **({"why": (st.get("gate_why") or {}).get(k)} if not v and not at_finish and (st.get("gate_why") or {}).get(k) else {}),
                            **({"now_ok": st["gates"].get(k)} if at_finish and not accepted and st["gates"].get(k) != v else {})}

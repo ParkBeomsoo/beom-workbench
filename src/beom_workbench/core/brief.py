@@ -894,6 +894,55 @@ def _check_compare(roots: list, policy: str, policies: list[str] | None, problem
                 + " — 문서 이름·절(또는 파일:줄)을 적거나, 근거가 없으면 '가정(기존 문서 없음)'으로")
 
 
+def _static_preview(path: Path, root: Path) -> str | None:
+    """A self-contained kit page can be measured without a loopback server. Never grant file:// access."""
+    return _inline_page(path, root / "wireframes", ("_kit.css", "_theme.css"))
+
+
+def _inline_page(path: Path, folder: Path, sheets: tuple[str, ...]) -> str | None:
+    import base64
+
+    if (path.parent.resolve() != folder or path.is_symlink() or path.name.startswith(".")
+            or path.suffix.lower() not in (".html", ".htm")):
+        return None
+    try:
+        html = path.read_text(encoding="utf-8")
+        for sheet in sheets:
+            tag = re.compile(r'<link\s+rel=["\x27]stylesheet["\x27]\s+href=["\x27]' + re.escape(sheet) + r'["\x27]\s*/?>', re.I)
+            if tag.search(html):
+                css = path.parent / sheet
+                if css.resolve() != css:
+                    return None
+                content = css.read_text(encoding="utf-8")
+                html = tag.sub(lambda m: "<style>" + content + "</style>", html)
+    except (OSError, UnicodeError):
+        return None
+    if re.search(r"<(?:link|script|iframe|object|embed|base|image|img|video|audio|source|meta\s+[^>]*http-equiv)\b|@import\b|url\s*\(", html, re.I):
+        return None  # pages with additional resources require a real server
+    data = base64.b64encode(html.encode("utf-8")).decode("ascii")
+    return "data:text/html;charset=utf-8;base64," + data if len(data) < 2_000_000 else None  # limit: Chromium data URL
+
+
+def retry_static(root: Path, files: list[Path], pages: list[dict], got: list[dict]) -> None:
+    """One fallback for plain local HTML when loopback navigation failed. No scripts, hidden files or remote pages."""
+    from beom_workbench.core import screens as scr
+    base = root.resolve()
+    allowed = {base, base / ".beom" / "looks", base / ".beom" / "design"}
+    retry = {}
+    for i, (path, page, result) in enumerate(zip(files, pages, got)):
+        if result.get("ok") or "페이지를 열지 못함" not in (result.get("errors") or []):
+            continue
+        folder = path.parent.resolve()
+        if folder not in allowed or page.get("actions"):
+            continue
+        url = _inline_page(path, folder, (path.stem + "-system.css",) if folder != base else ())
+        if url:
+            retry[i] = {**page, "url": url}
+    if retry:
+        for i, result in zip(retry, scr.capture(list(retry.values()))):
+            got[i] = {**result, "static_preview": True}
+
+
 def screens(target_root: str | Path, files: list[str] | None = None, mobile: bool = False, audit: bool = False) -> dict:
     """와이어프레임 HTML 을 브라우저 엔진으로 열어 스크린샷을 shots/ 에 남긴다 — 깨지거나 스크립트 오류가 나면 알려 준다."""
     from beom_workbench.core import screens as scr
@@ -915,9 +964,18 @@ def screens(target_root: str | Path, files: list[str] | None = None, mobile: boo
         pages = [scr.page_spec({"file": p.relative_to(root).as_posix(), "mobile": mobile, "wait_ms": 500, "audit": audit}, None, root,
                                str(out_dir / f"{p.stem}{'-mobile' if mobile else ''}.png"), file_base=srv.base) for p in picks]
         got = scr.capture(pages)
+    fallback = {}
+    for i, (path, shot) in enumerate(zip(picks, got)):
+        if not shot.get("ok") and "페이지를 열지 못함" in (shot.get("errors") or []):
+            url = _static_preview(path, root)
+            if url:
+                fallback[i] = {**pages[i], "url": url}
+    if fallback:
+        for i, replacement in zip(fallback, scr.capture(list(fallback.values()))):
+            got[i] = {**replacement, "static_preview": True}
     res = []
     for p, r in zip(picks, got):
-        res.append({"file": p.name, "ok": bool(r.get("ok")), "shot": r.get("out") if r.get("ok") else None,
+        res.append({"file": p.name, "ok": bool(r.get("ok")), **({"static_preview": True} if r.get("static_preview") else {}), "shot": r.get("out") if r.get("ok") else None,
                     "title": r.get("title"), "errors": (r.get("errors") or [])[:3], **({"audit": r.get("audit")} if audit else {})})
     return {"shots": res, "folder": str(out_dir)}
 
