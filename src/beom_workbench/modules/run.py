@@ -6745,7 +6745,7 @@ def wb_design_icons(query: str, limit: int = 12) -> dict:
 def wb_design_image(prompt: str, file: str, width: int = 1536, height: int = 864, seed: int = 0) -> dict:
     """그림 만들기 — 이 PC 의 그래픽 카드로 시안에 넣을 그림 한 장을 만들어 .beom/design/img/ 에 둔다 (인터넷으로 보내지 않고 사용료가 없다).
     prompt: 영어 문장으로 — 그림체를 맨 앞에(적지 않거나 뒤에 적으면 사진처럼 나온다), 무엇이(하나의 분명한 대상) 어디에, 빛과 색(페이지 바탕색에 맞춰), 구도와 글을 얹을 빈 자리. 글자·로고·
-    UI 는 넣지 않는다 (글자는 HTML 로 얹는다). file: 폴더 없는 이름.png — 시안 HTML 은 img/<이름> 으로 쓴다. 같은 이름이 있으면 덮지 않고
+    UI 는 넣지 않는다 (글자는 HTML 로 얹는다). file: 폴더 없는 이름.webp (파일이 가볍다. 무손실이 필요하면 .png) — 시안 HTML 은 img/<이름> 으로 쓴다. 같은 이름이 있으면 덮지 않고
     번호를 붙인 이름을 돌려준다. width·height: 들어갈 자리의 비율대로 (큰 값은 비율을 지켜 줄인다). seed: 같은 그림을 다시 만들 때만.
     실제로 있는 장소·상품·사람을 찍은 사진인 척하는 그림은 만들지 않는다 — 그 자리는 실제 사진이 들어갈 자리로 둔다."""
     from beom_workbench.core import imagegen
@@ -6754,8 +6754,8 @@ def wb_design_image(prompt: str, file: str, width: int = 1536, height: int = 864
         return {"ok": False, "error": "자동 실행 안에서만 쓴다"}
     if not imagegen.installed(settings):
         return {"ok": False, "error": "그림 생성기가 설치되지 않음 — 그림은 인라인 SVG·CSS 로 만든다 (앱 설정의 도구에서 '그림 생성기'를 받으면 쓸 수 있다)"}
-    if not re.fullmatch(r"[A-Za-z0-9][\w-]{0,60}\.png", str(file or ""), re.A):
-        return {"ok": False, "error": "file 은 폴더 없는 영문 이름.png"}
+    if not re.fullmatch(r"[A-Za-z0-9][\w-]{0,60}\.(?:webp|png)", str(file or ""), re.A):
+        return {"ok": False, "error": "file 은 폴더 없는 영문 이름.webp (또는 .png)"}
     design = Path(run["target_root"]).resolve() / ".beom" / "design"
     folder = design / imagegen.DIR
     if folder.resolve() != folder:
@@ -6764,7 +6764,7 @@ def wb_design_image(prompt: str, file: str, width: int = 1536, height: int = 864
     out, n = folder / file, 1
     while out.exists():  # bound: the files in the folder — an earlier version of the look may still use the picture under this name
         n += 1
-        out = folder / f"{file[:-4]}-{n}.png"
+        out = folder / f"{Path(file).stem}-{n}{Path(file).suffix}"
     try:
         w, h, sd = int(width), int(height), int(seed or 0)
     except (TypeError, ValueError):
