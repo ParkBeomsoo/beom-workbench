@@ -1,0 +1,24 @@
+{
+ "_note": "Local image generator the toolkit downloads itself, pinned by release tag / repository commit with a sha256 per file. One prebuilt program (no Python packages, no server left running) and one model set. To move a pin: change tag/commit, size and sha256 together (GitHub release 'digest', Hugging Face 'lfs.sha256').",
+ "engine": {
+  "name": "stable-diffusion.cpp",
+  "repo": "leejet/stable-diffusion.cpp",
+  "tag": "master-1282-96eeca1",
+  "license": "MIT",
+  "assets": {
+   "windows-x64": {"file": "sd-master-96eeca1-bin-win-vulkan-x64.zip", "size": 32809092, "sha256": "d485f1439d70c6f2d7a768e2e69206281e591fc448da7da2cca22a8b23ac1550"},
+   "macos-arm64": {"file": "sd-master-96eeca1-bin-Darwin-macOS-26.7.3-arm64.zip", "size": 48797770, "sha256": "d247ca790ed680ae6c802e9b7817fcbc4d6c681647337ebcfc96b2fa86248923"},
+   "linux-x64": {"file": "sd-master-96eeca1-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip", "size": 48714199, "sha256": "41b110fb4f4f5c5fbea606f2fdebca290f786f496052ac6f8776733da2a8e188"}
+  }
+ },
+ "model": {
+  "name": "Z-Image Turbo",
+  "license": "Apache-2.0",
+  "needs": {"vram_gb": 7.5, "ram_gb": 15},
+  "files": {
+   "diffusion": {"repo": "leejet/Z-Image-Turbo-GGUF", "commit": "c61c0e422dc8b541b7548cf33a4ef8302b0f8085", "path": "z_image_turbo-Q8_0.gguf", "size": 6577440704, "sha256": "df1c5baa86d1398c979495a6072dbcee79444fdb884a2445582ba0769c44e9a1"},
+   "text": {"repo": "unsloth/Qwen3-4B-GGUF", "commit": "22c9fc8a8c7700b76a1789366280a6a5a1ad1120", "path": "Qwen3-4B-Q8_0.gguf", "size": 4280405792, "sha256": "eed555233267a33c7e8ee31682762cc7751b3f6d224039086e0e846f05fffa5d"},
+   "vae": {"repo": "Comfy-Org/z_image_turbo", "commit": "6fc90a3b1b653e935a0d175e260736de25b84df5", "path": "split_files/vae/ae.safetensors", "size": 335304388, "sha256": "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38"}
+  }
+ }
+}

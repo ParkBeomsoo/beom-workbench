@@ -129,6 +129,15 @@ def components(settings: Settings, languages: list[str] | None, scope: str = "us
                     "license": ", ".join(sorted({x.get("license") or "?" for x in parts})),
                     "installed": all(designparts.installed(settings, x["kind"]) for x in parts), "kind": "design-parts",
                     "target": str(designparts.root(settings))})
+    # 그림 생성기 — 시안·화면에 넣을 그림을 이 PC 의 그래픽 카드로 만든다. 받는 양이 커서(약 11GB) 고르면 받는다
+    from beom_workbench.core import imagegen
+    if imagegen.lock():
+        have = imagegen.installed(settings)
+        why_not = None if have else imagegen.unfit(settings)
+        m = imagegen.lock()["model"]
+        out.append({"id": "image-gen", "why": f"디자인에 넣을 그림을 이 PC 에서 만들기 ({m['name']}, 받는 양 {imagegen.download_bytes() / 1e9:.1f}GB — 인터넷으로 보내지 않고 사용료 없음)",
+                    "license": f"{imagegen.lock()['engine']['license']}, {m['license']}", "installed": have, "kind": "image-gen",
+                    "target": str(imagegen.root(settings)), **({"blocked": why_not} if why_not else {})})
     # 프로젝트 도구 — 프로젝트가 요구할 때 툴킷이 그 버전을 받는다. 미리 받아 둘 수도 있다 (시스템에는 설치하지 않음)
     from beom_workbench.core import toolchains
     for tool, spec, name in (("java", ">=21", "JDK 21"), ("node", "lts", "Node.js LTS"), ("go", "lts", "Go"), ("dotnet", "lts", ".NET SDK")):
@@ -146,7 +155,7 @@ def components(settings: Settings, languages: list[str] | None, scope: str = "us
 # 툴킷이 늘 쓰는 것 — 앱의 [설치] 한 번으로 받는다. 나머지(언어 서버·격리 실행·프로젝트 도구·Claude Code 연동)는 고르면 받는다
 REQUIRED = ("codebase-memory-mcp", "ast-grep", "joern", "coverage", "design-detector", "design-skills", "design-parts")
 NAMES = {"codebase-memory-mcp": "구조 지도", "ast-grep": "진입점 규칙", "joern": "데이터 흐름 (JDK 21 포함)", "coverage": "실행 범위 측정",
-         "design-detector": "외부 디자인 검출기", "design-skills": "기본 디자인 스킬", "design-parts": "화면 부품·아이콘", "sandbox": "컨테이너 — 레퍼런스 원본을 따로 돌려 볼 때", "cli": "beom-workbench 명령", "mcp-register": "Claude Code 연동 (MCP)",
+         "design-detector": "외부 디자인 검출기", "design-skills": "기본 디자인 스킬", "design-parts": "화면 부품·아이콘", "image-gen": "그림 생성기", "sandbox": "컨테이너 — 레퍼런스 원본을 따로 돌려 볼 때", "cli": "beom-workbench 명령", "mcp-register": "Claude Code 연동 (MCP)",
          "skill": "Claude Code 스킬", "toolchain:java": "JDK 21", "toolchain:node": "Node.js", "toolchain:go": "Go", "toolchain:dotnet": ".NET SDK"}
 
 
@@ -443,6 +452,11 @@ def apply(settings: Settings, ids: list[str], languages: list[str] | None = None
                 from beom_workbench.core import designparts
                 got = designparts.install(settings)
                 results.append({"id": cid, "ok": got["ok"], "steps": got["results"]})
+            elif c["kind"] == "image-gen":
+                from beom_workbench.core import imagegen
+                got = imagegen.install(settings)
+                results.append({"id": cid, "ok": got["ok"], "steps": got["results"],
+                                **({} if got["ok"] else {"error": next((r["error"] for r in got["results"] if r.get("error")), "설치하지 못함")})})
             elif c["kind"] == "toolchain":
                 from beom_workbench.core import toolchains
                 got = toolchains.fetch(c["tool"], c["spec"])

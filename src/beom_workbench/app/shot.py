@@ -18,6 +18,10 @@ import os
 import sys
 from pathlib import Path
 
+SETTLE_MS = 150      # between two looks at a page that may still be moving
+SETTLE_LOOKS = 20    # limit: a page that never stands still (looping animation) is shot after about 3 s
+LOADING_JS = ("[...document.images].some((i) => { const r = i.getBoundingClientRect(); "
+              "return !i.complete && r.width > 0 && r.bottom > 0 && r.top < innerHeight; })")
 SLAB = 6000  # 창 하나의 최대 높이(px) — 큰 창은 그래픽 버퍼를 넘긴다. 더 긴 페이지는 스크롤하며 이 높이씩 이어 찍는다
 
 # The widths between the two measured ones where the page's own layout changes. Each layout the stylesheet defines is
@@ -1206,7 +1210,7 @@ def main() -> int:
         import time as _time
         state["deadline"] = _time.monotonic() + int(p.get("timeout_ms") or 30000) / 1000
         url = p["url"]
-        target = QUrl(url) if "://" in url else QUrl.fromLocalFile(url)
+        target = QUrl(url) if "://" in url or url.startswith("data:text/html;charset=utf-8;base64,") else QUrl.fromLocalFile(url)
         if state["i"] > 0:
             fresh_page()  # 케이스마다 빈 저장소에서 — 첫 페이지는 방금 만든 페이지 그대로
         if p.get("now"):  # 케이스가 정한 '지금' — 문서가 만들어질 때 Date 를 바꾼다 (새로고침해도 페이지의 스크립트로 남는다)
@@ -1303,6 +1307,22 @@ def main() -> int:
         def snap():
             return view.grab().copy(0, 0, w, full)  # 스크롤바 자리(넓힌 만큼)는 잘라 낸다
 
+        def settle(then, prev=None, left=SETTLE_LOOKS):
+            """Go on once the picture stands still: two looks in a row are the same and no image in view is still loading. A fixed
+            200 ms caught elements that fade in on scroll half-transparent, and reviewers read that as washed-out design. A page
+            that never stands still (a looping animation, a clock) is shot as it is after SETTLE_LOOKS looks."""
+            if idx != state["i"]:
+                return
+
+            def look(loading):
+                if idx != state["i"]:
+                    return
+                now = snap().toImage()
+                if left <= 0 or (prev is not None and not loading and now == prev):
+                    return then()
+                QTimer.singleShot(SETTLE_MS, lambda: settle(then, now, left - 1))
+            view.page().runJavaScript(LOADING_JS, 0, look)
+
         def shoot():
             if idx != state["i"]:
                 return
@@ -1332,6 +1352,11 @@ def main() -> int:
                     shoot()
                 view.page().runJavaScript(FONTS_JS, 0, fonts)
                 return
+            if not cur.get("_settled"):  # entrance fades and scroll-linked scenes finish before anything is measured or shot
+                def rested():
+                    cur["_settled"] = True
+                    shoot()
+                return settle(rested)
             if p.get("audit") and "audit" not in cur:  # 디자인 점검 — 찍기 전에 이 크기 그대로 잰다
                 def audited(r):
                     try:
@@ -1393,7 +1418,7 @@ def main() -> int:
                         # at once — a page with scroll-behavior: smooth would still be moving when the slab is read
                         view.page().runJavaScript("(() => { try { window.scrollTo({ left: 0, top: %d, behavior: 'instant' }); } catch (e) { window.scrollTo(0, %d); } "
                                                   "return window.scrollY; })()" % (top, top), 0,
-                                                  lambda at: QTimer.singleShot(200, lambda: grab_slab(top, int(at or 0))))
+                                                  lambda at: QTimer.singleShot(200, lambda: settle(lambda: grab_slab(top, int(at or 0)))))
 
                     def grab_slab(top, at):
                         if idx != state["i"]:

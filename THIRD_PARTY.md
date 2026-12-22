@@ -31,6 +31,8 @@
 | unslop 디자인 스킬 (heydamir/unslop, 커밋 고정, 글 파일만) | CC-BY-4.0 — "unslop" by Damir Sokolovsky (heydamir), <https://github.com/heydamir/unslop> | 위와 같은 방식 — 방향 다섯 줄, 간격·세부·색·글꼴 다듬기 단계, AI 티 목록(`references/signs.md`)을 그대로(수정 없이) 지시에 넣는다 |
 | Basecoat (hunvreus/basecoat, npm `basecoat-css` 1.3.0 — 스타일 팩 CSS·스크립트, 같은 태그의 부품 문서) | MIT — `LICENSE.md` 를 함께 받음 | 시안·화면의 부품 (shadcn/ui 와 같은 부품을 클래스로) — `setup --apply design-parts` 로 툴킷 폴더에 받음 (파일마다 sha256 확인, `core/design-parts.lock.json`). 시안 폴더의 `parts/` 에 팩 CSS·스크립트·라이선스를 그대로(수정 없이) 복사하고, 디자이너에게 부품 문서를 그대로 건넨다 |
 | Lucide (npm `lucide-static` 1.87.0 — `icon-nodes.json`·`tags.json`) | ISC — `LICENSE` 를 함께 받음 | 시안·화면의 아이콘 — 위와 같은 방식으로 받고, 찾은 아이콘을 인라인 SVG 로 건넨다 |
+| stable-diffusion.cpp (leejet/stable-diffusion.cpp, 릴리스 고정, 실행 파일) | MIT | 디자인에 넣을 그림을 이 PC 에서 만들기 — `setup --apply image-gen` 으로 고르면 툴킷 폴더에 받음 (파일마다 sha256 확인, `core/image-gen.lock.json`) |
+| Z-Image Turbo 모델 (leejet/Z-Image-Turbo-GGUF·Comfy-Org/z_image_turbo 의 VAE) · Qwen3-4B (unsloth/Qwen3-4B-GGUF), 커밋 고정 | Apache-2.0 | 위 그림 생성기의 모델 — 함께 받음 |
 | coverage.py | Apache-2.0 | Python 실행 검증(L3), `setup` 으로 설치 |
 | ScanCode (선택) | Apache-2.0, 데이터 CC-BY-4.0 | 정밀 라이선스 스캔 — 내장 스캐너로 부족할 때만 별도 설치 |
 | Docker Engine (Moby, Debian `docker.io`) | Apache-2.0 | 남의 코드 격리 실행 — Windows 는 WSL 배포판 `beom-sandbox` 안에서 (`setup --apply sandbox`). Docker Desktop 은 쓰지 않아도 됨 (일정 규모 이상 회사의 업무 사용은 유료 구독 조건) |

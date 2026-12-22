@@ -310,7 +310,7 @@ def guide(settings, stage: str, run: dict | None = None, agent_id: str = "claude
     items = (rec.get("stages") or {}).get(stage) or []
     if not items:
         return {"text": "", "used": [], "missing": []}
-    skills = {e["name"]: e for e in find(settings, run, agent_id)}
+    skills = {e["name"]: e for e in find(settings, run, (run or {}).get("agent") or agent_id)}
     lic = {x["name"]: (x.get("license") or "", x.get("repo") or "") for x in defaults()}  # 출처 표기 (CC-BY 는 출처를 밝히라 한다)
     parts, used, missing = [], [], []
     for it in items:

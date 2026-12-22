@@ -24,19 +24,15 @@ _VERSION_ARGS = {"java": ["-version"], "go": ["version"], "dotnet": ["--version"
 
 
 def _run(cmd: list[str], sample: bool = False) -> str:
-    """A fact about this PC. No clock (a first nvidia-smi or system_profiler call can be slow, and a cut answer read as "no GPU" /
-    "not installed"); ended only when it does nothing at all for the person's idle rule. sample: a live usage reading — a late one
-    is stale anyway, so it is not waited for."""
+    """Only short metadata probes. A failed or stale reading is unknown, never a device name."""
     try:
-        if sample:
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=8, encoding="utf-8", errors="replace",  # limit: a live sample, stale when late
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        else:
-            from beom_workbench.core import procjob
-            p = procjob.run_live_text(cmd, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=8 if sample else 12,  # limit: metadata only, never model execution
+                           encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         return ""
-    return (p.stdout or "") + (p.stderr or "")
+    if p.returncode:
+        return ""
+    return (p.stdout or p.stderr or "") if cmd[-1] in ("-version", "--version", "version") else (p.stdout or "")
 
 
 def _first_line(text: str) -> str:
@@ -107,7 +103,12 @@ def memory_gb() -> float | None:
 def cpu() -> dict:
     name = ""
     if sys.platform == "win32":
-        name = _first_line(_run(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Processor).Name"]))
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+                name = str(winreg.QueryValueEx(k, "ProcessorNameString")[0]).strip()
+        except (ImportError, OSError):
+            name = _first_line(_run(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Processor).Name"]))
     elif sys.platform == "darwin":
         name = _first_line(_run(["sysctl", "-n", "machdep.cpu.brand_string"]))
     else:
@@ -121,19 +122,21 @@ def cpu() -> dict:
 
 def tools(extra: list[str] | tuple = ()) -> dict:
     """실행 도구의 버전 — 일반 도구와 extra(프로젝트 코드가 띄우는 것·에이전트가 물은 이름). 있으면 버전 첫 줄, 없으면 None."""
-    out: dict = {}
-    for t in dict.fromkeys([*TOOLS, *[x for x in extra if _NAME.match(str(x))]]):
+    from concurrent.futures import ThreadPoolExecutor
+
+    def probe(t):
         path = shutil.which(t)
         if not path or _apple_stub(t, path):
-            out[t] = None
-            continue
+            return None
         text = _run([path, *_VERSION_ARGS.get(t, ["--version"])])
-        if "was not found" in text and "Microsoft Store" in text:  # Windows 의 python 바로가기 — 실제로는 설치되지 않았다
-            out[t] = None
-            continue
+        if "was not found" in text and "Microsoft Store" in text:
+            return None
         line = next((ln.strip() for ln in text.splitlines() if re.search(r"\d+\.\d+", ln)), "")
-        out[t] = line[:160] or None  # 버전 숫자가 없으면 실제로 쓸 수 있는 도구인지 알 수 없다 — 있다고 적지 않는다
-    return out
+        return line[:160] or None  # cut: version display only
+
+    names = list(dict.fromkeys([*TOOLS, *[x for x in extra if isinstance(x, str) and _NAME.fullmatch(x)]]))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return dict(zip(names, pool.map(probe, names)))
 
 
 def _apple_stub(tool: str, path: str) -> bool:
@@ -208,7 +211,7 @@ def load() -> dict:
             parts = [x.strip() for x in line.split(",")]
             if len(parts) == 4 and all(re.fullmatch(r"\d+(?:\.\d+)?", x) for x in parts):
                 util, used, total, temp = (float(x) for x in parts)
-                rows.append({"util_percent": util, "memory_used_mb": int(used), "memory_total_mb": int(total), "temperature_c": temp})
+                rows.append({"util_percent": util, "memory_used_mb": int(used), "memory_total_mb": int(total), "memory_free_mb": max(0, int(total - used)), "temperature_c": temp})
         if rows:
             out["gpus"] = rows
     return out

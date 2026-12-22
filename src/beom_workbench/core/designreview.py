@@ -188,11 +188,11 @@ def rank_blind(settings, run_: dict, task: str, items: list[dict], bench: list[d
     결과: {ok, standing: {label: 몫}, bench_n, runs, dropped, cost_usd}. 리뷰어 실행은 run() 과 같다 (읽기 전용, 같은 로그인)."""
     import random
     import shutil
-    import uuid
+    import tempfile
     from concurrent.futures import ThreadPoolExecutor
 
     from beom_workbench.core import review
-    root = Path(run_["target_root"])
+    root = Path(run_["target_root"]).resolve()
     ours = [x for x in items if (root / x["pc"]).is_file()]
     real = [b for b in bench if (root / b["shot"]).is_file()]
     if not ours or len(real) < 2:
@@ -202,6 +202,13 @@ def rank_blind(settings, run_: dict, task: str, items: list[dict], bench: list[d
         pool.append(("anchor", "anchor", anchor))
     rng = random.Random()
     blind_root = root / ".beom" / "design" / "rank"
+    # Prepare shared parents once. Concurrent parent creation can fail with WinError 5.
+    if blind_root.resolve() != blind_root:
+        return {"ok": False, "error": "순위 검토 폴더가 다른 경로에 연결되어 있습니다", "cost_usd": 0}
+    try:
+        blind_root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return {"ok": False, "error": f"순위 검토 폴더를 준비하지 못했습니다 ({exc})", "cost_usd": 0}
     # Claude 실행이면 판정만 강한 모델로 (다른 에이전트는 그 에이전트의 모델 이름 체계를 모르므로 실행 모델 그대로)
     judge_run = {**run_, "model": judge_model()} if (run_.get("agent") or "claude") == "claude" else run_
 
@@ -209,18 +216,17 @@ def rank_blind(settings, run_: dict, task: str, items: list[dict], bench: list[d
         order = pool[:]
         rng.shuffle(order)
         names = {f"S{i + 1}": it for i, it in enumerate(order)}
-        folder = blind_root / uuid.uuid4().hex[:10]
-        folder.mkdir(parents=True, exist_ok=True)
-        for n, it in names.items():
-            shutil.copyfile(root / it[2], folder / f"{n}.png")
-        lines = "\n".join(f"- {n}: {(folder / f'{n}.png').as_posix()}" for n in names)
-        out = review._run(settings, judge_run, RANK_PROMPT.format(screens=lines))  # a stalled judge is retried inside
+        with tempfile.TemporaryDirectory(dir=blind_root, ignore_cleanup_errors=True) as tmp:
+            folder = Path(tmp)
+            for n, it in names.items():
+                shutil.copyfile(root / it[2], folder / f"{n}.png")
+            lines = "\n".join(f"- {n}: {(folder / f'{n}.png').as_posix()}" for n in names)
+            out = review._run(settings, judge_run, RANK_PROMPT.format(screens=lines))
         rank = None
         for j in _objects(out.get("text") or ""):
             if isinstance(j, dict) and isinstance(j.get("ranking"), list):
                 rank = [str(x).strip() for x in j["ranking"]]
                 break
-        shutil.rmtree(folder, ignore_errors=True)
         seen = list(dict.fromkeys(n for n in (rank or []) if n in names))
         if len(seen) < len(names):  # 화면을 다 줄 세우지 않은 답은 쓰지 않는다 (빠진 화면의 자리를 짐작하지 않는다)
             return None, out.get("cost_usd", 0)

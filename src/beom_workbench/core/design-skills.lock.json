@@ -281,6 +281,10 @@
       "3. Icons",
       "5. Type"
      ]
+    },
+    {
+     "skill": "unslop",
+     "file": "references/visuals.md"
     }
    ],
    "screen": [
@@ -300,7 +304,9 @@
      "file": "SKILL.md",
      "sections": [
       "1. Spacing",
-      "7. Details"
+      "7. Details",
+      "8. Visuals",
+      "9. Motion"
      ]
     },
     {

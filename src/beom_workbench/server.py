@@ -45,7 +45,7 @@ _NOT_RELAYED = {"wb_action_approve"}  # 권한 처리기 — 글자 블록 하�
 def relay_user_words(name: str, out):
     import os
     rid = os.environ.get("BEOM_WORKBENCH_RUN")
-    if not rid or not isinstance(out, dict) or name in _NOT_RELAYED:
+    if not rid or os.environ.get("BEOM_WORKBENCH_ROLE") == "studio" or not isinstance(out, dict) or name in _NOT_RELAYED:
         return out
     from beom_workbench.core import inbox
     try:

@@ -248,7 +248,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--delete-project", metavar="PROJECT_ID", help="어느 실행도 쓰지 않는 원장 지우기")
     p.add_argument("--clear-browser", action="store_true", help="로그인 창의 쿠키·캐시 지우기 (로그인한 사이트에서 로그아웃)")
     p = sub.add_parser("rounds", help="라운드 규칙 보기·바꾸기 (진전 없음 판정·안전 상한·무응답 시간·사용 한도·재시도) — 모든 실행에 적용")
-    p.add_argument("--set", nargs="+", metavar="이름=값", help="예: stall_rounds=5 on_limit=stop round_idle_min=60")
+    p.add_argument("--set", nargs="+", metavar="이름=값", help="예: stall_rounds=5 round_idle_min=60")
     p.add_argument("--reset", action="store_true", help="모두 기본값으로")
     p = sub.add_parser("app", help="데스크톱 앱 열기 (pip install 'beom-workbench[app]')")
     p.add_argument("--shortcut", nargs="?", const="start,desktop", metavar="start,desktop",

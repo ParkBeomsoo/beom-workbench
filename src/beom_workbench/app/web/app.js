@@ -545,7 +545,7 @@ function toolList(sb, en) {
     out.push({ name: "필수 도구", ready: !need.length, what: req.map((c) => c.name).join(" · "),
       note: need.length ? "없는 것: " + need.map((c) => c.name).join(", ") : "", install: need.length ? () => call("installTools", JSON.stringify(need.map((c) => c.id))).then(done) : null });
     for (const c of cat.filter((x) => !x.required)) out.push({ id: c.id, name: c.name, ready: !!c.installed, what: c.why || "", optional: true,
-      can: !c.installed && !c.blocked && c.kind !== "manual",
+      blocked: !c.installed && !!c.blocked, can: !c.installed && !c.blocked && c.kind !== "manual",
       note: c.blocked || (c.kind === "manual" && !c.installed ? c.hint || "" : ""),
       install: !c.installed && !c.blocked && c.kind !== "manual" ? () => call("installTools", JSON.stringify([c.id])).then(done) : null });
   } else if (S.engines) out.push({ name: "분석 엔진", ready: !!en.ready, what: "원본 저장소의 구조·진입점·데이터 흐름을 분석합니다",
@@ -558,7 +558,7 @@ function toolsPop(anchor, tools) {
         x.note ? h("span", { class: "tnote", text: x.note }) : null),
       x.ready ? h("span", { class: "tstat", text: "준비됨" })
         : x.install ? h("button", { class: "btn sm", title: x.cmd || "", onclick: (e) => { e.stopPropagation(); x.install(); closePop(); } }, x.optional ? "받기" : "설치")
-          : h("span", { class: "tstat", text: x.optional ? "직접 설치" : "설치 필요" }));
+          : h("span", { class: "tstat", text: x.blocked ? "받을 수 없음" : x.optional ? "직접 설치" : "설치 필요" }));
   const must = tools.filter((x) => !x.optional), opt = tools.filter((x) => x.optional);
   // 선택 도구 — 체크해서 여럿을 고른 뒤 한 번에 받는다 (하나씩 받기 단추도 그대로)
   const picked = new Set();
@@ -576,7 +576,7 @@ function toolsPop(anchor, tools) {
   };
   popover(anchor, { width: 400, content: h("div", { class: "toolpop" },
     h("div", { class: "pt", text: "도구: 툴킷이 쓰는 것" }), ...must.map(row),
-    opt.length ? h("div", { class: "pt sub" }, h("span", { text: "선택: 필요한 것만 골라 받기 (언어 서버·격리 실행·프로젝트 도구·Claude Code 연동)" })) : null,
+    opt.length ? h("div", { class: "pt sub" }, h("span", { text: "선택: 필요한 것만 골라 받기 (언어 서버·그림 생성기·격리 실행·프로젝트 도구·Claude Code 연동)" })) : null,
     ...opt.map(optRow),
     opt.some((x) => x.can) ? h("div", { class: "tsel" }, getSel) : null) });
 }
@@ -962,9 +962,6 @@ function roundRows(rerender) {
       seg("token_budget_k", [0, 1000, 3000], (x) => (+x ? new Intl.NumberFormat(I18N.lang, { notation: "compact" }).format(+x * 1000) : "없음"))),
     row("무응답 라운드 끝내기", "에이전트가 이 시간 동안 아무 출력이 없을 때", seg("round_idle_min", [10, 30, 60], mins)),
     row("라운드 시간 상한", "출력은 나오는데 끝나지 않을 때 (사람 답을 기다린 시간은 빼고)", seg("round_max_min", [60, 120, 240], mins)),
-    row("사용 한도에 걸리면", v.on_limit === "wait" ? `풀릴 때까지 기다렸다 같은 라운드를 다시: 최대 ${mins(v.limit_wait_max_min)}` : "바로 멈추고 알림: 이어서 진행은 직접",
-      seg("on_limit", ["wait", "stop"], (x) => (x === "wait" ? "기다림" : "멈춤"))),
-    v.on_limit === "wait" ? row("최대 대기", "이보다 늦게 풀리면 멈추고 알림", seg("limit_wait_max_min", [60, 360, 1440], mins)) : null,
     row("일시 장애 재시도", "과부하·네트워크 오류: 30초부터 두 배씩 늘려 가며", seg("transient_retries", [0, 3, 5], (x) => (x ? `${x}회` : "안 함"))),
     row("창 밖 알림", "창이 뒤에 있을 때: 같은 작업은 창을 다시 볼 때까지 한 번만, 그 사이엔 작업 표시줄만 깜빡임",
       seg("notify", ["all", "important", "off"], (x) => ({ all: "모두", important: "끝남·실패만", off: "끔" })[x])));
@@ -2844,7 +2841,7 @@ function checksPane(p) {
     stale ? h("div", { class: "gnote" }, ico("alert"), h("span", { text: "완료한 뒤 대상 폴더의 코드가 바뀌어, 표시한 조건 중 일부는 지금 코드 기준으로는 다시 확인해야 합니다." })) : null,
     ...(D.gates || []).map((g) => h("div", { class: "gate2" + (g.ok ? " ok" : "") }, g.ok ? ico("check", "gi") : h("i"),
       h("div", {}, h("div", { text: g.label || g.name }), help[g.name] ? h("div", { class: "f", text: help[g.name] }) : null,
-        g.by_accept ? h("div", { class: "f", text: "수락으로 완료" }) : null,
+        g.by_accept ? h("div", { class: "f", text: "미충족 상태로 수락" }) : null,
         g.now_ok === false ? h("div", { class: "f warn", text: "지금 코드 기준으로는 다시 확인 필요" }) : null)))));
 }
 

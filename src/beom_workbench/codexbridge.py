@@ -140,6 +140,8 @@ class Turn:
         self.usage_start: dict | None = None
         self.usage_now: dict | None = None
         self.steers: list[str] = []
+        self.limit_reset = None
+        self.terminal_error = {}
 
     def handle_request(self, msg: dict) -> None:
         method, params, rid = msg.get("method"), msg.get("params") or {}, msg.get("id")
@@ -262,14 +264,26 @@ class Turn:
             if last.get("inputTokens"):  # 마지막 호출의 입력 = 지금 대화의 크기 (실행기가 길이를 본다)
                 emit({"type": "context.updated", "tokens": int(last.get("inputTokens") or 0),
                       "window": int(tu.get("modelContextWindow") or 0)})
+        elif m == "account/rateLimits/updated":
+            limits = p.get("rateLimits") or {}
+            windows = [limits.get(key) or {} for key in ("primary", "secondary")]
+            resets = [w["resetsAt"] for w in windows if isinstance(w.get("resetsAt"), int)
+                      and isinstance(w.get("usedPercent"), (float, int)) and w["usedPercent"] >= 100]
+            self.limit_reset = max(resets, default=None)
         elif m == "error":
             err = p.get("error") or {}
             if not p.get("willRetry"):
+                self.terminal_error = err
                 note(f"오류: {err.get('message')}")
         elif m == "turn/completed":
             turn = p.get("turn") or {}
-            if turn.get("status") == "failed" or turn.get("error"):
-                emit({"type": "turn.failed", "error": {"message": (turn.get("error") or {}).get("message") or "Codex 턴 실패"}})
+            if turn.get("status") in ("failed", "interrupted") or turn.get("error"):
+                err = turn.get("error") or self.terminal_error
+                message = err.get("message") or f"Codex {turn.get('status')}"
+                if err.get("codexErrorInfo") == "usageLimitExceeded" or self.terminal_error.get("codexErrorInfo") == "usageLimitExceeded":
+                    tag = f"|{self.limit_reset}" if self.limit_reset else ""
+                    message = f"usage limit reached{tag} {message}"
+                emit({"type": "turn.failed", "error": {"message": message}, "usage": self.usage()})
             else:
                 emit({"type": "turn.completed", "usage": self.usage()})
             return True

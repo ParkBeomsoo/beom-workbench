@@ -643,14 +643,55 @@ class ClaudeCode(Agent):
             windows = [int(v.get("contextWindow") or 0) for v in (ev.get("modelUsage") or {}).values() if isinstance(v, dict)]
             if any(windows):
                 out.append({"kind": "context", "window": max(windows)})
+            text = ev.get("result") or ""
+            if ev.get("is_error") and ev.get("errors"):
+                text = "\n".join([str(ev["errors"]), str(text)])
             out.append({"kind": "result", "ok": not ev.get("is_error"), "subtype": ev.get("subtype"),
                         "session_id": ev.get("session_id"), "cost_usd": ev.get("total_cost_usd"), "turns": ev.get("num_turns"),
-                        "usage": ev.get("usage"), "models": ev.get("modelUsage"), "text": (ev.get("result") or "")[:2000]})
+                        "usage": ev.get("usage"), "models": ev.get("modelUsage"), "text": str(text)[:2000]})  # cut: CLI result preview
             return out
         return []
 
 
 # ---------------------------------------------------------------- Codex
+
+def codex_mcp_config(srv: dict) -> list[str]:
+    """Wait for the toolkit catalog before a main or studio agent can start."""
+    prefix = f"mcp_servers.{MCP_NAME}"
+    env = ", ".join(f'{k}={json.dumps(v)}' for k, v in srv["env"].items())
+    return [f'{prefix}.command={json.dumps(srv["command"])}', f'{prefix}.args={json.dumps(srv["args"])}',
+            f'{prefix}.env={{{env}}}', f'{prefix}.default_tools_approval_mode="approve"',
+            f'{prefix}.startup_timeout_sec={MCP_STARTUP_SEC}', f'{prefix}.tool_timeout_sec={MCP_TOOL_SEC}',
+            f'{prefix}.startup_readiness="catalog"', f"{prefix}.required=true"]
+
+
+def codex_helper_result(output: str) -> dict:
+    """A helper finishes only with a completed turn. Interim errors and partial messages never count as success."""
+    result = {"ok": False, "text": "", "calls": [], "cost_usd": 0.0, "error": "Codex 완료 기록이 없습니다"}
+    for line in output.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("type") == "thread.started":
+            result["session_id"] = ev.get("thread_id")
+        elif ev.get("type") == "item.completed":
+            item = ev.get("item") or {}
+            if item.get("type") in ("agent_message", "assistant_message"):
+                result["text"] = str(item.get("text") or "")
+            elif item.get("type") == "mcp_tool_call":
+                result["calls"].append([str(item.get("tool") or ""), str(item.get("status") or "")])
+        elif ev.get("type") in ("turn.failed", "error"):
+            err = ev.get("error") or ev.get("message")
+            result.update(ok=False, error=str(err.get("message") if isinstance(err, dict) else err)[:500])  # cut: short error for studio status
+        elif ev.get("type") == "turn.completed":
+            result.update(ok=True, usage=ev.get("usage") or {})
+            result.pop("error", None)
+    return result
+
+
 
 class Codex(Agent):
     id, name = "codex", "Codex"
@@ -691,17 +732,7 @@ class Codex(Agent):
         pol = run.get("policy") or {}
         sandboxed = sandbox.selected(run, agent=self.id)
         mode = "workspace-write" if sandboxed else "danger-full-access"
-        cfg = [f'mcp_servers.{MCP_NAME}.command={json.dumps(srv["command"])}',
-               f'mcp_servers.{MCP_NAME}.args={json.dumps(srv["args"])}',
-               "mcp_servers.%s.env={%s}" % (MCP_NAME, ", ".join(f'{k}={json.dumps(v)}' for k, v in srv["env"].items())),
-               # "auto" 는 도구마다 승인을 물어보는데 approval_policy=never 라 전부 거절된다 — 우리 도구는 항상 허용
-               f"mcp_servers.{MCP_NAME}.default_tools_approval_mode=\"approve\"",
-               # 서버 기동은 mcp SDK import 만 수 초 (기본 10초를 넘길 때가 있음), 사람에게 묻는 도구는 답을 기다린다
-               f"mcp_servers.{MCP_NAME}.startup_timeout_sec={MCP_STARTUP_SEC}",
-               f"mcp_servers.{MCP_NAME}.tool_timeout_sec={MCP_TOOL_SEC}",
-               # 기본("connection")은 도구 목록이 오기 전에 작업을 시작해 버린다 — 목록까지 기다리고, 못 붙으면 실패로 끝낸다
-               f'mcp_servers.{MCP_NAME}.startup_readiness="catalog"', f"mcp_servers.{MCP_NAME}.required=true",
-               f'sandbox_mode="{mode}"', 'approval_policy="never"']
+        cfg = codex_mcp_config(srv) + [f'sandbox_mode="{mode}"', 'approval_policy="never"']
         if sandboxed:
             cfg.append(f"sandbox_workspace_write.network_access={'true' if pol.get('web') == 'allow' else 'false'}")
         if sandboxed and sys.platform == "win32":
@@ -848,8 +879,13 @@ class Codex(Agent):
         if t == "turn.completed":
             return [{"kind": "result", "ok": True, "usage": ev.get("usage")}]
         if t in ("turn.failed", "error"):
-            msg = (ev.get("error") or {}).get("message") if isinstance(ev.get("error"), dict) else ev.get("message")
-            return [{"kind": "result", "ok": False, "text": str(msg)[:2000]}]
+            if ev.get("willRetry"):
+                return []
+            err = ev.get("error")
+            msg = (err.get("message") if isinstance(err, dict) else err) or ev.get("message") or "Codex failed"
+            if isinstance(err, dict) and err.get("codexErrorInfo") == "usageLimitExceeded":
+                msg = f"usage limit reached {msg}"
+            return [{"kind": "result", "ok": False, "text": str(msg)[:2000], "usage": ev.get("usage")}]
         return []
 
 

@@ -34,7 +34,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from beom_workbench.core import designparts
+from beom_workbench.core import designparts, imagegen
 from beom_workbench.common import jsonlines
 
 EXPLORE = 4       # 브랜드 방향 수
@@ -54,7 +54,8 @@ REFINE_SCORE = True  # 기준(견줄 실제 제품)을 못 넘은 시안도 점�
 
 TOOLS = ["Read", "Glob", "Grep", "Write", "Edit", "MultiEdit", "WebSearch",
          "mcp__beom-workbench__wb_screen_shot", "mcp__beom-workbench__wb_design_skill", "mcp__beom-workbench__wb_design_refs",
-         "mcp__beom-workbench__wb_design_tokens", "mcp__beom-workbench__wb_design_parts", "mcp__beom-workbench__wb_design_icons"]
+         "mcp__beom-workbench__wb_design_tokens", "mcp__beom-workbench__wb_design_parts", "mcp__beom-workbench__wb_design_icons",
+         "mcp__beom-workbench__wb_design_image"]
 PLAN_TOOLS = ["Read", "Glob", "WebSearch", "mcp__beom-workbench__wb_design_skill"]
 # 리서처의 바깥 페이지 읽기는 툴킷의 문서 받기로 — 사설 주소를 거르고 웹 규칙을 따른다 (WebFetch 와 경로 제한 없는 Read 가 같이 있으면
 # 읽은 페이지 속 숨은 지시로 로컬 파일을 주소에 실어 내보낼 수 있었다). Read 자체도 경로 제한이 없으므로 모든 디자이너의 읽기는 툴킷 문지기가
@@ -129,6 +130,19 @@ def _parts_arg(measured: dict[str, dict]) -> str:
         return ""
     looks = "; ".join(f"{k} (단추 높이 {m.get('btn_h')}px·모서리 {m.get('btn_r')}px, 카드 모서리 {m.get('card_r')}px)" for k, m in sorted(measured.items()))
     return f"·parts(부품 스타일 팩 — {looks})"
+
+
+def _place_images(work: Path, looks_dir: Path, stem: str) -> list[str]:
+    """The generated pictures a look really uses, copied next to it under the same relative path (img/) — [paths from the target root]."""
+    text = "".join((work / n).read_text(encoding="utf-8", errors="replace") for n in (f"{stem}.html", f"{stem}-system.css") if (work / n).is_file())
+    out = []
+    for name in sorted(set(re.findall(rf"\b{imagegen.DIR}/([\w-][\w.-]*)", text))):
+        src = work / imagegen.DIR / name
+        if src.is_file():
+            (looks_dir / imagegen.DIR).mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, looks_dir / imagegen.DIR / name)
+            out.append(f".beom/looks/{imagegen.DIR}/{name}")
+    return out
 
 
 def _imports_parts(system: Path) -> bool:
@@ -249,6 +263,27 @@ def _progressed(look: dict, prior_best: dict, blocking_before: int) -> bool:
     return designreview.better(look, prior_best) or len(_blocking(look.get("lint"))) < blocking_before
 
 
+def _image_rule(settings) -> str:
+    """How pictures get into a look — the generator when this PC has it, and what a picture may not pretend either way. The bench
+    showed both sides: pages with no picture lost to every real site, and stock-looking photos of a real office cost its trust."""
+    honest = ("그림은 사실처럼 보이는 거짓을 만들지 않는다 — 실제로 있는 가게·사무실·상품·사람(고객·직원·후기 얼굴)을 찍은 사진인 척하는 그림은 "
+              "넣지 않는다. 그런 사진이 들어갈 자리는 비율이 맞는 자리 표시로 두고 무엇을 찍어 넣을지 적는다. 화면 속 제품 UI 는 그림이 아니라 "
+              "HTML 로 만들고, 로고와 글자는 그림에 맡기지 않는다.")
+    if not imagegen.installed(settings):
+        return honest + " 이 PC 에는 그림 생성기가 없다 — 그림은 인라인 SVG·CSS 로 만들 수 있는 것만 쓴다."
+    return ("그림은 mcp__beom-workbench__wb_design_image(prompt, file, width, height) 로 만든다 (이 PC 에서 만든다 — 무료, 한 장에 2분 안쪽, 다른 작업이 그래픽 카드를 쓰면 그 작업이 끝날 때까지 기다린다 — 쓸 자리와 그림을 모두 정한 뒤 한 번에 함께 주문해 한 차례에 이어 만들게 한다). "
+            "이 브랜드의 세계에 있는 장면·재료·물건을 그리고, 그림체 하나를 정해 화면 끝까지 지킨다. 업무 화면·대시보드에는 장식 그림을 넣지 "
+            "않는다 — 소개 페이지의 첫 화면, 빈 상태처럼 그림이 할 일이 있는 곳에만. 뜻을 글자 그대로 옮긴 흔한 비유 그림은 "
+            "쓰지 않는다. 받은 그림은 Read 로 열어 모양이 어긋난 곳이 없는지, 색이 바탕과 맞는지 보고, 어긋나면 prompt 를 고쳐 다시 만든다. " + honest)
+
+
+# What a visitor meets while scrolling — checked frame by frame. Defects the first full-page look missed in the bench (12 pages): a
+# pinned scene that leaves empty screens, a section shown twice, questions with no answer, controls that do nothing, invented specifics
+FRAME_CHECK = ("찍은 그림은 parts 까지 PC·휴대폰 모두 열어 한 장씩 본다 (사람이 스크롤하며 보는 순서다 — 고정된 요소가 여러 장에 보이는 것은 중복이 "
+               "아니다): 비었거나 거의 빈 화면, 겹치거나 잘린 글, 끝까지 가지 않는 스크롤 연출, 두 번 나오는 구획·단추, 답이 없는 질문·눌러도 아무 "
+               "일 없는 조작, brief 에 없는 숫자·이름·기능. 스크롤로 움직이는 연출은 내용을 앞으로 보내는 곳 하나까지만 — 빨리 넘기거나 "
+               "휴대폰·동작 줄이기에서도 내용이 다 읽혀야 하고, 그렇지 못하면 뺀다.")
+
 START_PROMPT = ROLE + """
 이 제품의 브랜드 방향 {n}개를 정한다 — 그리지 않는다 (다른 디자이너들이 하나씩 맡아 브랜드 보드를 만든다).
 
@@ -301,6 +336,7 @@ BOARD_PROMPT = ROLE + """
 4. 브랜드 보드: 이름과 로고(인라인 SVG 워드마크·심볼), 받은 역할별 색의 견본(역할 이름과 함께)과 그 색상을 고른 까닭, 제목·본문 글꼴 짝(한글 웹 글꼴 CDN —
    시스템 파일의 --font-display·--font-ui 를 이 파일 끝에서 바꾼다)과 크기 단계 견본, 그림·아이콘 견본(한 벌), 이 브랜드로 만든
    UI 조각 — 부품으로 만든 단추·입력칸·목록 한 줄·배지, 빈 상태, 그리고 이 제품의 핵심 정보를 이 브랜드는 어떻게 보여 주는가.
+   {image_rule}
    첫 줄 <!-- 방향 이름: 한 줄 생각 --> 주석.
 5. mcp__beom-workbench__wb_screen_shot(files=[".beom/design/{file}"]) 로 찍어 직접 보고, 디자인 지침의 AI 티·마감 점검 목록에 하나씩 맞춰 걸리는 것을 고친다.
    """ + SELF_CHECK + """
@@ -404,9 +440,10 @@ SCREEN_PROMPT = ROLE + """
    실제 내용으로 디자인한다 — 실제 문구·숫자, 그리고 이 제품이 실제로 보여 줄 내용에 딸린 그림(사용자 데이터의 사진·이미지)은 실제 제품이
    그것을 얻는 곳(사용자가 넣는 것·공개 자료)에서 온 실제 그림으로 넣고, 그 그림이 없을 때의 모습도 정한다. 내용이 빠져 글자와 선만 남은
    화면은 실제 제품 옆에서 버티지 못한다 (툴킷이 그림이 차지한 면적을 잰다). 장식·아이콘은 인라인 SVG 한 벌.
+   {image_rule} 브랜드 보드의 그림(img/ 폴더)은 맞으면 그대로 다시 쓴다.
 3. mcp__beom-workbench__wb_screen_shot(files=[".beom/design/{stem}.html"], both=true, measure=true) 한 번으로 PC·휴대폰을 찍고 툴킷이
    잰 것(measured — 리뷰어가 보는 것과 같은 사실)을 받는다. 그림을 직접 보고 다듬는다 — 견줄 화면이 있으면 그것과 나란히 보고 마감이
-   모자란 곳을 찾고, 잰 것에 걸린 것은 리뷰 전에 고친다. """ + SELF_CHECK + """
+   모자란 곳을 찾고, 잰 것에 걸린 것은 리뷰 전에 고친다. """ + FRAME_CHECK + " " + SELF_CHECK + """
 마지막에 JSON 하나로만: {{"file": "{stem}.html", "system": "{stem}-system.css", "name": "{name}"}}
 """
 
@@ -425,9 +462,11 @@ REFINE_PROMPT = ROLE + """
 이 방향의 자리: {position} — 고치는 동안에도 지킨다.
 </review>
 {history}
-{bench}{guide}{skill_line}고칠 것이 brief 가 보이라고 한 내용을 지우게 되면 지우지 않는다 — brief 가 우선한다. 그 내용을 한 단위로 묶거나 무게를 나누어 지적을 푼다.
+{bench}{guide}{skill_line}{image_rule}
+고칠 것이 brief 가 보이라고 한 내용을 지우게 되면 지우지 않는다 — brief 가 우선한다. 그 내용을 한 단위로 묶거나 무게를 나누어 지적을 푼다.
 고칠 것을 모두 반영하고, mcp__beom-workbench__wb_screen_shot(files=[".beom/design/{stem}.html"], both=true, measure=true) 한 번으로
-PC·휴대폰을 찍고 툴킷이 잰 것을 받아, 직접 보고 지적이 실제로 풀렸는지·새 문제가 없는지 확인한다 (""" + SELF_CHECK + """). 고침은 이 시안의 브랜드 개념 안에서 한다 — 지적을 풀려고 개념을 걷어 내 흔한 모습으로 돌아가면 다른 시안과 구분되지 않는다.
+PC·휴대폰을 찍고 툴킷이 잰 것을 받아, 직접 보고 지적이 실제로 풀렸는지·새 문제가 없는지 확인한다 (""" + SELF_CHECK + """).
+""" + FRAME_CHECK + """ 고침은 이 시안의 브랜드 개념 안에서 한다 — 지적을 풀려고 개념을 걷어 내 흔한 모습으로 돌아가면 다른 시안과 구분되지 않는다.
 고치지 않은 고칠 점이 있으면 (brief 와 부딪히거나, 고치면 더 나빠진다고 본 것) declined 에 그 까닭과 함께 적는다 — 다음 리뷰가 그 까닭을 본다.
 마지막에 JSON 하나로만: {{"file": "{stem}.html", "declined": [{{"fix": "고치지 않은 고칠 점", "why": "까닭"}}]}}
 """
@@ -440,10 +479,57 @@ def _read_gate(settings, run: dict, tmp: Path) -> list[str]:
     return hookgate.scoped_settings(getattr(settings, "home", None), run.get("id"), tmp)
 
 
+def _codex_designer(settings, run: dict, cwd: Path, prompt: str, tools: list[str]) -> dict:
+    """Read-only Codex. Writes are confined to the studio text tool and the existing design tools."""
+    import time
+    from beom_workbench.core import agenthome, agents, procjob
+    from beom_workbench.core.runner import add_helper_tokens
+    agent = agents.get("codex")
+    env = agent.env(run)
+    env.update(agenthome.prepare(settings, "codex", run))
+    server = agents._mcp_server(settings, run)
+    server["env"]["BEOM_WORKBENCH_ROLE"] = "studio"
+    server["env"]["BEOM_WORKBENCH_STUDIO_WRITE"] = "1" if "Write" in tools else "0"
+    allowed = ["wb_studio_file"] + [t.split("__")[-1] for t in tools if t.startswith("mcp__")]
+    policy = run.get("policy") or {}
+    cfg = agents.codex_mcp_config(server)
+    cfg += agents.codex_isolation(policy, Path(env["CODEX_HOME"]) if env.get("CODEX_HOME") else None)
+    cfg += [f"mcp_servers.{agents.MCP_NAME}.enabled_tools={json.dumps(allowed)}",
+            'approval_policy="never"', 'features.shell_tool=false']
+    if run.get("effort"):
+        cfg.append("model_reasoning_effort=" + json.dumps(run["effort"]))
+    argv = [*agent.base(), "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
+            "-C", str(cwd), *(s for v in cfg for s in ("-c", v)), *(["-m", run["model"]] if run.get("model") else []), "-"]
+    prompt = ("시안 폴더는 .beom/design 이다. Read·Glob·Write·Edit 은 wb_studio_file(file, content)로 한다. "
+              "file 은 시안 폴더 기준, 쓰기는 전체 본문을 content 로 보낸다. 이미지는 view_image 로 본다. "
+              "도구는 접두사를 뺀 도구 이름으로 찾는다. 셸을 쓰지 않는다.\n" + prompt.replace("mcp__beom-workbench__", ""))
+    start = time.monotonic()
+    try:
+        out, err, cut = _run_timed(settings, run, argv, prompt, cwd, env, idle=procjob.idle_seconds(settings))
+        res = agents.codex_helper_result(out)
+        add_helper_tokens(settings, run, res)
+        if cut or not res["ok"]:
+            res.update(ok=False, error="디자이너 응답 중단" if cut else (err[-300:] if not out.strip() else res["error"]))  # cut: stderr tail for studio status
+        res["secs"] = round(time.monotonic() - start)
+        return res
+    except OSError as exc:
+        return {"ok": False, "cost_usd": 0, "error": str(exc)}
+    finally:
+        try:
+            agenthome.sync_creds(settings, "codex")
+        except OSError:
+            pass
+
+
+
 def _run_designer(settings, run: dict, cwd: Path, prompt: str, tools: list[str] | None = None) -> dict:
     """디자이너 에이전트를 한 번 돌린다 — {ok, text, cost_usd, error}."""
     from beom_workbench.core import agenthome, agents, rounds
     agent_id = run.get("agent") or "claude"
+    if rounds.helper_exhausted(settings, run):
+        return {"ok": False, "cost_usd": 0, "error": "사용자가 설정한 작업 예산에 도달했습니다"}
+    if agent_id == "codex":
+        return _codex_designer(settings, run, cwd, prompt, tools or TOOLS)
     if agent_id != "claude":
         return {"ok": False, "error": f"'{agent_id}' 에이전트는 디자인 스튜디오를 아직 돌리지 못한다 — 시안을 직접 만든다", "cost_usd": 0}
     agent = agents.get(agent_id)
@@ -577,6 +663,9 @@ def _run_timed(settings, run: dict, argv: list[str], prompt: str, cwd: Path, env
     proc.wait()
     for t in readers:
         t.join(timeout=10)
+    if proc.returncode and run.get("agent") == "codex" and not timed_out:
+        message = "".join(chunks["err"]).strip() or f"Codex 종료 코드 {proc.returncode}"
+        chunks["out"].append("\n" + json.dumps({"type": "turn.failed", "error": {"message": message}}))
     return "".join(chunks["out"]), "".join(chunks["err"]), timed_out
 
 
@@ -1101,11 +1190,32 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
     budget: 이 실행의 비용 상한에서 남은 금액(달러, 없으면 None) — 다 쓰면 다듬기를 더 하지 않고 가장 좋았던 판을 낸다
     (다듬기는 더 낫게 하는 단계라 멈춰도 낼 시안이 있다. 앞 단계는 멈추면 낼 것이 없어 끝까지 간다).
     결과: {ok, looks: [{file, system, name, overall, bar, scores, verdict, fixes}], bench: [...], cost_usd, steps}."""
-    from beom_workbench.core import designreview
     root = Path(run["target_root"]).resolve()
     work = root / ".beom" / "design"
-    if work.is_dir():  # 스튜디오마다 새로 — 지난 작업 시안이 섞이면 엉뚱한 파일에서 시작한다
-        shutil.rmtree(work, ignore_errors=True)
+    if (run.get("agent") or "claude") not in ("claude", "codex"):
+        return {"ok": False, "error": "선택한 에이전트는 스튜디오를 지원하지 않습니다"}
+    if work.resolve() != work or (work.parent / "looks").resolve() != work.parent / "looks":
+        return {"ok": False, "error": "시안 폴더가 다른 경로로 연결되어 있습니다"}
+    backup = None
+    if work.is_dir() and any(work.iterdir()):
+        # Preserve previous work even on cancellation, partial output, quota or setup failure.
+        backup = Path(tempfile.mkdtemp(prefix="design-history-", dir=work.parent))
+        work.rename(backup / "design")
+    result = {}
+    try:
+        result = _make_studio(settings, run, brief, refs, log, web, budget, root, work)
+        return result
+    finally:
+        if backup is not None and not result.get("ok"):
+            if work.exists():
+                work.rename(backup / "incomplete")
+                if result.get("error"):
+                    result["error"] = result["error"].replace(work.as_posix(), (backup / "incomplete").as_posix())
+            (backup / "design").rename(work)
+
+
+def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
+    from beom_workbench.core import designreview
     work.mkdir(parents=True, exist_ok=True)
     ref_lines = "\n".join(f"- {r['url']}: {(root / r['shot']).as_posix()}" for r in refs) or "- (없음)"
     cost, steps = 0.0, []
@@ -1120,6 +1230,7 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
     gtext = {st: g["text"] for st, g in guides.items()}
     measured = designparts.packs(settings)  # 설치된 부품 스타일 팩과 잰 모습 (없으면 손으로 짠 부품 세트)
     parts_rule = _parts_rule(settings)
+    image_rule = _image_rule(settings)
     note("skill_guide", used={st: g["used"] for st, g in guides.items()},
          **({"missing": sorted({m for g in guides.values() for m in g["missing"]})} if any(g["missing"] for g in guides.values()) else {}))
 
@@ -1128,7 +1239,7 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
         # and redrew everything from zero (another 15 minutes of designers)
         made = sorted(f.name for f in work.glob("*.html"))
         if made:
-            error += (f" — 이 스튜디오가 만든 시안은 {work.as_posix()} 에 남아 있다 ({', '.join(made)}). 다시 부르면 이 시안을 지우고 처음부터"
+            error += (f" — 이 스튜디오가 만든 시안은 {work.as_posix()} 에 남아 있다 ({', '.join(made)}). 다시 부르면 이 시안을 보관하고 처음부터"
                       " 다시 만든다")
         return {"ok": False, "error": error, "cost_usd": round(cost, 4), "steps": steps}
 
@@ -1149,7 +1260,7 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
                                                                      field=_field_facts(root, refs) or "(잰 화면 없음)", guide=gtext["brand"],
                                                                      skill_step=_skill_step(gtext["brand"])), PLAN_TOOLS)
         dirs = [d for d in (_last_json(res.get("text") or "", "directions") or []) if isinstance(d, dict)][:EXPLORE]
-        if not dirs:
+        if res.get("ok") is False or not dirs:
             return {"error": res.get("error") or "디자이너가 방향을 정하지 못함", "cost_usd": res.get("cost_usd", 0), "start": res}
         for d in dirs:
             d["position"] = _declared_position(d)
@@ -1162,7 +1273,7 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
             sysfile = f"brand-{i + 1}-system.css"
             return lambda: _run_designer(settings, run, work, BOARD_PROMPT.format(
                 brief=brief, file=f"brand-{i + 1}.html", direction=json.dumps(d, ensure_ascii=False, indent=1),
-                parts_arg=_parts_arg(measured), sysfile=sysfile, parts_rule=parts_rule,
+                parts_arg=_parts_arg(measured), sysfile=sysfile, parts_rule=parts_rule, image_rule=image_rule,
                 guide=gtext["board"], skill_step=_skill_step(gtext["board"])))
         outs = _parallel([board(i, d) for i, d in enumerate(dirs)])
         return {"dirs": dirs, "outs": outs, "cost_usd": res.get("cost_usd", 0) + sum(o.get("cost_usd", 0) for o in outs)}
@@ -1253,7 +1364,7 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
     stems = [f.stem for f in files]
     graded = [{**x, "label": s} for x in rv["looks"] for s in [_stem_of(x["label"], stems)] if s]
     if not graded:
-        return fail("디렉션 리뷰가 어느 브랜드 보드를 평가했는지 알 수 없음: " + ", ".join(x["label"] for x in rv["looks"])[:200])
+        return fail("디렉션 리뷰가 어느 브랜드 보드를 평가했는지 알 수 없음: " + ", ".join(x["label"] for x in rv["looks"])[:200])  # cut: diagnostic label preview only
     ranked = _keep_directions(graded, position_of, KEEP)
     # the reviewer's reasons go into the record too — without them nobody can tell why a direction was dropped (the reviewer keeps no session)
     note("direct", scores=[(x["label"], x["overall"]) for x in graded], keep=[x["label"] for x in ranked], why=_why(graded))
@@ -1305,7 +1416,7 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
             states=si.get("states") or "", sscore=sp.get("overall", 0), sverdict=sp.get("verdict") or "", sfixes=" / ".join(sp.get("fixes") or []) or "없음",
             bench=bench_block, position=_position_text(c["position"]) or "(없음)",
             tokens=_tokens_again(c["stem"], x["label"]),
-            parts_rule=parts_rule,
+            parts_rule=parts_rule, image_rule=image_rule,
             guide=gtext["screen"], skill_line=_skill_line(gtext["screen"])))
     outs = _parallel([screen(c, x) for c, x in zip(chosen, ranked)])
     cost += sum(o.get("cost_usd", 0) for o in outs)
@@ -1491,7 +1602,7 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
                 brief=brief, stem=c["stem"], score=c["overall"], verdict=c["verdict"], weak=", ".join(designreview.weak(c)) or "없음",
                 fixes=" / ".join(_blocking(c.get("lint")) if c["stem"] in checks_only else c["fixes"]) or "없음", bench=bench_block, position=_position_text(c.get("position")) or "(없음)",
                 measured=designreview.measured(c["variety"]) if c.get("variety") else "(없음)",
-                guide=gtext["refine"], skill_line=_skill_line(gtext["refine"]), history=c.get("history") or "",
+                guide=gtext["refine"], skill_line=_skill_line(gtext["refine"]), image_rule=image_rule, history=c.get("history") or "",
                 bar=(f" — {designreview.describe(c)} (견줄 실제 제품의 절반 이상보다 위여야 통과)" if c.get("standing") is not None else
                      f" (같은 잣대로 매긴 견줄 실제 제품의 가운데 점수 {c['bar']:g} — 이것을 넘어야 한다)" if c.get("bar") else "")))
         before = {c["stem"]: len(_blocking(c.get("lint"))) for c in todo}
@@ -1506,8 +1617,8 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
             note("refine_no_change", round=rnd, looks=sorted(same))
         for c, o in zip(todo, outs):  # 디자이너가 고치지 않은 고칠 점과 까닭 — 다음 리뷰가 그 까닭을 보고 같은 지적을 되풀이할지 정한다
             got = _last_json(o.get("text") or "", "declined")
-            c["declined"] = [{"fix": str(d.get("fix") or "")[:200], "why": str(d.get("why") or "")[:200]}
-                             for d in (got if isinstance(got, list) else []) if isinstance(d, dict) and d.get("fix")][:6]
+            c["declined"] = [{"fix": str(d.get("fix") or "")[:200], "why": str(d.get("why") or "")[:200]}  # cut: short decline reasons for next review
+                             for d in (got if isinstance(got, list) else []) if isinstance(d, dict) and d.get("fix")][:6]  # cut: reviewer context, not a limit on fixes
         note("refine", round=rnd, looks=[c["stem"] for c in todo], took=_took(outs), **({"checks_only": sorted(checks_only)} if checks_only else {}))
         recheck(rnd, [c for c in todo if c["stem"] in checks_only and c["stem"] not in same])
         if any(c["stem"] not in checks_only and c["stem"] not in same for c in todo):
@@ -1530,6 +1641,7 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
     looks_dir.mkdir(parents=True, exist_ok=True)
     if (work / designparts.PARTS_DIR).is_dir():  # 시스템 파일이 불러오는 부품 파일(스타일 팩·스크립트·라이선스) — 시안이 같은 상대 경로로 읽는다
         shutil.copytree(work / designparts.PARTS_DIR, looks_dir / designparts.PARTS_DIR, dirs_exist_ok=True)
+    images = {c["stem"]: _place_images(work, looks_dir, c["stem"]) for c in chosen}
     out = []
     for c in sorted(chosen, key=lambda c: (done(c), designreview.standing_key(c)), reverse=True):  # 첫 것이 추천 — 점검까지 깨끗한 시안 먼저
         for name in (f"{c['stem']}.html", f"{c['stem']}-system.css"):
@@ -1542,6 +1654,7 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
                         "scores": c.get("scores") or {},
                         **({"standing": c["standing"], "bench_n": c.get("bench_n")} if c.get("standing") is not None else {}),
                         **({"lint": c["lint"]} if c.get("lint") else {}),
+                        **({"images": images[c["stem"]]} if images.get(c["stem"]) else {}),
                         **({"parts": f".beom/looks/{designparts.PARTS_DIR}/"} if _imports_parts(looks_dir / f"{c['stem']}-system.css") else {})})
     scores_by = {f"bench-{i + 1}": x for i, x in enumerate(bench)}
     bench_out = [{**scores_by.get(s["label"], {}), "overall": s["overall"]} for s in bench_scores if s["label"] in scores_by] or bench

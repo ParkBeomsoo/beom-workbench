@@ -147,6 +147,14 @@ RULES = """너는 beom-workbench 툴킷의 자동 실행 단계에서 일하는 
   스크립트를 만들지 말고, 도구가 돌려준 recovery 를 따르거나 막힌 점을 남긴다. 셸로 돌린 명령이 '도구로 하라'며 돌아오면 그 도구를 쓴다.
 - 사람 승인 항목(요구사항·기대값·차이 허용·생략)은 제안만 한다. 승인은 사람이 앱에서 한다 — 승인 도구를 쓰지 않는다.
 - 작업은 대상 폴더 안에서만 한다. 툴킷 원장·실행 폴더·설정을 직접 고치지 않는다. 임시 스크립트·메모는 대상 폴더의 .beom/tmp/ 에 둔다.
+- 새 도구·모델이 필요한 자동화는 기존 구현·공식 API와 최신 공개 저장소(wb_github_search)를 비교한다. 저장소 본문·릴리스·실제 예제와
+  라이선스를 wb_fetch_doc로 확인하고 재현할 버전·커밋을 고정한다. 별 수는 성능 근거가 아니다. 설치·실행 전에 의존성과 외부 전송을 확인한다.
+  사용자 조건으로 입력→처리→저장→검수까지 작은 실제 시험을 한다. 실패·중단 뒤 재개, 중복 방지, 키·비용·권한과 설정 방법도 확인한다.
+  로컬 생성은 wb_machine의 현재 가용 메모리·디스크와 모델·정밀도·오프로딩을 대조한다. ComfyUI 등은 모델·노드 버전과 워크플로를 저장하고
+  같은 해상도·프레임·스텝의 첫 실행/반복 시간, 최대 VRAM·RAM, 품질과 실패 횟수를 잰다. 전체 예상 시간은 준비+제작+재시도+검수·인코딩으로
+  나눠 실측과 추정을 구별한다. 실행하지 못하면 미검증으로 적는다. 영상은 근거·화면 일치, 저작권, 발음·자막 싱크까지 실제 출력으로 본다.
+  디자인은 요청·사용 흐름에 맞춰 기존 체계와 새 시안을 견주고 단계별 스킬을 조합한다. 실제 구현의 PC·모바일 전체 화면과 핵심 상호작용,
+  로딩·빈 상태·실패·키보드 접근을 확인한다. 같은 입력·버전의 검증 결과는 재사용하고 변경한 부분과 영향받는 흐름을 다시 검증한다.
 - 바깥 것에 기대는 기능(라이브러리·AI 모델·외부 서비스·API)은 기억으로 고르지 않는다 — 후보마다 공식 페이지·모델 카드를 직접 열어
   (WebFetch, 열리지 않으면 wb_fetch_doc) 라이선스(상업·수익화에 써도 되나), 지원 언어, 요구 사양, 가격·무료 한도를 확인하고, 이 PC 에서
   돌릴 것이면 wb_machine 의 사양과 견준다. 검색 결과 요약·비교 글만으로 정하지 않는다. 결정의 compare 에는 연 주소를 source 로 —
@@ -2585,14 +2593,13 @@ _AUTH = re.compile(r"not logged in|please run /login|run `?\w+ (auth )?login|log
                    r"authentication[_ ](error|failed)|unauthori[sz]ed|\b401\b|(oauth )?token (has )?(expired|revoked)|"
                    r"re-?authenticate|credentials? (are )?(missing|invalid)|failed to authenticate|"
                    r"(oauth )?session (has )?expired|could not be refreshed", re.I)
-_LIMIT = re.compile(r"usage limit|rate[ _-]?limit|too many requests|\b429\b|quota|limit reached|hit your (usage )?limit|"
+_LIMIT = re.compile(r"usage limit|rate[ _-]?limit|too many requests|(?:^|http(?:/\d(?:\.\d)?)?\s+|status[: ]+|error[: ]+)429\b|usageLimitExceeded|사용(?:량)? 한도|요청 한도|\bquota\b|limit reached|hit your (usage )?limit|"
                     r"resource[_ ]exhausted|out of (credits|extra usage)|credit balance|weekly limit|session limit", re.I)
 _CONTEXT = re.compile(r"prompt is too long|context[_ ](window|length)|maximum context|too many tokens|context_length_exceeded|"
                       r"input is too long", re.I)
 _TRANSIENT = re.compile(r"overloaded|\b5(00|02|03|04|29)\b|internal server error|bad gateway|service unavailable|gateway timeout|"
                         r"timed? ?out|econnreset|etimedout|enotfound|eai_again|network error|connection (reset|refused|error|closed)|"
                         r"stream (error|disconnected)|socket hang up|temporarily unavailable|reconnecting|exceeded retry limit", re.I)
-LIMIT_BACKOFF = (300, 600, 1200, 1800, 3600)     # 한도 해제 시각을 모를 때 기다리는 시간 (초), 이후로는 마지막 값
 TRANSIENT_BACKOFF = (30, 60, 120, 300, 600)      # 일시 장애 재시도 간격 — 횟수는 라운드 규칙 transient_retries, 이후로는 마지막 값
 
 
@@ -2646,6 +2653,9 @@ def parse_reset(text: str, now: datetime | None = None) -> datetime | None:
     m = re.search(r"\|\s*(\d{10})\b", text)
     if m:
         return datetime.fromtimestamp(int(m.group(1)))
+    retry = re.search(r"\bretry-after:\s*(\d{1,8})\b", text, re.I)
+    if retry:
+        return now + timedelta(seconds=int(retry[1]))
     m = re.search(r"(?:in|after)\s+((?:\d+(?:\.\d+)?\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b[\s,]*(?:and\s+)?)+)",
                   text, re.I)
     if m:
@@ -2653,10 +2663,12 @@ def parse_reset(text: str, now: datetime | None = None) -> datetime | None:
         for n, unit in re.findall(r"(\d+(?:\.\d+)?)\s*([a-z]+)", m.group(1), re.I):
             u = unit.lower()
             secs += float(n) * (86400 if u.startswith("d") else 3600 if u.startswith("h") else 1 if u.startswith("s") else 60)
-        if secs > 0:
+        if 0 < secs < (datetime.max - now).total_seconds():
             return now + timedelta(seconds=secs)
     m = re.search(r"(?:resets?|try again|available)\s*(?:at|on)?\s*(\d{1,2})(?::(\d{2}))?\s*([ap]\.?m\.?)?", text, re.I)
     if m and (m.group(3) or m.group(2)):
+        if re.match(r"\s*(?:\(?[A-Za-z]+/|UTC|GMT|[+-]\d\d:?\d\d)", text[m.end():], re.I):
+            return None  # Never reinterpret a foreign clock as local time.
         hour, minute = int(m.group(1)), int(m.group(2) or 0)
         ap = (m.group(3) or "").lower().replace(".", "")
         if ap == "pm" and hour < 12:
@@ -2749,7 +2761,13 @@ def kill_tree(proc: subprocess.Popen) -> None:
         # Job 에 넣었으면 Job 단위로 — PID 를 따라가는 taskkill /T 는 다시 쓰인 PID 의 남의 프로세스를 끝낼 수 있다
         if procjob.terminate(getattr(proc, "_beom_job", None)):
             return
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=30)
+        try:
+            if subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=30).returncode == 0:
+                return
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if proc.poll() is None:
+            proc.terminate()  # Fall back to our own process handle when taskkill is unavailable.
         return
     import signal
     try:  # start_new_session 으로 띄웠다 — 그룹 전체에 TERM, 3초 뒤에도 남으면 KILL
@@ -3038,9 +3056,13 @@ class Runner:
                 return
             time.sleep(0.5)
         if proc.poll() is None and not self._stop.is_set() and self._out_seq == seen:
-            inbox.log(self.settings, self.run_id, "note", tone="",
-                      text="에이전트가 일을 마쳤지만 백그라운드 작업이 남아 있어 라운드를 닫았습니다 (남은 서버도 함께 껐습니다)")
-            kill_tree(proc)
+            try:
+                kill_tree(proc)
+                proc.wait(timeout=5)  # limit: confirm shutdown after the result, never cut working time
+            except (OSError, subprocess.TimeoutExpired):
+                inbox.log(self.settings, self.run_id, "note", tone="warn", text="응답 후 에이전트 종료를 확인하지 못했습니다")
+            else:
+                inbox.log(self.settings, self.run_id, "note", tone="", text="응답 후 남아 있던 에이전트 프로세스를 종료했습니다")
 
     def _keep_branch(self, run: dict) -> None:
         """작업 브랜치를 벗어났으면 되돌린다 (규칙을 거치지 않는 에이전트·스크립트가 바꿨을 때). 못 되돌리면 실행을 멈춘다."""
@@ -3251,7 +3273,10 @@ class Runner:
                     busy_file = inbox.run_dir(self.settings, self.run_id) / "toolkit_busy.json"
                     mark = json.loads(busy_file.read_text(encoding="utf-8"))
                     # psutil is a dependency — None (cannot tell) keeps the mark's word that a tool is in flight
-                    tool_running = bool(mark.get("pid")) and liveness.alive(mark.get("pid"), mark.get("born")) is not False
+                    # A surviving process with a stale marker cannot suspend the watchdog forever.
+                    alive = liveness.alive(mark.get("pid"), mark.get("born")) if mark.get("pid") else False
+                    fresh = time.time() - busy_file.stat().st_mtime <= 3 * 60  # limit: three missed server beats
+                    tool_running = alive is not False and fresh
                 except (OSError, ValueError):
                     tool_running, mark = False, {}
                 if not waiting and not tool_running:  # 사람 답을 기다린 시간은 라운드 시간에 넣지 않는다
@@ -3426,7 +3451,9 @@ class Runner:
                       **({"last_output": texts[-1].strip()[-600:]} if texts and texts[-1].strip() else {}))
             result = {"is_error": True, "subtype": "exit", "text": ""}
         # 실패 분류용 — 결과 문장 + 마지막 출력 + stderr (어느 쪽에 한도·로그인 문구가 오는지는 에이전트마다 다르다)
-        result["_why"] = "\n".join(x for x in (result.get("text") or "", (texts[-1] if texts else ""), err) if x)[-4000:]
+        primary = str(result.get("text") or "")
+        result["_why"] = primary[:4000] if classify_failure(primary) else "\n".join(  # cut: diagnostic text for failure classification only
+            x for x in (primary[:1000], (texts[-1][-1400:] if texts else ""), err) if x)  # cut: bound diagnostic context, preserve stderr and primary message
         result["_exit"] = code
         result["_tools"] = self.tools_used
         return result
@@ -3444,6 +3471,8 @@ class Runner:
         """결정 변경 라운드의 기준 변경을 지금 승인한다 — 도구가 3초보다 오래 걸리면 타이머가 먼저 돌아 놓쳤다. 라운드 끝에도 한 번."""
         try:
             run = inbox.load_run(self.settings, self.run_id)
+            if not run.get("auto_approve_round") or run["auto_approve_round"] != run.get("round") or self._stop.is_set():
+                return  # a delayed callback must not approve a later round
             conn, _ = project.load(self.settings, run["project_id"])
             reviews = [h for h in port.pending_reviews(conn, run["port_id"])
                        if h["kind"] in ("requirements", "expectation", "case_change")]
@@ -3655,7 +3684,7 @@ class Runner:
         inbox.log(self.settings, self.run_id, "note", tone="warn", text="앞서 비정상 종료한 실행의 에이전트가 남아 있어 끝냈습니다")
 
     def _run(self) -> dict:
-        run = self._set(status="running", stalled=False, stop_reason=None)  # 지난번에 멈춘 까닭은 새로 시작하면 지운다
+        run = self._set(status="running", stalled=False, stop_reason=None, limit_until=None)  # 지난번에 멈춘 까닭은 새로 시작하면 지운다
         if run["round"] == 0:
             self._checkpoint(run, "시작 전")
         if run["mode"] in ("free", "plan"):
@@ -3870,7 +3899,7 @@ class Runner:
                 self._guard_note = ""
             result = self._turn(run, prompt)
             run = inbox.load_run(self.settings, self.run_id)
-            if run.get("auto_approve_round") == run["round"] and run.get("port_id"):
+            if not result.get("is_error") and run.get("auto_approve_round") == run["round"] and run.get("port_id"):
                 self._auto_approve_now()  # 라운드 안 타이머가 놓친 결정 변경 반영분
             self._checkpoint(run, checkpoint_label(run))
             self._write_manual()
@@ -4099,8 +4128,7 @@ class Runner:
             return None
         why = result.get("_why") or ""
         kind = "toolkit" if missing else classify_failure(why)
-        # counts per kind for the whole failure streak (reset only by a round that worked) — resetting on a kind switch let a
-        # rate limit and an overload alternate forever: each one was always "the first", so no retry cap or wait cap was ever reached
+        # Count each kind across a failure streak, including alternating failures.
         fails = dict(getattr(self, "_fails", {}) or {})
         n = fails.get(kind, 0) + 1
         fails[kind] = n
@@ -4157,35 +4185,14 @@ class Runner:
                       text="대화가 에이전트의 기억 한도를 넘어 새 대화로 이어 갑니다. 진행 상황은 툴킷 기록에서 다시 읽습니다")
             return "retry"
         if kind == "limit":
+            # Native retries belong to the agent. A terminal limit never schedules another turn.
             undo_round()
             reset = parse_reset(why)
-            wait = (reset - datetime.now()).total_seconds() + 60 if reset else LIMIT_BACKOFF[min(n, len(LIMIT_BACKOFF)) - 1]
-            wait = max(60.0, min(wait, 7 * 86400))
-            until = (datetime.now() + timedelta(seconds=wait)).astimezone()
-            rules = self._loop_rules()
-            waited = getattr(self, "_limit_waited", 0.0) if n > 1 else 0.0  # 한도로 이어서 기다린 시간 (풀린 줄 알았는데 또 걸린 경우 포함)
-            cap = rules["limit_wait_max_min"] * 60
-            if rules["on_limit"] == "stop" or wait > cap or waited + wait > cap:
-                why_stop = ("라운드 규칙이 '한도에 걸리면 멈춤'입니다" if rules["on_limit"] == "stop"
-                            else f"풀리는 시각이 대기 상한({rules['limit_wait_max_min']}분)보다 늦습니다" if wait > cap
-                            else f"이어서 기다린 시간이 대기 상한({rules['limit_wait_max_min']}분)을 넘습니다 — 주간 한도처럼 오래 걸리는 한도일 수 있습니다")
-                inbox.log(self.settings, self.run_id, "limit_wait", agent=self.agent.name, text=line, known=bool(reset),
-                          until=until.isoformat(timespec="seconds"), seconds=int(wait), stopped=True)
-                inbox.log(self.settings, self.run_id, "note", tone="warn",
-                          text=f"{self.agent.name} 사용 한도에 걸려 멈췄습니다. {why_stop}. {until.strftime('%H:%M')} 이후 이어서 진행하세요")
-                self._set(status="stopped", limit_until=until.isoformat(timespec="seconds"))
-                return "stop"
-            self._limit_waited = waited + wait
-            self._set(status="waiting_limit", limit_until=until.isoformat(timespec="seconds"))
-            inbox.log(self.settings, self.run_id, "limit_wait", agent=self.agent.name, text=line, known=bool(reset),
-                      until=until.isoformat(timespec="seconds"), seconds=int(wait))
-            # 기다리는 동안 사용자가 메시지를 보내면 (한도가 풀렸다고 보고) 바로 다시 시도한다
-            news = self._when_run_changes(self._new_messages)
-            if not self._wait(lambda: datetime.now().astimezone() >= until or news()):
-                self._set(status="stopped", limit_until=None)
-                return "stop"
-            self._set(status="running", limit_until=None)
-            return "retry"
+            until = reset.astimezone().isoformat(timespec="seconds") if reset and reset > datetime.now() else None
+            inbox.log(self.settings, self.run_id, "limit_wait", agent=self.agent.name, text=line, known=bool(until),
+                      until=until, stopped=True)
+            self._set(status="stopped", stop_reason="agent_limit", limit_until=until)
+            return "stop"
         if kind == "transient":
             undo_round()
             if n > self._loop_rules()["transient_retries"]:

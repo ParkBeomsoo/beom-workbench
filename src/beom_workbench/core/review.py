@@ -361,7 +361,11 @@ def _argv(settings, run: dict, prompt: str, out_file: Path, plan: bool = False, 
         return argv, env, prompt
     if agent_id == "codex":
         env.update(agenthome.prepare(settings, "codex", run))
-        argv = [*agent.base(), "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "-C", run["target_root"],
+        overrides = agents.codex_isolation({"web": "deny"}, Path(env["CODEX_HOME"]) if env.get("CODEX_HOME") else None)
+        if run.get("effort"):
+            overrides.append("model_reasoning_effort=" + json.dumps(run["effort"]))
+        argv = [*agent.base(), "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--json",
+                "-C", run["target_root"], *(s for v in overrides for s in ("-c", v)),
                 "-o", str(out_file), *(["-m", model] if model else []), "-"]
         return argv, env, prompt
     raise RuntimeError(f"'{agent_id}' 에이전트는 리뷰어로 쓰지 않는다")
@@ -651,7 +655,9 @@ def _run(settings, run: dict, prompt: str, plan: bool = False, timeout: int | No
     ended as stalled only when nothing at all moves for the person's idle rule. Time spent waiting on a person's card never counts.
     A stall is tried once more (a hung connection is often one-off); the same stall again is the same failure — reported, not
     repeated. timeout: a caller's own limit (none by default)."""
-    from beom_workbench.core import procjob
+    from beom_workbench.core import procjob, rounds
+    if rounds.helper_exhausted(settings, run):
+        return {"ok": False, "error": "사용자가 설정한 작업 예산에 도달했습니다", "findings": []}
     idle = idle or procjob.idle_seconds(settings)
     out = _run_once(settings, run, prompt, plan, timeout, idle)
     if out.get("stalled"):
@@ -686,6 +692,13 @@ def _run_once(settings, run: dict, prompt: str, plan: bool, timeout: int | None,
                                          (done.stderr or b"").decode("utf-8", "replace"))
         text = out_file.read_text(encoding="utf-8", errors="replace") if out_file.is_file() else cp.stdout
         cost = 0.0
+        if agent_id == "codex":
+            from beom_workbench.core import agents
+            result = agents.codex_helper_result(cp.stdout)
+            add_helper_tokens(settings, run, result)
+            if cp.returncode or not result["ok"]:
+                return {"ok": False, "error": result.get("error") or cp.stderr[-300:] or "Codex 리뷰 실패", "findings": []}  # cut: error summary for status
+            text = result["text"] or (text if out_file.is_file() else "")
         if agent_id == "claude":  # 결과는 JSON — 글은 result, 비용은 total_cost_usd (실행 비용에 더한다)
             try:
                 j = _result_of(cp.stdout)

@@ -894,6 +894,30 @@ def _check_compare(roots: list, policy: str, policies: list[str] | None, problem
                 + " — 문서 이름·절(또는 파일:줄)을 적거나, 근거가 없으면 '가정(기존 문서 없음)'으로")
 
 
+def _static_preview(path: Path, root: Path) -> str | None:
+    """A self-contained kit page can be measured without a loopback server. Never grant file:// access."""
+    import base64
+
+    if path.parent.resolve() != root / "wireframes" or path.is_symlink():
+        return None
+    try:
+        html = path.read_text(encoding="utf-8")
+        for sheet in ("_kit.css", "_theme.css"):
+            tag = re.compile(r'<link\s+rel=["\x27]stylesheet["\x27]\s+href=["\x27]' + re.escape(sheet) + r'["\x27]\s*/?>', re.I)
+            if tag.search(html):
+                css = path.parent / sheet
+                if css.resolve() != css:
+                    return None
+                content = css.read_text(encoding="utf-8")
+                html = tag.sub(lambda m: "<style>" + content + "</style>", html)
+    except (OSError, UnicodeError):
+        return None
+    if re.search(r"<(?:link|script|iframe|object|embed|base|image|img|video|audio|source)\b|@import\b|url\s*\(", html, re.I):
+        return None  # pages with additional resources require a real server
+    data = base64.b64encode(html.encode("utf-8")).decode("ascii")
+    return "data:text/html;charset=utf-8;base64," + data if len(data) < 2_000_000 else None  # limit: Chromium data URL
+
+
 def screens(target_root: str | Path, files: list[str] | None = None, mobile: bool = False, audit: bool = False) -> dict:
     """와이어프레임 HTML 을 브라우저 엔진으로 열어 스크린샷을 shots/ 에 남긴다 — 깨지거나 스크립트 오류가 나면 알려 준다."""
     from beom_workbench.core import screens as scr
@@ -915,9 +939,18 @@ def screens(target_root: str | Path, files: list[str] | None = None, mobile: boo
         pages = [scr.page_spec({"file": p.relative_to(root).as_posix(), "mobile": mobile, "wait_ms": 500, "audit": audit}, None, root,
                                str(out_dir / f"{p.stem}{'-mobile' if mobile else ''}.png"), file_base=srv.base) for p in picks]
         got = scr.capture(pages)
+    fallback = {}
+    for i, (path, shot) in enumerate(zip(picks, got)):
+        if not shot.get("ok") and "페이지를 열지 못함" in (shot.get("errors") or []):
+            url = _static_preview(path, root)
+            if url:
+                fallback[i] = {**pages[i], "url": url}
+    if fallback:
+        for i, replacement in zip(fallback, scr.capture(list(fallback.values()))):
+            got[i] = {**replacement, "static_preview": True}
     res = []
     for p, r in zip(picks, got):
-        res.append({"file": p.name, "ok": bool(r.get("ok")), "shot": r.get("out") if r.get("ok") else None,
+        res.append({"file": p.name, "ok": bool(r.get("ok")), **({"static_preview": True} if r.get("static_preview") else {}), "shot": r.get("out") if r.get("ok") else None,
                     "title": r.get("title"), "errors": (r.get("errors") or [])[:3], **({"audit": r.get("audit")} if audit else {})})
     return {"shots": res, "folder": str(out_dir)}
 
