@@ -664,7 +664,23 @@ def _run(settings, run: dict, prompt: str, plan: bool = False, timeout: int | No
         spent = float(out.get("cost_usd") or 0)  # the cut try's tokens were spent — keep its estimate in the call's cost
         out = _run_once(settings, run, prompt, plan, timeout, idle)
         out["cost_usd"] = round(float(out.get("cost_usd") or 0) + spent, 4)
+    if signed_out(out):  # the call's end put the user's working sign-in back (agenthome.sync_creds) — one more try uses it
+        spent = float(out.get("cost_usd") or 0)
+        out = _run_once(settings, run, prompt, plan, timeout, idle)
+        out["cost_usd"] = round(float(out.get("cost_usd") or 0) + spent, 4)
     return out
+
+
+def signed_out(out: dict) -> bool:
+    """Did a helper call fail because its sign-in was turned down?"""
+    from beom_workbench.core.runner import classify_failure
+    return not out.get("ok") and classify_failure(str(out.get("error") or "")) == "auth"
+
+
+def failure_text(j: dict) -> str:
+    """Why a call ended in error, in the agent's own words — its subtype alone reads "success" for a sign-in or usage-limit failure."""
+    said = " ".join(str(j.get("result") or "").split())
+    return said[:300] or str(j.get("subtype") or "error")  # cut: error summary for status
 
 
 def _run_once(settings, run: dict, prompt: str, plan: bool, timeout: int | None, idle: float) -> dict:
@@ -705,7 +721,7 @@ def _run_once(settings, run: dict, prompt: str, plan: bool, timeout: int | None,
                 add_helper_tokens(settings, run, j)
                 text, cost = str(j.get("result") or ""), float(j.get("total_cost_usd") or 0)
                 if j.get("is_error"):  # 턴 한도·오류로 끝난 리뷰 — 깨끗한 리뷰로 세지 않는다
-                    return {"ok": False, "error": f"리뷰어가 끝까지 하지 못함 ({j.get('subtype') or 'error'})", "findings": [],
+                    return {"ok": False, "error": f"리뷰어가 끝까지 하지 못함 ({failure_text(j)})", "findings": [],
                             "cost_usd": round(cost, 4), "text": text}
             except (ValueError, TypeError):
                 pass

@@ -523,6 +523,17 @@ def _codex_designer(settings, run: dict, cwd: Path, prompt: str, tools: list[str
 
 
 def _run_designer(settings, run: dict, cwd: Path, prompt: str, tools: list[str] | None = None) -> dict:
+    """One designer call; tried once more when its sign-in was turned down (review.signed_out) — hours of the other designers' work hang on it."""
+    from beom_workbench.core import review
+    out = _designer_once(settings, run, cwd, prompt, tools)
+    if review.signed_out(out):
+        spent = float(out.get("cost_usd") or 0)
+        out = _designer_once(settings, run, cwd, prompt, tools)
+        out["cost_usd"] = round(float(out.get("cost_usd") or 0) + spent, 4)
+    return out
+
+
+def _designer_once(settings, run: dict, cwd: Path, prompt: str, tools: list[str] | None = None) -> dict:
     """디자이너 에이전트를 한 번 돌린다 — {ok, text, cost_usd, error}."""
     from beom_workbench.core import agenthome, agents, rounds
     agent_id = run.get("agent") or "claude"
@@ -597,16 +608,17 @@ def _run_designer(settings, run: dict, cwd: Path, prompt: str, tools: list[str] 
             for b in (ev.get("message") or {}).get("content") or []:
                 if isinstance(b, dict) and b.get("type") == "tool_use":
                     calls.append([str(b.get("name") or "").split("__")[-1], _call_note(b.get("input"))])
+    from beom_workbench.core import review
     from beom_workbench.core.runner import add_helper_tokens
     add_helper_tokens(settings, run, j)
     if j is None:
-        error = ("디자이너가 출력도 CPU·디스크 사용도 없이 멈춤 (두 번)" if timed_out else (err or out or "")[-300:])
+        error = ("디자이너가 출력도 CPU·디스크 사용도 없이 멈춤 (두 번)" if timed_out else (err or out or "")[-300:])  # cut: error summary for status
         cut = meter.from_stream(settings, out)
         return {"ok": False, "error": error, "cost_usd": round(first[1] + cut[1], 4), "estimated": True, "calls": calls,
                 "timed_out": timed_out}
     return {"ok": not j.get("is_error"), "text": str(j.get("result") or ""), "cost_usd": float(j.get("total_cost_usd") or 0) + first[1],
             "secs": round(float(j.get("duration_ms") or 0) / 1000), "turns": j.get("num_turns"), "usage": _usage(j), "calls": calls,
-            **({"error": f"디자이너가 끝까지 하지 못함 ({j.get('subtype')})"} if j.get("is_error") else {})}
+            **({"error": f"디자이너가 끝까지 하지 못함 ({review.failure_text(j)})"} if j.get("is_error") else {})}
 
 
 def _run_timed(settings, run: dict, argv: list[str], prompt: str, cwd: Path, env: dict, idle: float | None = None) -> tuple[str, str, bool | str]:

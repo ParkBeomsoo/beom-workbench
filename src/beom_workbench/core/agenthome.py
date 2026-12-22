@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -88,8 +89,27 @@ def _write(src: Path, dst: Path) -> bool:
         return False
 
 
+def _signed_in(p: Path) -> bool:
+    """Does this sign-in file still hold a token? When a refresh is turned down the agent keeps the file and only empties its tokens, so a
+    file that is there (and newer) is not yet a sign-in. A file we cannot read as JSON counts as one: we do not judge what we cannot see."""
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except OSError:
+        return False
+    except ValueError:
+        return True
+
+    def token(x) -> bool:
+        if not isinstance(x, dict):
+            return False
+        return any((isinstance(v, str) and v.strip() and re.search(r"token$|api_?key$", str(k), re.I)) or token(v)
+                   for k, v in x.items() if k != "mcpOAuth")  # sign-ins of tool servers are not the agent's own
+    return token(data)
+
+
 def sync_creds(settings, agent_id: str) -> str:
-    """Keep the sign-in the same in both folders. The side that changed since the last sync wins (both changed → the newer file).
+    """Keep the sign-in the same in both folders. The side that changed since the last sync wins (both changed → the newer file) —
+    except that a sign-in emptied here never replaces a working one: it signed the user out of their own agent (2026-12-22).
     Returns what happened: 'same' · 'in' (user's → toolkit's) · 'out' (toolkit's → user's) · 'none' · 'busy'."""
     spec, u_home, o_home = SPEC.get(agent_id), user_home(agent_id), own_home(settings, agent_id)
     if not spec or not u_home or not o_home:
@@ -118,7 +138,11 @@ def sync_creds(settings, agent_id: str) -> str:
                     how = "in"
                 else:
                     return "none"
-            elif ho is None or (user_changed and not own_changed):
+            elif ho is None or (_signed_in(u) and not _signed_in(o)):
+                how = "in"
+            elif own_changed and _signed_in(o) and not _signed_in(u):
+                how = "out"  # refreshed here while the user's agent, holding the retired token, was turned down
+            elif user_changed and not own_changed:
                 how = "in"
             elif own_changed and not user_changed:
                 how = "out"
