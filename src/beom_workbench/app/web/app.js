@@ -3013,10 +3013,14 @@ new QWebChannel(qt.webChannelTransport, async (ch) => {
   });
   api.agentsChanged.connect((raw) => { S.agents = JSON.parse(raw); pickReadyAgent(); renderSide(); if (!S.current) renderHome(); });
   // 진행 중일 때만 자주(1.5초), 한가하면 5초, 창이 가려져 있으면 쉰다 — 앱이 쓸데없이 일하지 않게
+  // 갱신 한 번이 오래 걸리면(파일 접근이 느린 때 — 보안 검사·업데이트 중, 작업이 아주 많을 때) 걸린 시간의 네 배는 쉰다.
+  // 그대로 1.5초 뒤에 또 물으면 앱이 쉬지 못해 창이 굼떠진다
   const tick = async () => {
+    const t0 = performance.now();
     if (!document.hidden) { try { await refresh(); } catch (e) { /* 다음 번에 다시 */ } }
+    const took = performance.now() - t0;
     const busy = (S.detail && S.detail.running) || S.runs.some((r) => r.tone === "run");
-    setTimeout(tick, document.hidden ? 4000 : busy ? 1500 : 5000);
+    setTimeout(tick, Math.min(15000, Math.max(document.hidden ? 4000 : busy ? 1500 : 5000, took * 4)));
   };
   setTimeout(tick, 1500);
   // 에이전트 상태는 창으로 돌아왔을 때와 5분마다만 (확인할 때마다 CLI 를 띄운다 — 실행기는 5분 안이면 마지막 값을 준다)
