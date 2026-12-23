@@ -318,9 +318,11 @@ def rank_blind(settings, run_: dict, task: str, items: list[dict], bench: list[d
     # comparison still uses all permutations so disagreement remains visible.
     results = []
     spent = 0.0
+    unfunded = False
     for attempt in range(shuffles):
         remaining = rounds.budget_left(settings, run_) if settings is not None else None
         if rounds.helper_exhausted(settings, run_) or (remaining is not None and remaining <= spent):
+            unfunded = True
             break
         result, charge, lacking = one(attempt)
         results.append((result, charge, lacking))
@@ -328,7 +330,9 @@ def rank_blind(settings, run_: dict, task: str, items: list[dict], bench: list[d
         failures = sum(not isinstance(value, dict) for value, _, _l in results)
         if failures * 2 >= shuffles:
             break
-    if len(results) < shuffles:
+    # Only a comparison cut short by the budget is reported as one. When the judge's own failures ended it early, the reason
+    # below (the unfinished anchor ranked above real products, or unreadable rankings) is the true one.
+    if unfunded:
         return {"ok": False, "error": "비교 예산 부족 또는 유효한 판정 수 부족",
                 "runs": sum(isinstance(v, dict) for v, _, _l in results),
                 "dropped": sum(v == "unreliable" for v, _, _l in results), "cost_usd": spent}
