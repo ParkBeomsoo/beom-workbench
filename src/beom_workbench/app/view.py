@@ -779,9 +779,22 @@ def _memo(key, stamp, fn, max_age: float | None = None):
     return value
 
 
+_IDLE: dict = {}  # 실행 id → (run 객체, 본 시각, 잡은 실행기가 있었나, 요약)
+IDLE_RECHECK = 12.0  # 아무도 잡고 있지 않은 실행을 다시 들여다보는 간격(초)
+
+
 def summary(settings, run: dict) -> dict:
+    # 화면은 1.5초마다 모든 실행을 묻는다. 실행마다 잠금·기록·질문함·원장 파일 여덟 개를 묻다 보니 실행이 쌓일수록 느려졌고, 파일
+    # 접근이 느린 때(보안 검사·업데이트 중)에는 한 번 갱신이 주기보다 길어져 앱이 쉬지 못했다. 잡은 실행기가 없고 run.json 이 그대로인
+    # 실행(runs 가 넘기는 run 은 그때 같은 객체다)은 몇 초에 한 번만 다시 본다. 진행 중인 실행과 방금 바뀐 실행은 매번 본다.
+    hit = _IDLE.get(run["id"])
+    now = time.monotonic()
+    if hit and hit[0] is run and not hit[2] and now - hit[1] < IDLE_RECHECK + int(run["id"][-2:], 16) % 8:  # 한꺼번에 몰리지 않게 실행마다 조금씩 다르게
+        return dict(hit[3])
     alive = runner.lock_owner(settings, run["id"]) is not None
-    return dict(_memo(("summary", run["id"]), (_run_stamp(settings, run), alive), lambda: _summary(settings, run, alive)))
+    value = dict(_memo(("summary", run["id"]), (_run_stamp(settings, run), alive), lambda: _summary(settings, run, alive)))
+    _IDLE[run["id"]] = (run, now, alive, value)
+    return dict(value)
 
 
 def _summary(settings, run: dict, alive: bool = True) -> dict:
@@ -800,7 +813,12 @@ def _summary(settings, run: dict, alive: bool = True) -> dict:
 
 
 def runs(settings) -> list[dict]:
-    return [summary(settings, r) for r in inbox.list_runs(settings)]
+    rows = inbox.list_runs(settings, copy=False)  # 읽기만 한다 (summary 는 run 을 고치지 않는다)
+    if len(_IDLE) > len(rows) + 50:  # 휴지통으로 간 실행의 것은 버린다
+        keep = {r["id"] for r in rows}
+        for k in [k for k in _IDLE if k not in keep]:
+            _IDLE.pop(k, None)
+    return [summary(settings, r) for r in rows]
 
 
 def _gate_label(name: str, mode: str, at_finish: bool) -> str:
