@@ -104,7 +104,7 @@ beom-workbench setup --apply codebase-memory-mcp ast-grep joern design-detector 
 - 他人のコードを隔離して実行するには、コンテナエンジンが必要です。Windows では `setup --apply sandbox` が WSL ディストリビューション内に
   コンテナエンジンをインストールします (デスクトップアプリは不要)。すでに `docker` があればそれを使用します。
 - `setup --apply image-gen` (任意、約 11 GB) は、デザインに使う画像をこの PC で作る生成ツールをダウンロードします。画像を外部へ送らず、
-  利用料もかかりません。グラフィックメモリ 8 GB (または Apple シリコン) とメモリ 16 GB が必要で、途中で切れても続きから再開します。
+  利用料もかかりません。グラフィックメモリ 8 GB (または Apple シリコン) とメモリ 16 GB が必要で、途中で切れても続きから再開します。アプリでは *ツール* の *画像生成ツール* から入手できます。
 - JDK・Node.js・Go・Rust などの言語ランタイムはご自身でインストールしてください。
 
 ### AI エージェント (Claude Code) との連携

@@ -104,7 +104,7 @@ beom-workbench setup --apply codebase-memory-mcp ast-grep joern design-detector 
 - 要隔离运行他人的代码，需要容器引擎。在 Windows 上，`setup --apply sandbox` 会在 WSL 发行版中
   安装容器引擎（无需桌面应用）。如果已有 `docker`，则直接使用它。
 - `setup --apply image-gen`（可选，约 11 GB）会下载一个在本机生成设计图片的工具。图片不会发送到外部，也没有使用费。需要 8 GB 显存
-  （或 Apple 芯片）和 16 GB 内存，下载中断后会从断点继续。
+  （或 Apple 芯片）和 16 GB 内存，下载中断后会从断点继续。在应用中可从 *工具* 里的 *图片生成器* 下载。
 - JDK·Node.js·Go·Rust 等语言运行时需要自行安装。
 
 ### AI 代理(Claude Code) 集成
