@@ -300,6 +300,7 @@ def slice_(conn, proj: dict, targets: list[str], depth: int = 10, within: list[s
                     if categories.get(e["caller_path"]) == "test" and by_qn.get(e["callee"], {}).get("id") in ids})
     lic = ledger.rows_to_dicts(conn.execute("SELECT * FROM license_finding").fetchall())
     licenses = {}
+    unstated: list[str] = []  # 슬라이스의 파일 중 제 라이선스를 머리글에 밝히지 않은 것 — 폴더의 라이선스 글이 이 파일들의 것이다
     for path in files:
         own = [x for x in lic if x["path"] == path and x["scope"] == "file"]
         # 가까운 폴더부터, 같은 폴더면 알아본 판정 먼저 — 짧게 줄인 LICENSE(알 수 없음)가 package.json 의 "MIT" 를 가리지 않게
@@ -309,13 +310,18 @@ def slice_(conn, proj: dict, targets: list[str], depth: int = 10, within: list[s
         # then sees the most restrictive of them. An unknown (shortened LICENSE) counts only when no source is known
         srcs = own + dirs
         known = [x for x in srcs if x["category"] != "unknown"]
+        if not any(x["category"] != "unknown" for x in own):
+            unstated.append(path)
         pick = list({(x["license"], x["category"], x["source"]): x for x in (known or srcs[:1])}.values())
         licenses[path] = [{"license": x["license"], "category": x["category"], "source": x["source"]} for x in pick] or [
             {"license": "unknown", "category": "unknown", "source": "none"}]
     unknown_lic = sorted(p for p, ls in licenses.items() if any(x["category"] == "unknown" for x in ls))
-    # 저작권 줄은 허용형·알 수 없음(본문을 줄인 LICENSE 등) 라이선스 파일에서 — 제한형은 따로 확인 카드로 막는다
+    # 저작권 줄은 허용형·알 수 없음(본문을 줄인 LICENSE 등) 라이선스 파일에서 — 제한형은 따로 확인 카드로 막는다.
+    # 제 라이선스를 머리글에 밝힌 파일은 세지 않는다: 폴더에 함께 놓인 다른 라이선스 글은 그 파일의 것이 아니다 — 실험: 마흔세 파일이
+    # 모두 GPL 머리글을 가진 저장소에서, 루트의 LICENSE.OFL(함께 실은 아이콘·글꼴의 것)에 적힌 저작권 줄을 대상에 남기라고 인계를
+    # 두 번 돌려보냈다 (대상은 그 아이콘·글꼴을 쓰지 않는다)
     notices = _copyright_lines(proj, [x for x in lic if x["source"] == "text" and x["category"] in ("permissive", "unknown")
-                                      and any(x["scope"] == "dir:" or p.startswith(x["scope"][4:] + "/") for p in files)])
+                                      and any(x["scope"] == "dir:" or p.startswith(x["scope"][4:] + "/") for p in unstated)])
     restricted = sorted(p for p, ls in licenses.items() if any(x["category"] not in ("permissive", "unknown") for x in ls))
     open_unknowns = [dict(r) for r in conn.execute("SELECT id, question, severity, scope FROM unknown WHERE status != 'resolved'").fetchall()
                      if r["scope"] and any(f in r["scope"] for f in files)]
@@ -352,6 +358,9 @@ def slice_(conn, proj: dict, targets: list[str], depth: int = 10, within: list[s
 
 
 _COPYRIGHT = re.compile(r"^\s*(?:copyright\b|\(c\)\s|©).*\S", re.I)
+# 저작권 줄에는 표시((c)·©)나 연도, 또는 '… Authors/Contributors' 같은 이름이 있다 — 'copyright' 로 시작하는 라이선스 본문의 문장
+# ('Copyright Holder(s) and the Author(s) or with their explicit written', 'copyright statement(s).')은 저작권 줄이 아니다
+_COPYRIGHT_WHO = re.compile(r"\(c\)|©|\b(?:19|20)\d{2}\b|\b(?:authors|contributors|developers)\.?\s*$", re.IGNORECASE)
 NOTICE_FILE = re.compile(r"(?i)^(licen[sc]e|copying|notice|third[_-]?party|credits|authors)([._-].*)?$")
 
 
@@ -364,7 +373,7 @@ def _copyright_lines(proj: dict, findings: list[dict]) -> list[str]:
         except (OSError, ToolError):
             continue
         for ln in lines:  # every line — a notice file can list many holders, and each must be kept with the code
-            if _COPYRIGHT.match(ln) and "<" not in ln and "[" not in ln:  # 템플릿 자리표시('[year] [fullname]')는 뺀다
+            if _COPYRIGHT.match(ln) and _COPYRIGHT_WHO.search(ln) and "<" not in ln and "[" not in ln:  # 템플릿 자리표시('[year] [fullname]')는 뺀다
                 out.append(" ".join(ln.split()))
     return list(dict.fromkeys(out))
 
