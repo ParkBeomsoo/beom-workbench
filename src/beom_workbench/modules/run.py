@@ -2633,7 +2633,8 @@ def _design_gate(run: dict, steps: list[dict], picks: list[dict], look: list[str
         # 냈고, 리뷰를 세 번 받아 막지 않는 규칙으로 그대로 사용자에게 갔다
         graded = {label: latest.get(designreview.fingerprint([root_ / f])) for label, f in (design.get("look_files") or {}).items()}
         better = [(label, x) for label, x in graded.items() if x and rec and label != design.get("choice")
-                  and designreview.better(x, rec)]
+                  and x.get("ready") is not False and designreview.passed(x)
+                  and (rec.get("ready") is False or designreview.better(x, rec))]
         if better:
             label, x = max(better, key=lambda t: designreview.standing_key(t[1]))
             problems.append(f"추천 시안보다 독립 리뷰가 더 좋게 본 시안이 있다 — '{label}' ({designreview.describe(x)}) vs 추천 "
@@ -2643,13 +2644,9 @@ def _design_gate(run: dict, steps: list[dict], picks: list[dict], look: list[str
             problems.append("시안을 독립 디자인 리뷰에 받지 않았다 (또는 리뷰 뒤에 고쳤다) — 새 화면이면 wb_design_studio(brief) 로 디자인 스튜디오에 "
                             "맡기거나(탐색·디렉션·다듬기를 툴킷이 진행), 직접 만든 시안은 wb_design_review(looks=[시안 HTML 경로들]) 로 받아 "
                             "리뷰받아 낸다 (리뷰가 고칠 점을 내면 한 번 고치고 다시 받는다)")
-        elif rec is not None and not designreview.passed(rec) and rec.get("by") != "studio" and _fix_helps(own, rec):
-            low = designreview.weak(rec) if rec.get("standing") is None else []
-            head = (f"추천 시안이 {designreview.describe(rec)} (기준: 실제 제품의 절반 이상보다 위)" if rec.get("standing") is not None else
-                    f"추천 시안의 디자인 리뷰 점수가 {rec.get('overall')}점 (기준 {designreview.PASS}"
-                    + (f", 구조 기준 {designreview.FLOOR}점 아래: {', '.join(low)}" if low else "") + ")")
-            problems.append(head + " — 고칠 점: " + " / ".join(rec.get("fixes") or []) + " — 이 고칠 점대로 한 번 고친 뒤 다시 리뷰받아 낸다 "
-                            "(그 리뷰 점수가 그대로 계획 카드에 간다 — 더 돌려보내지 않는다)")
+        elif rec is not None and designreview.blockers(rec) and rec.get("by") != "studio" and _fix_helps(own, rec):
+            problems.append("추천 시안의 고칠 점을 한 번 고친 뒤 같은 화면에서 재확인한다. "
+                            + " / ".join(designreview.blockers(rec)))
     from_studio = bool(design) and _from_studio(run, design)
     if design and not scope and not from_studio:
         # 새 화면의 방향은 실제 사례를 찍어 보고 정한다 (디자인 스튜디오의 시안은 스튜디오가 사례를 찍어 보고 만든다 — 그 기록이 근거) — 규칙 글의 예시나 모델의 기본 취향으로 정하면 같은 분야의 요청마다 같은 화면이
@@ -3147,7 +3144,7 @@ def wb_plan_set(steps: list[dict], summary: str = "", design: str = "", decision
             for label, rel in (d.get("look_files") or {}).items():
                 x = latest.get(designreview.fingerprint([root_ / rel]))
                 if x:
-                    scores[label] = {"overall": x.get("overall"), "verdict": x.get("verdict")}
+                    scores[label] = designreview.decision(x)
             if scores:
                 d["review"] = scores
     gate = _design_gate(run, clean, picks, lines, design_basis, scope) if run is not None else None
@@ -5251,7 +5248,10 @@ def wb_screen_shot(files: list[str] | None = None, mobile: bool = False, width: 
                 pages.append(pg)
                 meta.append((p, mob))
         got = screens.capture(pages)
+    from beom_workbench.core.brief import retry_static
+    retry_static(root, [p for p, _ in meta], pages, got)
     shots = [{"file": p.relative_to(root).as_posix(), **({"mobile": True} if mob else {}), "ok": bool(r.get("ok")),
+              **({"static_preview": True} if r.get("static_preview") else {}),
               "shot": r.get("out") if r.get("ok") else None,
               **({"parts": r["parts"]} if r.get("ok") and r.get("parts") else {}),
               **({"coverage": cov} if r.get("ok") and (cov := screens.coverage_notes(r)) else {}),
@@ -5287,11 +5287,11 @@ TELLS = {
     "glass": "장식용 유리(흐림) 효과 — 필요한 곳이 아니면 뺀다",
     "hard_shadow": "흐림 없는 굵은 오프셋 그림자 — 깊이·눌림을 알려 주는가, 아니면 장식인가를 보고 정한다",
     "glow": "색 빛 번짐 그림자 — 깊이를 주는 그림자가 아니라 장식이다",
-    "nested_cards": "카드 안의 카드 — 상자가 겹겹이면 무엇이 묶음인지 흐려진다. 안쪽 묶음을 상자 없이 나누는 방법을 정한다",
-    "card_grid": "같은 모양 아이콘·제목·글 카드 나열 — 내용의 중요도와 관계가 배치에 드러나지 않는다. 내용에서 배치를 정한다",
+    "nested_cards": "카드 안의 카드 — 별도 결과나 선택 영역이면 유지한다. 경계가 중복될 때만 단순화한다",
+    "card_grid": "같은 모양 아이콘·제목·글 카드 나열 — 동등한 항목이면 유지한다. 중요도가 다를 때 위계를 확인한다",
     "emoji_icon": "이모지·기호를 아이콘으로 씀 — 한 벌로 그린 SVG 아이콘으로",
     "bounce": "튀는(오버슛) 움직임 — 부드럽게 멈추는 ease-out 으로",
-    "system_display": "가장 큰 제목이 기기 기본 글꼴 — 분야 성격이 드러나는 제목 글꼴을 불러온다",
+    "system_display": "기기 기본 글꼴 사용 — 제목의 위계와 숫자 가독성이 분명하면 유지한다",
     "all_centered": "글 덩어리 대부분이 가운데 정렬 — 읽는 글은 왼쪽 정렬로",
     "no_favicon": "파비콘이 없음 — 브라우저 탭에 기본 아이콘이 뜬다. 화면의 주 색·모양으로 그린 작은 SVG 파비콘을 넣는다",
     "emoji_favicon": "이모지 글자 파비콘 — 화면의 주 색·모양으로 그린 SVG 파비콘으로",
@@ -5395,7 +5395,18 @@ def _design_findings(audit: dict | None) -> tuple[list[str], list[str]]:
         kinds.setdefault(t.get("kind"), []).append(t)
     for kind, ts in kinds.items():
         t = ts[0]
-        advice.append(f"AI 티 — {TELLS.get(kind, kind)}" + (f" ({t['detail']})" if t.get("detail") else "")
+        # A grouping or emphasis pattern alone is not evidence of a defective screen.
+        # Keep the observation visible without requesting an edit or consuming a review round.
+        contextual = {"nested_cards", "side_stripe", "hard_shadow", "all_centered", "card_grid", "glass", "bounce"}
+        if kind == "system_display":
+            prefix = "글꼴 참고"
+        elif kind in PAGE_ONLY_TELLS:
+            prefix = "브라우저 탭"
+        elif kind in contextual or kind not in TELLS:
+            prefix = "디자인 참고"
+        else:
+            prefix = "AI 티"
+        advice.append(f"{prefix} — {TELLS.get(kind, kind)}" + (f" ({t['detail']})" if t.get("detail") else "")
                       + (f" — {t['el']} '{t['text']}'" if t.get("el") else "") + (f" 외 {len(ts) - 1}곳" if len(ts) > 1 else ""))
     if len(var.get("fonts") or []) > 3:
         advice.append(f"글꼴이 {len(var['fonts'])}가지 — 제목·본문 2가지(많아야 3)로: {', '.join(var['fonts'][:6])}")
@@ -6463,6 +6474,17 @@ def _web_read_denied(run, url, tool):
 
 
 @mcp.tool()
+def wb_text_cleanup(text: str, normalize_spacing: bool = False, service: bool = False, remove_footer: bool = False) -> dict:
+    """사용자가 요청한 일반 텍스트의 숨은 문자와 정리본을 미리 본다. 파일을 쓰지 않는다. 통계적 워터마크의 제거를 판정하지 않는다.
+    remove_footer는 글 끝의 알려진 Claude Code 및 Codex 생성 서명만 제거한다.
+    normalize_spacing은 선택한 문장의 특수 공백과 숨은 구분 문자만 정리한다. service는 사용자가 별도 설정한 로컬
+    watermarks-remover에 본문을 보내 다시 쓰도록 명시적으로 요청한 경우만 쓴다. 서버 설정에 따라 모델 비용이 발생할 수 있다."""
+    from beom_workbench.core import textclean
+    local = textclean.preview(text, normalize_spacing=normalize_spacing, remove_footer=remove_footer)
+    return textclean.service_preview(local["text"]) if service else local
+
+
+@mcp.tool()
 def wb_github_search(query: str, limit: int = 5) -> dict:
     """공개 GitHub 저장소 후보를 찾는다. 공개 검색어만 사용. 검색 결과는 근거가 아니며 wb_fetch_doc로 원문을 확인한다."""
     import urllib.error
@@ -6741,6 +6763,37 @@ def wb_design_icons(query: str, limit: int = 12) -> dict:
     return {"ok": True, "icons": found}
 
 
+def wb_studio_file(file: str = "", content: str | None = None) -> dict:
+    """시안 파일 목록(빈 file), 읽기(file), 전체 쓰기(file, content). 그림은 view_image 를 쓴다."""
+    run = _run()
+    if not run or os.environ.get("BEOM_WORKBENCH_ROLE") != "studio":
+        return {"ok": False, "error": "디자인 스튜디오 전용"}
+    root = Path(run["target_root"]).resolve() / ".beom" / "design"
+    try:
+        if root.resolve() != root or not root.is_dir():
+            raise ValueError("시안 폴더 확인 필요")
+        if not file and content is None:
+            return {"ok": True, "files": sorted(f.name for f in root.iterdir() if f.is_file())}
+        if not re.fullmatch(r"[\w-][\w .-]*\.(?:html|css)", file, re.I) or Path(file).is_reserved():
+            raise ValueError("시안 폴더의 HTML·CSS 파일 이름만 지정하세요")
+        p = root / file
+        if p.resolve() != p or p.is_symlink() or (p.exists() and p.stat().st_nlink != 1):
+            raise ValueError("연결된 파일은 사용할 수 없습니다")
+        if content is None:
+            return {"ok": True, "content": p.read_text(encoding="utf-8")}
+        if os.environ.get("BEOM_WORKBENCH_STUDIO_WRITE") != "1":
+            raise ValueError("읽기 전용 단계입니다")
+        p.write_text(content, encoding="utf-8")
+        return {"ok": True, "file": file}
+    except (ValueError, OSError, RuntimeError) as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+if os.environ.get("BEOM_WORKBENCH_ROLE") == "studio":
+    mcp.tool()(wb_studio_file)
+
+
+
 @mcp.tool()
 def wb_design_image(prompt: str, file: str, width: int = 1536, height: int = 864, seed: int = 0) -> dict:
     """그림 만들기 — 이 PC 의 그래픽 카드로 시안에 넣을 그림 한 장을 만들어 .beom/design/img/ 에 둔다 (인터넷으로 보내지 않고 사용료가 없다).
@@ -6777,36 +6830,6 @@ def wb_design_image(prompt: str, file: str, width: int = 1536, height: int = 864
         return got
     return {**got, "file": out.relative_to(Path(run["target_root"]).resolve()).as_posix(), "src": f"{imagegen.DIR}/{out.name}",
             "note": "Read 로 열어 보고 쓴다. width·height 속성과 alt 를 함께 적는다"}
-
-
-def wb_studio_file(file: str = "", content: str | None = None) -> dict:
-    """시안 파일 목록(빈 file), 읽기(file), 전체 쓰기(file, content). 그림은 view_image 를 쓴다."""
-    run = _run()
-    if not run or os.environ.get("BEOM_WORKBENCH_ROLE") != "studio":
-        return {"ok": False, "error": "디자인 스튜디오 전용"}
-    root = Path(run["target_root"]).resolve() / ".beom" / "design"
-    try:
-        if root.resolve() != root or not root.is_dir():
-            raise ValueError("시안 폴더 확인 필요")
-        if not file and content is None:
-            return {"ok": True, "files": sorted(f.name for f in root.iterdir() if f.is_file())}
-        if not re.fullmatch(r"[\w-][\w .-]*\.(?:html|css)", file, re.I) or Path(file).is_reserved():
-            raise ValueError("시안 폴더의 HTML·CSS 파일 이름만 지정하세요")
-        p = root / file
-        if p.resolve() != p or p.is_symlink() or (p.exists() and p.stat().st_nlink != 1):
-            raise ValueError("연결된 파일은 사용할 수 없습니다")
-        if content is None:
-            return {"ok": True, "content": p.read_text(encoding="utf-8")}
-        if os.environ.get("BEOM_WORKBENCH_STUDIO_WRITE") != "1":
-            raise ValueError("읽기 전용 단계입니다")
-        p.write_text(content, encoding="utf-8")
-        return {"ok": True, "file": file}
-    except (ValueError, OSError, RuntimeError) as exc:
-        return {"ok": False, "error": str(exc)}
-
-
-if os.environ.get("BEOM_WORKBENCH_ROLE") == "studio":
-    mcp.tool()(wb_studio_file)
 
 
 
@@ -6855,7 +6878,7 @@ _SKILL_ENV = ("이 환경: 스킬이 사용자에게 묻는 단계는 툴킷의 
 @_record_refusal
 def wb_design_review(looks: list[str]) -> dict:
     """독립 디자인 리뷰 — 시안 HTML(.beom/looks/*.html)을 툴킷이 PC·휴대폰으로 찍어, 이 대화를 모르는 리뷰어가 그 그림과 이번 실행에서
-    찍은 참고 화면을 함께 보고 디자이너의 눈으로 항목별 점수(1~10)와 고칠 점을 낸다. 기준은 7점 — 5점은 '일반 개발자가 만든 화면'이다.
+찍은 참고 화면과 실제 과업을 견주고, 화면에서 확인한 구체적 결함과 선택적 제안을 구분한다.
     시안을 고친 뒤 다시 부르면 고친 시안으로 다시 본다. 계획의 디자인 방향 시안은 이 리뷰를 거친 그대로여야 한다 (툴킷이 파일 지문으로 맞춘다)."""
     from beom_workbench.core import designreview, screens
     run = _run()
@@ -6898,9 +6921,8 @@ def wb_design_review(looks: list[str]) -> dict:
             continue
         graded.append({**x, "file": f.relative_to(root).as_posix(), "fp": designreview.fingerprint([f])})
     inbox.log(settings, run["id"], "design_review", looks=graded)
-    return {"ok": True, "pass": designreview.PASS, "looks": graded,
-            "next": ("기준(" + str(designreview.PASS) + "점)에 못 미친 시안은 fixes 대로 한 번 고쳐 다시 리뷰받는다 — 그 리뷰 점수가 그대로 "
-                     "계획 카드에 간다 (더 고치려고 리뷰를 거듭 받지 않는다 — 사용자가 카드에서 본다)")}
+    return {"ok": True, "looks": graded,
+            "next": "화면에서 확인한 필수 결함만 한 번 고치고 같은 조건으로 확인한다. 남은 결함과 근거는 사용자에게 알린다."}
 
 
 def _budget_left(run: dict) -> float | None:
@@ -6962,7 +6984,7 @@ def wb_design_studio(brief: str) -> dict:
     import hashlib
     studio_root = Path(run["target_root"]).resolve()
     ref_key = sorted((r["url"], designreview.fingerprint([studio_root / r["shot"]])) for r in refs)
-    identity = [" ".join(str(brief).split()), ref_key, run.get("agent"), run.get("model"), run.get("effort")]
+    identity = ["studio-v5", " ".join(str(brief).split()), ref_key, run.get("agent"), run.get("model"), run.get("effort")]
     studio_key = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode("utf-8")).hexdigest()
 
     def signature(looks):
@@ -6980,7 +7002,16 @@ def wb_design_studio(brief: str) -> dict:
     web = _studio_web(run)
     from beom_workbench.core import designskills
     # the toolkit's design skills are required — fetched now if missing (a skill the person pinned counts as present)
-    sk = {"ok": True, "installed": False} if designskills.find(settings, run, run.get("agent") or "claude") else designskills.ensure_defaults(settings)
+    import os
+    if os.environ.get("BEOM_WORKBENCH_DESIGN_SKILL", "").strip():
+        # Deliberate overrides remain local and do not trigger surprise downloads.
+        if not designskills.find(settings, run, run.get("agent") or "claude"):
+            return {"ok": False, "error": "지정한 디자인 스킬의 경로와 SKILL.md를 확인하세요."}
+        sk = {"ok": True, "installed": False}
+    elif len(designskills.installed_defaults(settings)) < len(designskills.defaults()) and not web:
+        return {"ok": False, "error": "기본 디자인 스킬이 일부 없습니다. 웹 접근 없이 설치된 스킬을 쓰려면 BEOM_WORKBENCH_DESIGN_SKILL로 지정하세요."}
+    else:
+        sk = designskills.ensure_defaults(settings)
     if not sk["ok"]:
         return {"ok": False, "error": sk["error"] + " — 디자인 스킬 없이는 스튜디오를 돌리지 않는다. 네트워크를 확인하고 다시 부르거나 앱의 설치 화면에서 받는다"}
     if sk["installed"]:
@@ -6998,7 +7029,7 @@ def wb_design_studio(brief: str) -> dict:
     try:
         res = designstudio.run_studio(settings, run, str(brief), refs, web=web, budget=_budget_left(run),
                                       log=lambda step, **d: inbox.log(settings, run["id"], "design_studio", step=step, **d))
-    except ToolError as e:  # a capture or other toolkit step failed — say what the designers already made, as a failed step does
+    except (ToolError, OSError, RuntimeError) as e:  # a capture or other toolkit step failed — say what the designers already made, as a failed step does
         work = Path(run["target_root"]).resolve() / ".beom" / "design"
         made = sorted(f.name for f in work.glob("*.html")) if work.is_dir() else []
         res = {"ok": False, "error": str(e) + (f" — 이 스튜디오가 만든 시안은 {work.as_posix()} 에 남아 있다 ({', '.join(made)}). 다시 부르면 "
@@ -7013,7 +7044,7 @@ def wb_design_studio(brief: str) -> dict:
     root = Path(run["target_root"]).resolve()
     inbox.log(settings, run["id"], "design_review", looks=[
         {"label": Path(x["file"]).stem, "overall": x["overall"], "bar": x.get("bar") or 0, "scores": x.get("scores") or {},
-         "verdict": x["verdict"], "fixes": x["fixes"],
+         "verdict": x["verdict"], "fixes": x["fixes"], "ready": x.get("ready"), "blockers": x.get("blockers") or [],
          **({"standing": x["standing"], "bench_n": x.get("bench_n")} if x.get("standing") is not None else {}),
          "file": x["file"],
          "fp": designreview.fingerprint([root / x["file"]]), "by": "studio"} for x in res["looks"]])
@@ -7032,18 +7063,18 @@ def wb_design_studio(brief: str) -> dict:
                     + (". request_notes 는 리뷰어가 요청 자체에 단 의견이다 (시안을 고쳐서는 풀 수 없다) — 계획의 그 결정 설명에 그대로 적어 "
                        "사용자가 요청을 바꿀지 정하게 한다" if res.get("request_notes") else ""),
             **({"request_notes": res["request_notes"]} if res.get("request_notes") else {})}
+    out["quality_passed"] = bool(res["looks"] and res["looks"][0].get("ready"))
+    if not out["quality_passed"]:
+        out["next"] = ("검토 기준을 모두 만족한 시안이 없다. 지금 결과는 비교용 초안이다. 같은 요청을 반복하지 않는다. "
+                       "남은 필수 결함과 측정 결과를 알리고, 원인을 고친 파일만 wb_design_review 로 확인한다.")
     keep = {k: v for k, v in out.items() if k != "cost_usd"}
     inbox.update_run(settings, run["id"], lambda r: r.setdefault("studio_done", {}).update({studio_key: {**keep, "signature": signature(out["looks"])}}))
     return out
 
 
 def _fix_helps(own: list[dict], rec: dict) -> bool:
-    """Is it worth sending this look back once more? Yes until a fix round failed to make it clearly better than its review before."""
-    from beom_workbench.core import designreview
-    mine = [x for x in own if x.get("label") == rec.get("label")]
-    if len(mine) < 2:
-        return True  # reviewed once: the one fix of what the review found has not been tried
-    return designreview.better(mine[-1], mine[-2])
+    """Permit one correction per direction, independent of score fluctuations."""
+    return sum(x.get("label") == rec.get("label") for x in own) < 2
 
 
 def _studio_web(run: dict) -> bool:

@@ -10,7 +10,7 @@ import sys
 from importlib import resources
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QUrl
+from PySide6.QtCore import QTimer, QEvent, QObject, QRectF, Qt, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice
@@ -281,6 +281,10 @@ class Window(QMainWindow):
         self.channel.registerObject("api", self.api)
         page.setWebChannel(self.channel)
         self.view.setContextMenuPolicy(Qt.NoContextMenu)
+        self._closing = False
+        self._restore_pending = False
+        self._restore_used = False
+        page.renderProcessTerminated.connect(self._render_failed)
         self.view.load(QUrl.fromLocalFile(str(web_root() / "index.html")))
         # 앱 화면 | 브라우저 패널 — 다른 작업 도구처럼 대화 옆에 붙는다 (처음에는 닫혀 있다)
         from PySide6.QtWidgets import QSplitter
@@ -297,6 +301,24 @@ class Window(QMainWindow):
         self.tray.show()
         self.api.notify.connect(self._notify)
         self.api.attention.connect(self._flash)
+
+    def _render_failed(self, status, code):
+        """Only restore the local UI once. Never replay a task or a form submission."""
+        if self._closing or self._restore_pending or status == QWebEnginePage.RenderProcessTerminationStatus.NormalTerminationStatus:
+            return
+        if self._restore_used:
+            self.statusBar().showMessage(f"화면 프로세스가 다시 종료되어 자동 복구를 멈췄습니다 ({code}). 작업은 재실행하지 않았습니다.")
+            return
+        self._restore_pending = True
+        self._restore_used = True
+        QTimer.singleShot(0, self._restore_view)
+
+    def _restore_view(self):
+        self._restore_pending = False
+        if self._closing:
+            return
+        self.statusBar().showMessage("화면을 복구했습니다. 저장 전 입력은 사라질 수 있습니다. 작업은 재실행하지 않았습니다.", 12000)
+        self.view.load(QUrl.fromLocalFile(str(web_root() / "index.html")))
 
     def show_browser(self, url: str = "", key: str = "") -> None:
         """오른쪽 브라우저 패널 — 처음 열 때 만든다. 가져온 화면은 대화 입력창(또는 새 작업)의 첨부로 간다."""
@@ -351,6 +373,7 @@ class Window(QMainWindow):
             until = time.monotonic() + 15
             for rid in busy:
                 self.api.threads[rid].join(max(0.1, until - time.monotonic()))
+        self._closing = True
         super().closeEvent(e)
 
     def _notify(self, title: str, body: str) -> None:

@@ -7,6 +7,7 @@ AI·미디어 프로그램(로컬 모델·음성·영상 만들기)은 '이 PC �
 """
 from __future__ import annotations
 
+import json
 import os
 import platform
 import re
@@ -193,10 +194,32 @@ def os_name() -> str:
     return f"{platform.system()} {platform.release()} ({platform.machine()})"
 
 
+def gpu_reservation() -> dict | None:
+    """Advisory snapshot only. The GPU scheduler owns creation, liveness and cleanup."""
+    try:
+        with (Path.home() / ".gpu-job.lock").open("rb") as stream:
+            raw = stream.read(4097)
+            if len(raw) > 4096:
+                return {"state": "unknown"}
+            record = json.loads(raw)
+        pid = record["pid"]
+        if type(pid) is int and pid > 0 and isinstance(record["owner"], str):
+            return {"state": "reserved", "pid": pid, "owner": record["owner"],
+                    "since": str(record.get("since", ""))}
+    except FileNotFoundError:
+        return None
+    except (ValueError, TypeError, KeyError, OSError, RecursionError):
+        pass
+    return {"state": "unknown"}
+
+
 def load() -> dict:
     """지금 부하 — CPU 사용률(%), 그래픽카드(NVIDIA)마다 사용률·쓰는 메모리·온도. 무거운 생성을 사용률 상한 안에서 돌리는지 보는 사실.
     못 읽은 칸은 비운다."""
     out: dict = {}
+    reservation = gpu_reservation()
+    if reservation:
+        out["gpu_reservation"] = reservation
     try:
         import psutil  # noqa: PLC0415
         out["cpu_percent"] = psutil.cpu_percent(interval=0.3)

@@ -30,6 +30,19 @@ def available() -> bool:
     return importlib.util.find_spec("PySide6") is not None and importlib.util.find_spec("PySide6.QtWebEngineWidgets") is not None
 
 
+def output_path(path: Path, reserve: int = 0) -> Path:
+    """Use the Windows extended path only on local output paths at risk of MAX_PATH."""
+    if os.name != "nt":
+        return path
+    name = os.path.abspath(path)
+    if len(name.encode("utf-16-le")) // 2 + reserve < 230 or name.startswith(("\\\\?\\", "\\\\.\\")):
+        return path
+    prefix = "\\\\?\\"
+    if name.startswith("\\\\"):
+        return Path(prefix + "UNC" + name[1:])
+    return Path(prefix + name)
+
+
 def page_spec(spec: dict, url: str | None, root, out: str, file_base: str | None = None) -> dict:
     """file_base: 대상 폴더를 내보내는 로컬 주소 (serve_folder) — 파일 화면은 file:// 이 아니라 이 주소로 연다."""
     w, h = MOBILE if spec.get("mobile") else DESKTOP
@@ -138,6 +151,28 @@ class serve_folder:
         self.srv.server_close()
 
 
+def _capture_results(stdout: bytes, count: int) -> list[dict]:
+    """Restore completed pages after a child process exit. Never match results by arrival order."""
+    rows = {}
+    for line in jsonlines.split(stdout.decode("utf-8", "replace")):
+        try:
+            packet = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(packet, dict):
+            continue
+        if isinstance(packet.get("pages"), list):
+            rows = {i: row for i, row in enumerate(packet["pages"][:count]) if isinstance(row, dict)}
+            continue
+        i = packet.get("shot_index")
+        if type(i) is int and 0 <= i < count and isinstance(packet.get("shot"), dict):
+            rows[i] = packet["shot"]
+    if not rows:
+        return []
+    return [rows.get(i, {"ok": False, "errors": ["화면 엔진 종료로 결과 없음"], "partial": True, "partial_why": ["화면 엔진 종료로 결과 없음"]})
+            for i in range(count)]
+
+
 def capture(pages: list[dict], timeout: float | None = None, coverage_dir: Path | None = None) -> list[dict]:
     """여러 페이지를 브라우저 엔진 하나로 차례대로. 결과는 pages 와 같은 순서.
     coverage_dir: 검증 중 — 페이지 JS 의 실행 범위를 케이스마다 그 폴더에 남긴다 (브라우저 엔진의 개발자 도구 연결을 이 컴퓨터
@@ -179,23 +214,27 @@ def capture(pages: list[dict], timeout: float | None = None, coverage_dir: Path 
         # no whole-capture clock: each page has its own progress window inside the engine; the engine itself is ended only when it
         # does nothing at all (timeout: a caller's own limit, none by default)
         if timeout is None:
-            proc = procjob.run_live([sys.executable, "-m", "beom_workbench.app.shot"], input=json.dumps({"pages": pages}).encode("utf-8"),
+            proc = procjob.run_live([sys.executable, "-m", "beom_workbench.app.shot"], input=json.dumps({"pages": pages, "stream_pages": True}).encode("utf-8"),
                                     env=env)
         else:
-            proc = procjob.run([sys.executable, "-m", "beom_workbench.app.shot"], input=json.dumps({"pages": pages}).encode("utf-8"),
+            proc = procjob.run([sys.executable, "-m", "beom_workbench.app.shot"], input=json.dumps({"pages": pages, "stream_pages": True}).encode("utf-8"),
                                timeout=timeout, env=env)
     except subprocess.TimeoutExpired as e:
+        rows = _capture_results(e.stdout or b"", len(pages))
+        if rows:
+            return rows
         raise ToolError("timeout", f"화면 확인 엔진이 {procjob.stalled_text(e)} (페이지 {len(pages)}개)") from None
-    for line in reversed(jsonlines.split(proc.stdout.decode("utf-8", "replace"))):
-        line = line.strip()
-        if line.startswith("{"):
-            try:
-                got = json.loads(line)
-            except ValueError:
-                continue
-            res = got.get("pages") or []
-            return res + [{"ok": False, "errors": ["결과 없음"]}] * (len(pages) - len(res))
+    rows = _capture_results(proc.stdout, len(pages))
+    if rows:
+        return rows
     tail = proc.stderr.decode("utf-8", "replace").strip()[-300:]
+    if sys.platform == "win32" and (proc.returncode & 0xFFFFFFFF) == 0x80000003:
+        # Chromium can abort during initialization in a restricted Windows session. Never
+        # silently retry with less isolation or ask the designer to regenerate the page.
+        raise ToolError("capability_unavailable",
+                        "Windows 화면 확인 엔진이 결과를 남기기 전에 종료됨 (0x80000003). 화면 품질은 미확인.",
+                        recovery="같은 환경에서 시안을 다시 만들지 말고 기존 파일을 브라우저에서 확인하거나 Qt 실행 환경을 점검하세요.",
+                        data={"exit_code": proc.returncode, "stderr_tail": tail})
     raise ToolError("internal", f"화면 확인 실패 (exit {proc.returncode}): {tail}")
 
 

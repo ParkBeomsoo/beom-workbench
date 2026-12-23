@@ -896,13 +896,18 @@ def _check_compare(roots: list, policy: str, policies: list[str] | None, problem
 
 def _static_preview(path: Path, root: Path) -> str | None:
     """A self-contained kit page can be measured without a loopback server. Never grant file:// access."""
+    return _inline_page(path, root / "wireframes", ("_kit.css", "_theme.css"))
+
+
+def _inline_page(path: Path, folder: Path, sheets: tuple[str, ...]) -> str | None:
     import base64
 
-    if path.parent.resolve() != root / "wireframes" or path.is_symlink():
+    if (path.parent.resolve() != folder or path.is_symlink() or path.name.startswith(".")
+            or path.suffix.lower() not in (".html", ".htm")):
         return None
     try:
         html = path.read_text(encoding="utf-8")
-        for sheet in ("_kit.css", "_theme.css"):
+        for sheet in sheets:
             tag = re.compile(r'<link\s+rel=["\x27]stylesheet["\x27]\s+href=["\x27]' + re.escape(sheet) + r'["\x27]\s*/?>', re.I)
             if tag.search(html):
                 css = path.parent / sheet
@@ -912,10 +917,30 @@ def _static_preview(path: Path, root: Path) -> str | None:
                 html = tag.sub(lambda m: "<style>" + content + "</style>", html)
     except (OSError, UnicodeError):
         return None
-    if re.search(r"<(?:link|script|iframe|object|embed|base|image|img|video|audio|source)\b|@import\b|url\s*\(", html, re.I):
+    if re.search(r"<(?:link|script|iframe|object|embed|base|image|img|video|audio|source|meta\s+[^>]*http-equiv)\b|@import\b|url\s*\(", html, re.I):
         return None  # pages with additional resources require a real server
     data = base64.b64encode(html.encode("utf-8")).decode("ascii")
     return "data:text/html;charset=utf-8;base64," + data if len(data) < 2_000_000 else None  # limit: Chromium data URL
+
+
+def retry_static(root: Path, files: list[Path], pages: list[dict], got: list[dict]) -> None:
+    """One fallback for plain local HTML when loopback navigation failed. No scripts, hidden files or remote pages."""
+    from beom_workbench.core import screens as scr
+    base = root.resolve()
+    allowed = {base, base / ".beom" / "looks", base / ".beom" / "design"}
+    retry = {}
+    for i, (path, page, result) in enumerate(zip(files, pages, got)):
+        if result.get("ok") or "페이지를 열지 못함" not in (result.get("errors") or []):
+            continue
+        folder = path.parent.resolve()
+        if folder not in allowed or page.get("actions"):
+            continue
+        url = _inline_page(path, folder, (path.stem + "-system.css",) if folder != base else ())
+        if url:
+            retry[i] = {**page, "url": url}
+    if retry:
+        for i, result in zip(retry, scr.capture(list(retry.values()))):
+            got[i] = {**result, "static_preview": True}
 
 
 def screens(target_root: str | Path, files: list[str] | None = None, mobile: bool = False, audit: bool = False) -> dict:

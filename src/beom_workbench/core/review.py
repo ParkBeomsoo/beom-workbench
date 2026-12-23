@@ -47,6 +47,8 @@ PROMPT = """너는 이 저장소를 처음 보는 시니어 리뷰어다. 아래
 - 볼 것: diff 의 추가·수정된 줄과, 그 줄이 부르는·그 줄을 부르는 코드 (필요하면 Read·Grep 으로 저장소 파일을 열어 확인한다).
 - 언어별로 특히 볼 것:
 {checks}
+- 변경 범위에 해당하는 저장소 규칙과 인접 코드의 공개 API·테스트 관례를 대조한다. UI 문구가 바뀌면 같은 흐름의 말투와 번역 키를 확인한다.
+  계획의 근거와 실제 구현이 다르면 차이가 사용자 결과에 미치는 영향과 파일 위치를 제시한다. 개인 취향에 따른 변경은 요구하지 않는다.
 - 공통: 요청과 다른 동작, 경계값(0·빈 값·최대값·음수), 오류 경로, 보안(인젝션·XSS·비밀 노출), 데이터 손실.
 - 구조: 저장소에 이미 있는 공통 함수·부품(같은 일을 하는 기존 코드)을 쓰지 않고 다시 만든 곳, 같은 코드를 이번 diff 의 여러 파일에
   복사한 곳 — 둘 다 한쪽만 고치면 동작이 갈라진다. 기존 코드의 파일:줄을 Grep 으로 찾아 problem 에 적고 severity 는 medium.
@@ -334,10 +336,11 @@ def _argv(settings, run: dict, prompt: str, out_file: Path, plan: bool = False, 
     stream: Claude prints its progress as it works (stream-json, with partial messages where the CLI has them) — so a caller can
     tell a stalled reviewer from a slow one by whether output still grows."""
     from beom_workbench.core import agenthome, agents, rounds
+    run = agents.helper_run(run)
     agent_id = run.get("agent") or "claude"
     agent = agents.get(agent_id)
     env = agent.env(run)
-    model = run.get("model") or ""
+    model = run["model"] if agent_id in ("claude", "codex") else run.get("model") or ""
     if agent_id == "claude":
         env.update(agenthome.prepare(settings, "claude", run))
         tools, extra = "Read,Grep,Glob", []
@@ -597,7 +600,13 @@ def _split_file(p: str, limit: int) -> list[str]:
     else:
         head, body = p[:m.start()], p[m.start():]
         hunks = [h for h in re.split(r"(?m)^(?=@@)", body) if h]
-    room = max(limit - len(head), 1000)
+    # Never let a minified line or an unusually long header fall through to
+    # build_prompt's limit. Preserve every byte of text even for non-hunk diffs.
+    if limit <= 0:
+        raise ValueError("review limit must be positive")
+    if len(head) >= limit or not body:
+        return [p[i:i + limit] for i in range(0, len(p), limit)]
+    room = limit - len(head)
     out, cur = [], ""
     for h in hunks:
         parts = [h]
@@ -611,6 +620,12 @@ def _split_file(p: str, limit: int) -> list[str]:
                 piece += line
             parts.append(piece)
         for x in parts:
+            if len(x) > room:
+                if cur:
+                    out.append(head + cur)
+                    cur = ""
+                out.extend(head + x[i:i + room] for i in range(0, len(x), room))
+                continue
             if cur and len(cur) + len(x) > room:
                 out.append(head + cur)
                 cur = ""
@@ -660,7 +675,10 @@ def _run(settings, run: dict, prompt: str, plan: bool = False, timeout: int | No
         return {"ok": False, "error": "사용자가 설정한 작업 예산에 도달했습니다", "findings": []}
     idle = idle or procjob.idle_seconds(settings)
     out = _run_once(settings, run, prompt, plan, timeout, idle)
-    if out.get("stalled"):
+    if out.get("stalled") and not rounds.helper_exhausted(settings, run):
+        left = rounds.budget_left(settings, run) if settings is not None else None
+        if left is not None and left <= float(out.get("cost_usd") or 0):
+            return out
         spent = float(out.get("cost_usd") or 0)  # the cut try's tokens were spent — keep its estimate in the call's cost
         out = _run_once(settings, run, prompt, plan, timeout, idle)
         out["cost_usd"] = round(float(out.get("cost_usd") or 0) + spent, 4)
@@ -729,8 +747,8 @@ def _run_once(settings, run: dict, prompt: str, plan: bool, timeout: int | None,
             return {"ok": False, "error": (cp.stderr or "")[-300:] or f"종료 코드 {cp.returncode}", "findings": []}
     except subprocess.TimeoutExpired as e:
         # cut before the result event: estimate what it spent from the streamed usage (it used to be recorded as nothing)
-        from beom_workbench.core import meter
-        spent = meter.from_stream(settings, e.output)[1] if agent_id == "claude" else 0.0
+        from beom_workbench.core.runner import record_cut_helper
+        spent = record_cut_helper(settings, run, e.output) if agent_id == "claude" else 0.0
         if getattr(e, "stalled", False):
             return {"ok": False, "error": f"리뷰어가 {int(idle)}초 동안 출력도 CPU·디스크 사용도 없어 멈춘 것으로 봄", "findings": [],
                     "timeout": True, "stalled": True, "cost_usd": spent, "estimated": True}

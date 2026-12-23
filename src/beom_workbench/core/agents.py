@@ -143,6 +143,28 @@ def needs_analysis(run: dict) -> bool:
     return run.get("mode") == "reference" or bool(run.get("context_project"))
 
 
+def opus_model(model: str | None = None) -> str:
+    """Retain a pinned Opus release, otherwise select the Claude Code Opus alias."""
+    name = (model or "").strip().lower()
+    return name if re.fullmatch(r"(?:claude-)?opus(?:-\d+)*(?:\[1m\])?", name) else "opus"
+
+
+def helper_run(run: dict, *, requested: str = "") -> dict:
+    """Explicit models for child CLI calls. Never inherit a costly or unknown account default."""
+    agent = run.get("agent") or "claude"
+    model = (requested or run.get("model") or "").strip().lower()
+    if agent == "claude":
+        # Keep Opus throughout research, design and review. Never downgrade on a limit.
+        model = opus_model(model)
+    elif agent == "codex":
+        if not re.fullmatch(r"gpt-\d+(?:\.\d+)?-(?:luna|mini)", model):
+            model = "gpt-5.6-luna"
+    else:
+        return run
+    effort = run.get("effort")
+    return {**run, "model": model, "_helper": True, "effort": effort if effort in ("low", "medium") else "medium"}
+
+
 def _claude_alias(model: str) -> str:
     """claude-opus-5-5 → opus (Claude Code 가 받는 별칭). 별칭이 없는 모델은 그대로."""
     m = model.lower()
@@ -490,8 +512,7 @@ class ClaudeCode(Agent):
             argv += ["--tools", ",".join(CLAUDE_TOOLS)]
         if "--disable-slash-commands" in known:  # 사용자 스킬·명령 목록이 지시문에 실리지 않게 (이 실행에 쓰지 않는다)
             argv.append("--disable-slash-commands")
-        if run.get("model"):
-            argv += ["--model", run["model"]]
+        argv += ["--model", opus_model(run.get("model"))]
         if run.get("effort"):
             argv += ["--effort", run["effort"]]
         if run.get("session_id"):
@@ -517,6 +538,9 @@ class ClaudeCode(Agent):
                 # 셸 명령 직후 — 승인 안 된 공통 부품이 바뀌었으면 되돌리고 알린다 (셸로 쓴 것은 편집 전 확인을 지나지 않는다)
                 cfg["hooks"].setdefault("PostToolUse", []).append(
                     {"matcher": "Bash|PowerShell", "hooks": [{"type": "command", "command": gate, "timeout": 30}]})
+        # Per invocation only. Leave the user's global and project settings untouched.
+        if os.environ.get("BEOM_WORKBENCH_KEEP_ATTRIBUTION") != "1":
+            cfg["attribution"] = {"commit": "", "pr": "", "sessionUrl": False}
         if cfg:
             sfile = d / "claude-settings.json"
             sfile.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
@@ -532,12 +556,9 @@ class ClaudeCode(Agent):
     def models(self) -> list[dict]:
         """계정에서 쓸 수 있는 모델 — Claude Code 가 받아 둔 목록에서. 목록이 없으면(한 번도 안 열었거나 오래된 버전) 별칭으로
         (별칭은 Claude Code 가 그때의 최신 모델로 풀어 준다)."""
-        base = [{"id": "", "label": "기본값", "note": "계정 설정을 따름"}]
-        cat = _claude_catalog()
-        if cat:
-            return base + cat
-        return base + [{"id": "opus", "label": "Opus", "note": "강함"}, {"id": "sonnet", "label": "Sonnet", "note": "균형"},
-                       {"id": "haiku", "label": "Haiku", "note": "빠름"}]
+        options = [{"id": "opus", "label": "Opus", "note": "설계·구현·검토에 동일하게 적용"}]
+        return options + [m for m in _claude_catalog() if m.get("id") != "opus"
+                          and opus_model(m.get("id")) == m.get("id")]
 
     def current(self) -> dict:
         home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
@@ -583,6 +604,9 @@ class ClaudeCode(Agent):
 
     def env(self, run):
         env = quiet_env()
+        for name in ("ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_MODEL"):
+            env.pop(name, None)
+        env["CLAUDE_CODE_SUBAGENT_MODEL"] = opus_model(run.get("model"))
         if run.get("auth") != "api_key":
             env.pop("ANTHROPIC_API_KEY", None)  # 키가 있으면 -p 는 항상 키를 쓴다 — 구독 로그인으로 돌게 뺀다
         # 툴킷의 대화로 기록되게 — Claude 데스크톱·Claude Code 안에서 앱을 띄우면 그 값(claude-desktop 등)을 물려받아, 툴킷과 에이전트의

@@ -287,7 +287,7 @@ AUDIT_JS = r"""(() => {
       const out = { contrast: [], small_text: [], tiny_targets: [], small_targets: [], clipped: [], overlap: [], broken_wrap: [], overflow: null,
                     control_border: [], focus_hidden: [], placeholder: [], button_mismatch: [], font_missing: [], font_fallback: [],
                     name_mismatch: [], unlabeled: [], nameless: [] };
-      const fonts = new Set(), sizes = new Set(), colors = new Set(), hits = [], fields = [], ctrls = [], btns = {}, fontUse = {};
+      const fonts = new Set(), sizes = new Set(), colors = new Set(), hits = [], fields = [], ctrls = [], btns = Object.create(null), fontUse = {};
       // 시각 요소의 가짓수 — 디자이너는 글자 크기·테두리·모서리·그림자의 가짓수를 정해 두고 쓴다. 정답이 아니라 잰 사실로 리뷰어에게 준다
       const radii = new Set(), lines = new Set(), shadows = new Set(), buttonLooks = new Set();
       let boxed = 0;  // 첫 화면 안에서 셋 이상의 변에 테두리를 두른 상자 — 실제 제품은 구획을 여백·톤으로 나누고 선을 아낀다 (잰 사실로 견준다)
@@ -434,8 +434,15 @@ AUDIT_JS = r"""(() => {
       const mismatch = (items) => {
         const big = items.reduce((x, y) => (y.fs > x.fs ? y : x)), small = items.reduce((x, y) => (y.fs < x.fs ? y : x));
         if (big.fs - small.fs > 2) return { a: big, b: small };
-        const other = items.find((x) => x.fw !== items[0].fw);
-        return other ? { a: items[0], b: other } : null;
+        // An active tab or a pressed toggle can intentionally use a bolder label.
+        // Compare weight only among peers in the same semantic state.
+        const peers = new Map();
+        for (const item of items) {
+          const previous = peers.get(item.state);
+          if (previous && previous.fw !== item.fw) return { a: previous, b: item };
+          peers.set(item.state, item);
+        }
+        return null;
       };
       // 글 줄 수 — 한 줄 안에서도 대체 글꼴 조각은 위치가 조금씩 다르다: 줄 높이의 절반 넘게 떨어져야 다른 줄
       const lineCount = (node, s) => {
@@ -563,7 +570,10 @@ AUDIT_JS = r"""(() => {
         }
         if (FIELD(el)) fields.push([el, s, off]);
         if (el.classList.length && el.matches(BTN))
-          (btns[el.classList[0]] = btns[el.classList[0]] || []).push({ el: name(el), text: txt(el), fs: Math.round(parseFloat(s.fontSize) * 10) / 10, fw: parseInt(s.fontWeight) || 400 });
+          (btns[el.classList[0]] = btns[el.classList[0]] || []).push({
+            state: [el.getAttribute("role") || "button", el.getAttribute("aria-selected"),
+                    el.getAttribute("aria-pressed"), el.getAttribute("aria-current"),
+                    el.matches(":disabled,[aria-disabled=true]")].join("|"), el: name(el), text: txt(el), fs: Math.round(parseFloat(s.fontSize) * 10) / 10, fw: parseInt(s.fontWeight) || 400 });
       }
       for (const [el, s, off] of fields) {
         if (!off) {
@@ -584,7 +594,18 @@ AUDIT_JS = r"""(() => {
       {
         const norm = (t) => (t || "").toLowerCase().replace(/\s+/g, "");
         for (const el of ctrls) {
-          const label = (el.getAttribute("aria-label") || "").trim(), shown = (el.innerText || "").trim().replace(/\s+/g, " ");
+          const label = (el.getAttribute("aria-label") || "").trim();
+          if (!label) continue;
+          // A native select's options are values, not its visible label. Compare any external label separately.
+          let visibleText = el.innerText || "";
+          if (el.tagName === "SELECT") {
+            visibleText = Array.from(el.labels || []).filter(e => e.getClientRects().length).map(e => {
+              const copy = e.cloneNode(true);
+              copy.querySelectorAll("select, option, [hidden]").forEach(node => node.remove());
+              return copy.textContent || "";
+            }).join(" ");
+          }
+          const shown = visibleText.trim().replace(/\s+/g, " ");
           // a glyph standing for an icon (x, ×, +) is not a word anyone says — only words of two letters or more
           if (!label || (shown.match(/\p{L}/gu) || []).length < 2 || norm(label).includes(norm(shown))) continue;
           out.name_mismatch.push({ el: name(el), text: shown.slice(0, 30), label: label.slice(0, 60) });
@@ -719,7 +740,11 @@ AUDIT_JS = r"""(() => {
       }
       // 안쪽 카드는 바깥 상자 안에 떠 있는 상자다 — 바깥의 양옆 끝까지 닿는 띠(대화 상자의 머리·발 줄, 표 머리)는 구역 나눔이지 카드가
       // 아니다 (실험: 책 추가 창의 단추 줄을 '카드 안의 카드'로 알렸다)
-      const band = (ir, or) => Math.abs(ir.left - or.left) <= 3 && Math.abs(ir.right - or.right) <= 3;
+      const band = (ir, or) =>
+        (Math.abs(ir.left - or.left) <= 3 && Math.abs(ir.right - or.right) <= 3) ||
+        // A full-height pane anchored to an outer edge is a column, like a header turned sideways.
+        (Math.abs(ir.top - or.top) <= 3 && Math.abs(ir.bottom - or.bottom) <= 3 &&
+          (Math.abs(ir.left - or.left) <= 3 || Math.abs(ir.right - or.right) <= 3));
       for (const [e, , r] of cards) {
         const inner = cards.find(([c, , cr]) => c !== e && e.contains(c) && !band(cr, r));
         if (inner) tell("nested_cards", e, name(inner[0]) + " 을 감쌈");
@@ -1060,7 +1085,7 @@ def finish_marks(cur: dict, full: int, real: int) -> None:
 
 
 def main() -> int:
-    spec = json.loads(sys.argv[1] if len(sys.argv) > 1 else sys.stdin.buffer.read().decode("utf-8"))
+    spec = json.loads(sys.argv[1] if len(sys.argv) > 1 else sys.stdin.buffer.read().decode("utf-8-sig"))
     pages = spec.get("pages") or [spec]
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu --disable-lcd-text")  # 스크린샷에 글자 색 번짐(서브픽셀) 없이
@@ -1225,9 +1250,18 @@ def main() -> int:
         cdp_send("Profiler.takePreciseCoverage", {}, done)
         QTimer.singleShot(8000, lambda: idx == state["i"] and cov["ws"] is not None and (cov.update(ws=None), then()))
 
-    def next_page():
+    def next_page(expected=None):
+        if expected is not None and state["i"] != expected:
+            return
         if state["cur"] is not None:
-            results.append({k: v for k, v in state["cur"].items() if not k.startswith("_")})
+            if state["timer"]:
+                state["timer"].stop()
+            completed = {k: v for k, v in state["cur"].items() if not k.startswith("_")}
+            results.append(completed)
+            if spec.get("stream_pages"):
+                packet = {"shot_index": state["i"], "shot": completed}
+                sys.stdout.buffer.write(json.dumps(packet, ensure_ascii=False).encode("utf-8", "replace") + b"\n")
+                sys.stdout.flush()
         state["i"] += 1
         if state["i"] >= len(pages):
             app.quit()
@@ -1238,7 +1272,7 @@ def main() -> int:
         view.resize(int(p.get("width") or 1280), int(p.get("height") or 800))
         guard = QTimer()
         guard.setSingleShot(True)
-        guard.timeout.connect(timed_out)
+        guard.timeout.connect(lambda i=state["i"]: timed_out() if state["i"] == i else None)
         guard.start(int(p.get("timeout_ms") or 30000))
         state["timer"] = guard
         # the page's time is a progress window, not a whole-page clock: each finished stage (the page check, the audit, a width,
@@ -1247,7 +1281,7 @@ def main() -> int:
         import time as _time
         state["deadline"] = _time.monotonic() + int(p.get("timeout_ms") or 30000) / 1000
         url = p["url"]
-        target = QUrl(url) if "://" in url or url.startswith("data:text/html;charset=utf-8;base64,") else QUrl.fromLocalFile(url)
+        target = QUrl(url) if "://" in url or url.startswith(("data:text/html;charset=utf-8;base64,", "data:text/html;base64,")) else QUrl.fromLocalFile(url)
         if state["i"] > 0:
             fresh_page()  # 케이스마다 빈 저장소에서 — 첫 페이지는 방금 만든 페이지 그대로
         if p.get("now"):  # 케이스가 정한 '지금' — 문서가 만들어질 때 Date 를 바꾼다 (새로고침해도 페이지의 스크립트로 남는다)
@@ -1439,8 +1473,12 @@ def main() -> int:
                 return
             if p.get("out"):
                 img = snap()
-                img.save(p["out"])
-                cur["_shot"] = True
+                if not img.save(p["out"]):
+                    cur["ok"] = False
+                    cur["errors"].append("화면 그림 저장 실패")
+                    partial(cur, ["화면 그림을 저장하지 못했습니다."])
+                else:
+                    cur["_shot"] = True
                 if full < real:
                     cur["cut_at"] = full  # 한 장은 창 높이 상한까지 — 나머지는 조각 그림(parts)에 이어 찍는다
                 # scroll: 한 장이 첫 화면뿐이라 그보다 조금만 길어도 조각으로 이어 찍는다 — 아니면 그 아래가 어디에도 남지 않는다
@@ -1455,8 +1493,11 @@ def main() -> int:
                     def slice_slab(slab, top):
                         for y in range(0, min(full, real - top), h):
                             part = f"{stem}-part{len(cur['parts']) + 1}.png"
-                            slab.copy(0, y, w, min(h, real - top - y, full - y)).save(part)
-                            cur["parts"].append(part)
+                            if slab.copy(0, y, w, min(h, real - top - y, full - y)).save(part):
+                                cur["parts"].append(part)
+                            else:
+                                cur["ok"] = False
+                                partial(cur, ["페이지 조각 그림을 저장하지 못했습니다."])
                         progressed()
 
                     def next_slab(top):
@@ -1501,7 +1542,7 @@ def main() -> int:
             finish_marks(cur, full, real)
             if state["timer"]:
                 state["timer"].stop()
-            cov_take(idx, next_page)
+            cov_take(idx, lambda: next_page(idx))
 
         def between(done):
             # The layout checks again at each width where the page's layout changes between the narrow width also measured
@@ -1582,7 +1623,10 @@ def main() -> int:
                     partial(cur, [f"중간 폭 {n}px 의 점검 결과를 읽지 못함"])
                 if row["issues"] and stem:
                     row["out"] = f"{stem}-w{n}.png"
-                    view.grab().copy(0, 0, n, min(full, SLAB)).save(row["out"])
+                    if not view.grab().copy(0, 0, n, min(full, SLAB)).save(row["out"]):
+                        row.pop("out", None)
+                        cur["ok"] = False
+                        partial(cur, [f"폭 {n} 그림을 저장하지 못했습니다."])
                 cur["between"].append(row)
                 step(rest)
 
@@ -1866,7 +1910,7 @@ def main() -> int:
             state["cur"]["errors"].append("페이지를 열지 못함")
             if state["timer"]:
                 state["timer"].stop()
-            QTimer.singleShot(0, next_page)
+            QTimer.singleShot(0, lambda i=state["i"]: next_page(i))
             return
         p = pages[state["i"]]
         js = """(() => { const t = document.body ? document.body.innerText : ""; const want = %s, sel = %s, dump = %s;
@@ -1892,10 +1936,27 @@ def main() -> int:
     def idx_ok(i0):
         return i0 == state["i"]
 
+    def renderer_lost(status, code):
+        if status == QWebEnginePage.RenderProcessTerminationStatus.NormalTerminationStatus:
+            return
+        idx = state["i"]
+        if not 0 <= idx < len(pages):
+            return
+        cur = state["cur"]
+        why = f"화면 프로세스가 종료되었습니다 ({code}). 해당 검사는 완료되지 않았습니다."
+        cur["ok"] = False
+        cur["errors"].append(why)
+        partial(cur, [why])
+        state["timer"].stop()
+        QTimer.singleShot(0, lambda: next_page(idx))
+
+    view.renderProcessTerminated.connect(renderer_lost)
     view.loadFinished.connect(loaded)
     QTimer.singleShot(0, next_page)
     app.exec()
     # 페이지가 준 글에 반쪽 글자가 섞여도 결과는 쓴다 (바꿀 수 없는 글자는 대체 문자로)
+    if spec.get("stream_pages"):
+        return 0
     sys.stdout.buffer.write(json.dumps({"pages": results}, ensure_ascii=False).encode("utf-8", "replace") + b"\n")
     sys.stdout.flush()
     return 0

@@ -9,11 +9,9 @@
             (나) 브랜드: 디자이너 한 명이 겹치지 않는 출발점을 정하고, 디자이너 넷이 하나씩 맡아 동시에 브랜드 보드를 만든다.
             (다) 견줄 화면: 리서처가 같은 과업을 실제로 잘 푸는 제품의 실제 사용 화면을 찾아 찍고 그 구성을 적는다.
 2) 동시에 — 독립 리뷰어(core/designreview)가 구조 초안을 기준별로(과업·초점·절제·상태), 브랜드 보드를 아트 디렉터처럼 평가한다.
-   구조와 화면은 견줄 화면과 같은 잣대로 함께 매겨 그 가운데 점수를 넘어야 통과다 — 말로 된 기준점('7 = 숙련 디자이너')만으로는
-   리뷰어가 후했고 사람 눈에는 여전히 개발자가 만든 화면이었다. 디자이너가 일하는 방식처럼 실제 제품 옆에 놓고 견준다.
+   실제 제품과 구성 및 표현을 비교하고, 화면에서 확인한 결함과 취향을 구분한다.
 3) 화면 — 디자이너 둘이 고른 구조 위에 고른 브랜드를 하나씩 맡아 동시에 디자인 시스템(*-system.css)과 핵심 화면을 만든다.
-4) 다듬기 — 기준(총점과 구조 기준 모두)을 넘으면 멈춘다. 못 넘은 시안만 동시에 고치고 다시 리뷰한다 (정해진 횟수 안에서 — 넘지 못하면
-   점수 그대로 사용자에게 보인다).
+4) 다듬기 — 필수 결함을 한 번 수정하고 실제 변경본을 확인한다. 남은 결함은 명시한다.
 
 지시에는 예시를 두지 않는다 — 분야·색·배치를 예로 들면 결과가 그쪽으로 쏠렸다 (실험: 출발점 예로 든 '인쇄물'에서 두 제품 모두 미색 종이
 바탕이 나왔다). 무엇이 흔한 기본값인지는 툴킷이 잰 사실(외부 검출기·가짓수)로 리뷰어에게 준다.
@@ -48,8 +46,6 @@ RANK_MIN = 6       # 블라인드 순위를 매길 실제 제품 수의 하한 �
                    # 4~5개 묶음의 몫은 흔들림이라 통과·나아짐을 가르지 못했고, 실제 제품 3~4개(같은 제품 둘 포함)로 매긴 일곱 번의
                    # 스튜디오에서는 판마다 1달러 남짓 들여 몫이 거의 늘 0 이었다 (실험)
 LIBRARY_MAX = 60   # PC 전체 모음에 두는 실제 제품 화면 수 — 넘으면 오래된 것부터 뺀다
-REFINE_SCORE = True  # 기준(견줄 실제 제품)을 못 넘은 시안도 점수를 올리려 다듬는다. False 면 툴킷 점검(AI 티·깨짐·안 읽히는 색)에 걸린 것만
-                    # 고친다 — 점수 쫓기 다듬기가 값을 하는지 견주는 자리 (실험: 16번의 스튜디오에서 가장 좋은 시안을 평균 0.21점 올렸다)
 # 디자이너는 시간으로 끊지 않는다: 출력(부분 메시지 포함)도 프로세스 트리의 CPU·디스크 사용도 사용자의 무응답 규칙(round_idle_min) 동안
 # 없을 때만 멈춘 것으로 보고 끊어 한 번 더 시도한다 — 같은 멈춤이 다시 나면 같은 실패로 보고 알린다 (폭주는 사용자의 비용 상한이 막는다)
 
@@ -68,7 +64,10 @@ BENCH_TOOLS = ["Read", "Glob", "WebSearch", "mcp__beom-workbench__wb_fetch_doc",
 # 디자이너가 스스로 찍어 보고 고치는 횟수의 상한 — 그 뒤에 남은 것은 리뷰가 본다. 상한이 없을 때 보드 하나에 찍기 9번·고치기 28번까지
 # 되풀이했는데, 보드 71장에서 차례를 45번 넘게 쓴 보드의 리뷰 점수(6.1)는 30번 아래로 끝낸 보드(6.2)와 같고 비용은 1.8배였다 (실험)
 SELF_CHECK = "찍어 보고 고치기는 두 번까지 — 그 뒤에 남은 것은 리뷰가 본다."
-ROLE = ("너는 브랜드·제품 디자인 스튜디오의 시니어 디자이너다. 결과는 디자인을 보여 주는 파일이다 (제품 코드가 아니다 — 지금 폴더 안에만 쓴다).\n"
+ROLE = ("첫 화면에서 주 사용자가 누구이고 어떤 결정을 하는지 읽히게 한다. 그 결정에 필요한 실제 내용과 동작을 먼저 배치한다. "
+        "브랜드만 바꿔 다른 업종에도 그대로 쓸 수 있다면, 이 작업 고유의 정보와 조작 방식에서 시각적 중심을 다시 찾아라. "
+        "기존 제품을 다듬을 때는 잘 작동하는 구성과 관례를 보존한다. 사용자에게 없는 통계나 장식용 기능을 만들지 않는다.\n"
+        "너는 브랜드·제품 디자인 스튜디오의 시니어 디자이너다. 결과는 디자인을 보여 주는 파일이다 (제품 코드가 아니다 — 지금 폴더 안에만 쓴다).\n"
         "일하는 방법: 차례마다 지금까지의 내용을 모두 다시 읽으므로 차례 수가 곧 시간이다 — 한 파일의 고침은 모아서 한 번의 호출로 하고 "
         "(여러 군데면 한 번에 묶거나 파일을 다시 쓴다), 서로 기다릴 필요가 없는 호출(여러 그림 열기·여러 파일 읽기)은 한 차례에 함께 부른다.\n"
         "시안이 정하는 것은 brief 의 화면·기능이 어떤 모습으로 보이는가다 — 무엇을 만드는가는 설계(brief·요구사항)가 정하고, 구현은 설계에 "
@@ -90,14 +89,15 @@ SKILL_MORE = ("그 밖의 디자인 지침이 더 필요하면 mcp__beom-workben
 def _skill_step(guide: str) -> str:
     """START·BOARD 의 1단계 글."""
     if guide:
-        return "위 <guide> 의 지침을 이 단계의 방법·원칙·점검 목록으로 쓴다. " + SKILL_MORE
+        return "위 <guide>에서 실제 과업에 도움이 되는 방법만 참고한다. 기존 제품을 고칠 때는 원래의 시각 체계를 존중한다. " + SKILL_MORE
     return ("디자인 지침이 있으면 mcp__beom-workbench__wb_design_skill() 로 목록, wb_design_skill(name) 으로 본문을 받아 방법·원칙·점검 목록을 쓴다 — "
             "분야별로 정해 둔 스타일·색 조합 추천은 출발점으로 삼지 않는다 (같은 분야면 늘 같은 답이 나온다).")
 
 
 def _skill_line(guide: str) -> str:
     """구조·화면·다듬기 지시에 붙는 한 줄 — 넣은 글이 있을 때만."""
-    return "위 <guide> 의 지침을 이 일의 방법과 점검 목록으로 쓴다 (마지막 확인 때 하나씩 맞춰 본다).\n" if guide else ""
+    return ("위 <guide>에서 이 과업에 맞는 방법만 참고한다. 핵심 과업에 맞는 정보 배치와 시각적 장치를 설계하고, 색만 바꾼 범용 카드 배열과 "
+            "같은 수치의 장식용 반복을 피한다. 실제 데이터가 없을 때도 필요한 계층과 여백이 남는지 확인한다.\n") if guide else ""
 
 
 KIT_RULE = ("부품(.btn .input .select .badge .tabs .seg .panel .row .table .progress ...)을\n"
@@ -414,7 +414,7 @@ BENCH_PROMPT = """너는 제품 디자인 팀의 디자인 리서처다. 디자�
 
 BENCH_BLOCK = """<benchmarks>
 견줄 화면 — 실제 제품의 화면이다 (Read 로 연다). 같은 과업을 푸는 제품은 과업·구성·정보 밀도·상태의 잣대, 마감 본보기는 글자·여백·색·
-마감의 잣대다. 리뷰는 시안을 이 화면들 옆에 놓고 같은 잣대로 매겨, 이들의 가운데 점수를 넘어야 통과다. 수준을 보고 모습은 옮기지 않는다
+화면의 정보 위계, 상호작용과 표현의 완성도를 견준다. 제품의 개성은 유지한다.
 (모습은 브랜드에서 나온다):
 {lines}
 </benchmarks>
@@ -470,8 +470,7 @@ REFINE_PROMPT = ROLE + """
 </brief>
 
 <review>
-지금 {score}점{bar} — {verdict}
-기준 아래인 구조 항목: {weak}
+화면 관찰: {verdict}
 고칠 것: {fixes}
 툴킷이 이 시안에서 잰 것: {measured}
 이 방향의 자리: {position} — 고치는 동안에도 지킨다.
@@ -554,6 +553,7 @@ def _designer_once(settings, run: dict, cwd: Path, prompt: str, tools: list[str]
     agent_id = run.get("agent") or "claude"
     if rounds.helper_exhausted(settings, run):
         return {"ok": False, "cost_usd": 0, "error": "사용자가 설정한 작업 예산에 도달했습니다"}
+    run = agents.helper_run(run)
     if agent_id == "codex":
         return _codex_designer(settings, run, cwd, prompt, tools or TOOLS)
     if agent_id != "claude":
@@ -591,15 +591,18 @@ def _designer_once(settings, run: dict, cwd: Path, prompt: str, tools: list[str]
     streams = "--include-partial-messages" in known
     if streams:
         argv.append("--include-partial-messages")
-    from beom_workbench.core import meter
-    first = (0, 0.0)
+    from beom_workbench.core.runner import record_cut_helper
+    first_cost = 0.0
     try:
         # without partial messages the stream is quiet while the designer thinks — the person's idle rule, with CPU/I-O, decides then
         from beom_workbench.core import procjob
         idle = procjob.idle_seconds(settings)
         out, err, timed_out = _run_timed(settings, run, argv, prompt, cwd, env, idle=idle)
         if timed_out == "stalled":  # the cut try spent tokens too — counted, not dropped
-            first = meter.from_stream(settings, out)
+            first_cost = record_cut_helper(settings, run, out)
+            left = rounds.budget_left(settings, run)
+            if rounds.helper_exhausted(settings, run) or (left is not None and left <= first_cost):
+                return {"ok": False, "error": "예산 소진으로 재시도 생략", "estimated": True, "cost_usd": first_cost}
             out, err, timed_out = _run_timed(settings, run, argv, prompt, cwd, env, idle=idle)
     except OSError as e:
         return {"ok": False, "error": str(e), "cost_usd": 0}
@@ -628,10 +631,10 @@ def _designer_once(settings, run: dict, cwd: Path, prompt: str, tools: list[str]
     add_helper_tokens(settings, run, j)
     if j is None:
         error = ("디자이너가 출력도 CPU·디스크 사용도 없이 멈춤 (두 번)" if timed_out else (err or out or "")[-300:])  # cut: error summary for status
-        cut = meter.from_stream(settings, out)
-        return {"ok": False, "error": error, "cost_usd": round(first[1] + cut[1], 4), "estimated": True, "calls": calls,
+        cut_cost = record_cut_helper(settings, run, out)
+        return {"ok": False, "error": error, "cost_usd": round(first_cost + cut_cost, 4), "estimated": True, "calls": calls,
                 "timed_out": timed_out}
-    return {"ok": not j.get("is_error"), "text": str(j.get("result") or ""), "cost_usd": float(j.get("total_cost_usd") or 0) + first[1],
+    return {"ok": not j.get("is_error"), "text": str(j.get("result") or ""), "cost_usd": float(j.get("total_cost_usd") or 0) + first_cost,
             "secs": round(float(j.get("duration_ms") or 0) / 1000), "turns": j.get("num_turns"), "usage": _usage(j), "calls": calls,
             **({"error": f"디자이너가 끝까지 하지 못함 ({review.failure_text(j)})"} if j.get("is_error") else {})}
 
@@ -696,7 +699,7 @@ def _run_timed(settings, run: dict, argv: list[str], prompt: str, cwd: Path, env
     return "".join(chunks["out"]), "".join(chunks["err"]), timed_out
 
 
-REVIEW_FIELDS = ("overall", "scores", "verdict", "fixes", "review_fixes", "lint", "bar", "standing", "spread", "bench_n")  # one review of a look, kept per round
+REVIEW_FIELDS = ("evidence_gap", "overall", "scores", "verdict", "fixes", "review_fixes", "lint", "bar", "standing", "spread", "bench_n", "rank_lacks")  # one review of a look, kept per round
 
 
 def _back_to_best(c: dict, work: Path, hist: Path, done) -> bool:
@@ -713,9 +716,24 @@ def _back_to_best(c: dict, work: Path, hist: Path, done) -> bool:
     for name in (f"{c['stem']}.html", f"{c['stem']}-system.css"):
         if (hist / f"r{b['round']}-{name}").is_file():
             shutil.copyfile(hist / f"r{b['round']}-{name}", work / name)
+        elif name.endswith("-system.css"):
+            (work / name).unlink(missing_ok=True)
     c.update({k: b.get(k) for k in REVIEW_FIELDS})
     c["round_now"] = b["round"]
     return True
+
+
+def _edit_evidence(candidate: dict, *, required: bool = False) -> bool:
+    """Only specific observations warrant edits."""
+    for fix in candidate.get("review_fixes") or []:
+        if not isinstance(fix, str):
+            continue
+        text = fix.strip()
+        if required and not text.startswith("[필수]"):
+            continue
+        if text.removeprefix("[필수]").removeprefix("[권장]").strip():
+            return True
+    return False
 
 
 def _refine_history(c: dict) -> str:
@@ -971,14 +989,19 @@ def _shoot(root: Path, files: list[Path], prefix: str, settings=None, screen: bo
         for f in files:
             for phone in views:
                 out = out_dir / f"{prefix}-{f.stem}{'-m' if phone else ''}.png"
+                out.unlink(missing_ok=True)  # a failed capture must not inherit an earlier screenshot
                 for old in out_dir.glob(f"{out.stem}-part*.png"):  # 앞 판의 조각 — 이번 판이 더 짧으면 뒤쪽 조각이 옛 판으로 남는다
                     old.unlink(missing_ok=True)
-                spec = {"file": f.relative_to(root).as_posix(), "mobile": phone, "wait_ms": 800, **({"audit": True} if screen and not phone else {})}
+                spec = {"file": f.relative_to(root).as_posix(), "mobile": phone, "wait_ms": 800, **({"audit": True} if screen else {})}
                 pg = screens.page_spec(spec, None, root, str(out), file_base=srv.base)
                 pg.update(parts=True, scroll=True)
                 pages.append(pg)
         got = screens.capture(pages)
     n = len(views)
+    if len(got) != len(pages):
+        raise RuntimeError("시안 화면 점검 결과가 일부 누락됨")
+    from beom_workbench.core.brief import retry_static
+    retry_static(root, [f for f in files for _ in views], pages, got)
     # per look: its PC result and its phone result (None when the phone was not shot)
     pc_of = [got[n * i] for i in range(len(files))]
     m_of = [got[n * i + 1] if n > 1 else None for i in range(len(files))]
@@ -1005,14 +1028,71 @@ def _shoot(root: Path, files: list[Path], prefix: str, settings=None, screen: bo
               "variety": ((pc_of[i] or {}).get("audit") or {}).get("variety") if screen else None,
               "off_system": _off_system(f) if screen else []} for i, f in enumerate(files)]
     for i, it in enumerate(items):
+        if screen and m_of[i] is not None:
+            # A desktop audit says nothing about narrow breakpoints. Share detector results across widths.
+            phone = m_of[i]
+            for issue in _lint(phone.get("audit"), why=why(phone)):
+                mobile_issue = issue.replace("PC 화면", "휴대폰 화면")
+                if mobile_issue not in it["lint"]:
+                    it["lint"].append(mobile_issue if mobile_issue != issue else f"휴대폰 · {issue}")
+        if any((r or {}).get("static_preview") for r in (pc_of[i], m_of[i])):
+            it["static_preview"] = True
+        incomplete = [f"{view} · {why}" for result, view in ((pc_of[i], "PC"), (m_of[i], "휴대폰"))
+                      for why in (result or {}).get("partial_why") or []]
+        for result, view in ((pc_of[i], "PC"), (m_of[i], "휴대폰")):
+            if len(parts(result)) < len((result or {}).get("parts") or []):
+                incomplete.append(f"{view} · 분할 화면 파일 누락")
+        if incomplete:
+            it["partial_capture"] = " / ".join(incomplete)
         cov = coverage(i)
         if cov:
             it["coverage"] = cov
             it["note"] = "점검·그림이 다 보지 못한 것 — " + cov
-    missing = [it["pc"] for it in items if not (root / it["pc"]).is_file()]
+    missing = [it[key] for i, it in enumerate(items) for key, result in (("pc", pc_of[i]), ("mobile", m_of[i]))
+               if it[key] and (not (root / it[key]).is_file() or (result or {}).get("ok") is False)]
     if missing:  # 그림 없이 리뷰를 돌리면 리뷰어가 보지도 않고 점수를 낸다 — 조용히 넘기지 않는다
         raise RuntimeError("리뷰할 시안 그림을 찍지 못함: " + ", ".join(missing[:4]))
     return items
+
+
+def _evidence_gap(shot: dict, root: Path | None = None) -> str:
+    """Unrendered content is not a design defect. Preserve the draft without ranking it."""
+    if shot.get("static_preview"):
+        return "정적 미리보기만 있어 실제 동작 화면 확인 필요"
+    if not shot.get("pc") or not shot.get("mobile"):
+        return "PC와 휴대폰 화면을 모두 확인하지 못함"
+    if shot.get("partial_capture"):
+        return "화면 일부 미확인 · " + str(shot["partial_capture"])
+    if root is not None:
+        for view in ("pc", "mobile"):
+            for file in [shot[view], *(shot.get(view + "_parts") or [])]:
+                try:
+                    path = root / file
+                    if not path.is_file() or not path.stat().st_size:
+                        return "화면 파일이 없거나 비어 있음"
+                except OSError:
+                    return "화면 파일을 확인하지 못함"
+    return ""
+
+
+def _visual_key(root: Path, shot: dict) -> str | None:
+    """Exact, run-local evidence only. Missing screens, previews and partial coverage need review."""
+    import hashlib
+    if not shot.get("pc") or not shot.get("mobile") or shot.get("coverage") or shot.get("static_preview"):
+        return None
+    digest = hashlib.sha256()
+    try:
+        for view in ("pc", "mobile"):
+            paths = [shot[view], *(shot.get(view + "_parts") or [])]
+            digest.update(f"{view}:{len(paths)}:".encode())
+            for name in paths:
+                data = (root / name).read_bytes()
+                if not data:
+                    return None
+                digest.update(hashlib.sha256(data).digest())
+    except OSError:
+        return None
+    return digest.hexdigest()
 
 
 def _look_sig(work: Path, stem: str) -> str:
@@ -1131,7 +1211,13 @@ def _library_items(settings) -> list[dict]:
     return [x for x in items if isinstance(x, dict) and x.get("file") and (lib / str(x["file"])).is_file()] if isinstance(items, list) else []
 
 
-def _library_add(settings, root: Path, bench: list[dict]) -> int:
+def _reference_scope(brief: str) -> str:
+    """Keep prior, reviewed references only within the same design task."""
+    import hashlib
+    return hashlib.sha256(" ".join(brief.split()).encode("utf-8")).hexdigest()
+
+
+def _library_add(settings, root: Path, bench: list[dict], *, scope: str = "") -> int:
     """리뷰어가 잣대로 쓸 수 있다고 본 이번 실행의 실제 제품 화면을 PC 전체 모음에 더한다 — 다음 실행의 블라인드 순위 묶음을 채운다.
     같은 그림(내용 해시)은 한 번만. 같은 제품은 새 그림으로 바꾼다. 넘치면 오래된 것부터 뺀다. 더한 수를 돌려준다."""
     import hashlib
@@ -1158,7 +1244,7 @@ def _library_add(settings, root: Path, bench: list[dict]) -> int:
         lib.mkdir(parents=True, exist_ok=True)
         name = f"{digest}{src.suffix.lower() or '.png'}"
         (lib / name).write_bytes(data)
-        entry = {"product": b.get("product") or "", "url": b.get("url") or "", "file": name, "sha": digest, "added": time.time()}
+        entry = {"product": b.get("product") or "", "url": b.get("url") or "", "file": name, "sha": digest, "scope": scope, "added": time.time()}
         if b.get("sheet"):  # the page past its first screen — a later run ranks whole pages against whole pages
             try:
                 shutil.copyfile(root / b["sheet"], lib / f"{digest}-sheet.png")
@@ -1180,9 +1266,6 @@ def _library_add(settings, root: Path, bench: list[dict]) -> int:
     return added
 
 
-RANK_LACK = "이름을 가리고 실제 제품과 섞어 줄 세운 판정자가 이 화면에 모자라다고 본 것 —"
-
-
 def _sheet_of(root: Path, shot: str) -> str | None:
     """The whole-page sheet of a picture under the target folder (screens.page_sheet), as a path from that folder; None for one screen."""
     from beom_workbench.core import screens
@@ -1193,7 +1276,7 @@ def _sheet_of(root: Path, shot: str) -> str | None:
         return None
 
 
-def _rank_pool(settings, root: Path, work: Path, bench: list[dict], seed: str, n: int = RANK_POOL) -> list[dict]:
+def _rank_pool(settings, root: Path, work: Path, bench: list[dict], seed: str, n: int = RANK_POOL, *, scope: str = "") -> list[dict]:
     """블라인드 순위에 섞을 실제 제품 묶음 — 이번 실행의 견줄 화면 + 앞 실행들이 모아 둔 다른 제품 화면으로 n 개까지.
     실행 안에서는 한 번 골라 고정한다 (라운드마다 묶음이 바뀌면 판끼리의 몫을 견줄 수 없다). 고르는 순서는 실행 id 로 정해 다시 돌려도 같다.
     모음의 그림은 대상 폴더 안(work/pool)으로 복사한다 — 순위 판정은 대상 폴더 기준 경로를 읽는다."""
@@ -1201,7 +1284,7 @@ def _rank_pool(settings, root: Path, work: Path, bench: list[dict], seed: str, n
     pool = [dict(b) for b in bench]
     taken = set().union(*(_product_keys(b) for b in pool)) if pool else set()
     lib = _library(settings)
-    cands = _library_items(settings)
+    cands = [x for x in _library_items(settings) if x.get("scope", "") == scope]
     random.Random(seed).shuffle(cands)
     for x in cands:
         if len(pool) >= n:
@@ -1227,17 +1310,60 @@ def _rank_pool(settings, root: Path, work: Path, bench: list[dict], seed: str, n
     return pool
 
 
-def _captured_urls(settings, run: dict) -> set[str]:
-    """이 실행에서 툴킷이 실제로 찍은 참고 화면 주소 (wb_design_refs 기록) — 견줄 화면을 다시 열어 잴 때 이 주소만 연다."""
+def _capture_index(settings, run: dict, root: Path, refs: list[dict]) -> dict[str, set[str]]:
+    """Keep URL and shot together. An unrelated file inside the project is not research."""
     from beom_workbench.core import inbox
-    out: set[str] = set()
+
+    pairs = [(r.get("url"), r.get("shot")) for r in refs or []]
     try:
-        for e in inbox.events(settings, run["id"])[0]:
-            if e.get("kind") == "design_refs":
-                out.update(str(u) for u in e.get("urls") or [])
+        events = inbox.events(settings, run["id"])[0]
     except Exception:  # noqa: BLE001
-        pass
-    return out
+        events = []
+    for event in events:
+        if event.get("kind") != "design_refs":
+            continue
+        urls, shots = event.get("urls"), event.get("shots")
+        if isinstance(urls, list) and isinstance(shots, list) and len(urls) == len(shots):
+            pairs.extend(zip(urls, shots))
+    result: dict[str, set[str]] = {}
+    for url, shot in pairs:
+        if not url or not shot:
+            continue
+        try:
+            path = (root / str(shot)).resolve()
+            rel = path.relative_to(root).as_posix()
+            if path.is_file():
+                result.setdefault(rel, set()).add(str(url))
+        except (ValueError, RuntimeError, OSError):
+            continue
+    return result
+
+
+_working_capture = set()
+
+
+def _renderer_problem() -> str:
+    """Verify the local Windows renderer before spending a model turn or moving a prior design."""
+    import os, sys
+    if sys.platform != "win32":
+        return ""
+    from beom_workbench.core import screens
+    key = (sys.executable, os.getenv("QTWEBENGINE_DISABLE_SANDBOX"), os.getenv("QTWEBENGINEPROCESS_PATH"))
+    if key in _working_capture:
+        return ""
+    try:
+        with tempfile.TemporaryDirectory(prefix="beom-preview-") as directory:
+            base = Path(directory)
+            (base / "test.html").write_text("<!doctype html><title>Preview</title><h1>Preview</h1>", "utf8")
+            png = base / "preview.png"
+            spec = screens.page_spec({"file": "test.html"}, None, base, str(png))
+            rows = screens.capture([spec])
+            if not rows or not rows[0].get("ok") or not png.is_file() or not png.stat().st_size:
+                return "화면 확인 엔진이 미리보기를 만들지 못했습니다. 시안 생성은 시작하지 않았습니다."
+    except Exception as exc:
+        return f"화면 확인 준비 실패. 시안 생성 전 중지했습니다. {exc}"
+    _working_capture.add(key)
+    return ""
 
 
 def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web: bool = True, budget: float | None = None) -> dict:
@@ -1252,6 +1378,11 @@ def run_studio(settings, run: dict, brief: str, refs: list[dict], log=None, web:
         return {"ok": False, "error": "선택한 에이전트는 스튜디오를 지원하지 않습니다"}
     if work.resolve() != work or (work.parent / "looks").resolve() != work.parent / "looks":
         return {"ok": False, "error": "시안 폴더가 다른 경로로 연결되어 있습니다"}
+    if budget is not None and budget <= 0:
+        return {"ok": False, "error": "남은 작업 예산이 없어 새 시안을 시작하지 않았습니다.", "cost_usd": 0.0, "steps": []}
+    problem = _renderer_problem()
+    if problem:
+        return {"ok": False, "error": problem, "cost_usd": 0.0, "steps": [], "retryable": False}
     backup = None
     if work.is_dir() and any(work.iterdir()):
         # Preserve previous work even on cancellation, partial output, quota or setup failure.
@@ -1282,7 +1413,7 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
             log(step, **data)
 
     from beom_workbench.core import designskills
-    guides = {st: designskills.guide(settings, st, run) for st in ("structure", "brand", "board", "screen", "refine")}
+    guides = {st: designskills.guide(settings, st, run) for st in ("structure", "brand", "board", "screen")}
     gtext = {st: g["text"] for st, g in guides.items()}
     measured = designparts.packs(settings)  # 설치된 부품 스타일 팩과 잰 모습 (없으면 손으로 짠 부품 세트)
     parts_rule = _parts_rule(settings)
@@ -1300,6 +1431,14 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
         return {"ok": False, "error": error, "cost_usd": round(cost, 4), "steps": steps}
 
     # 1) 동시에 — (가) 구조 초안, (나) 출발점 → 브랜드 보드
+    def spent(stage: str, pending: float = 0.0) -> bool:
+        if budget is None or cost + pending < budget:
+            return False
+        note("budget_stop", stage=stage, spent=round(cost + pending, 4), limit=budget)
+        return True
+
+    cap_error = "작업 예산을 사용했습니다. 검토가 끝나지 않은 시안에는 통과 표시를 붙이지 않습니다."
+
     def structure() -> dict:
         res = _run_designer(settings, run, work, STRUCTURE_PROMPT.format(brief=brief, refs=ref_lines, n=STRUCTURES,
                                                                          guide=gtext["structure"], skill_line=_skill_line(gtext["structure"])))
@@ -1331,6 +1470,8 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
                 brief=brief, file=f"brand-{i + 1}.html", direction=json.dumps(d, ensure_ascii=False, indent=1),
                 parts_arg=_parts_arg(measured), sysfile=sysfile, parts_rule=parts_rule, image_rule=image_rule,
                 guide=gtext["board"], skill_step=_skill_step(gtext["board"])))
+        if spent("boards", res.get("cost_usd", 0)):
+            return {"error": cap_error, "cost_usd": res.get("cost_usd", 0)}
         outs = _parallel([board(i, d) for i, d in enumerate(dirs)])
         return {"dirs": dirs, "outs": outs, "cost_usd": res.get("cost_usd", 0) + sum(o.get("cost_usd", 0) for o in outs)}
 
@@ -1340,7 +1481,7 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
         res = _run_designer(settings, run, work, BENCH_PROMPT.format(brief=brief, n=BENCH, have=_have_block(root, refs)), BENCH_TOOLS)
         # 참고 화면(refs)도 툴킷이 찍은 것이다 (그림이 있다) — 그 주소를 버리면 모음에 주소 없이 쌓여, 같은 제품이 이름만 달리
         # ('GitHub 프로필 (기여 달력)' · 'GitHub (프로필 페이지 — 기여 달력)') 순위 묶음에 두 번 들어갔다 (실험: 일곱 번 모두)
-        captured = _captured_urls(settings, run) | {str(r["url"]) for r in refs or [] if r.get("url") and r.get("shot")}
+        captured = _capture_index(settings, run, root, refs)
         got = []
         for b in _last_json(res.get("text") or "", "bench") or []:
             if not isinstance(b, dict) or not b.get("shot"):
@@ -1349,13 +1490,16 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
             p = p if p.is_absolute() else root / p
             try:
                 rel = p.resolve().relative_to(root).as_posix()
-            except (ValueError, OSError):
+            except (ValueError, RuntimeError, OSError):
                 continue
-            if p.is_file() and rel not in {g["shot"] for g in got}:  # 툴킷이 실제로 찍은 그림만
-                url = str(b.get("url") or "")
+            urls = captured.get(rel, set())
+            url = str(b.get("url") or "")
+            if not url and len(urls) == 1:
+                url = next(iter(urls))
+            if url in urls and not any(g["shot"] == rel or g["url"] == url for g in got):
                 got.append({"product": str(b.get("product") or "")[:60], "role": b.get("role") if b.get("role") in ("task", "craft") else "",
                             # 다시 열어 잴 주소는 툴킷이 찍은 기록에 있는 것만 — 디자이너가 적은 아무 주소나 브라우저로 열지 않는다
-                            "url": url if url in captured else "", "shot": rel,
+                            "url": url, "shot": rel,
                             "composition": " ".join(str(b.get("composition") or "").split())[:400], "why": str(b.get("why") or "")[:200]})
         for g in got:  # a page shot to its end (wb_design_refs whole=true) — its sheet goes to designers, reviewer and the blind rank
             sheet = _sheet_of(root, g["shot"])
@@ -1380,6 +1524,8 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
         files = [work / f"brand-{i + 1}.html" for i in range(len(b["dirs"])) if (work / f"brand-{i + 1}.html").is_file()]
         if not files:
             return b
+        if spent("brand_review", b.get("cost_usd", 0)):
+            return {**b, "error": cap_error}
         return {**b, "review": brand_review(files, {f"brand-{i + 1}": d.get("position") for i, d in enumerate(b["dirs"])})}
 
     st, br, bn = _parallel([structure, brands_reviewed, benchmarks])
@@ -1418,10 +1564,13 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
             it["note"] = " / ".join(y for y in (said, it.get("note")) if y)  # keep what the capture could not see
         return designreview.run(settings, run, brief, shots, [], kind="structure", bench=bench)
     rv = br.get("review") or {"ok": False, "error": "디렉션 리뷰를 돌리지 못함", "cost_usd": 0}
-    sv = structure_review()
-    cost += rv.get("cost_usd", 0) + sv.get("cost_usd", 0)
+    cost += rv.get("cost_usd", 0)
     if not rv.get("ok"):
         return fail(rv.get("error") or "디렉션 리뷰 실패")
+    if spent("structure_review"):
+        return fail(cap_error)
+    sv = structure_review()
+    cost += sv.get("cost_usd", 0)
     stems = [f.stem for f in files]
     graded = [{**x, "label": s} for x in rv["looks"] for s in [_stem_of(x["label"], stems)] if s]
     if not graded:
@@ -1436,21 +1585,32 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
     sranked = sorted(sgraded, key=lambda x: (designreview.passed(x, "structure"), x["overall"]), reverse=True)
     picks = sranked[:KEEP] or ([{"label": sstems[0], "overall": 0, "verdict": "", "fixes": []}] if sstems else [])
     note("structure_review", scores=[(x["label"], x["overall"], designreview.weak(x, "structure")) for x in sgraded], bar=sv.get("bar"), why=_why(sgraded),
-         bench=[(b["label"], b["overall"]) for b in sv.get("bench") or []],
+         bench=[(b["label"], b.get("overall")) for b in sv.get("bench") or []],
          **({"error": sv.get("error")} if not sv.get("ok") else {}))
     # 구조 리뷰가 먼저 견줄 화면을 판정했다 — 잣대로 쓸 수 없다고 한 것(마케팅 연출·잘린 캡처)은 빼고 디자이너와 다음 리뷰는 쓸 수 있는 것만 본다
     # (실험: 잘린 저화질 캡처와 홍보 이미지가 잣대에 끼어 기준선이 실제 제품 수준보다 낮았다)
     verdict = {b["label"]: b for b in sv.get("bench") or []}
-    keep_idx = [i for i in range(len(bench)) if verdict.get(f"bench-{i + 1}", {}).get("usable", True)]
-    vetted = [bench[i] for i in keep_idx] if sv.get("ok") else []  # 모음에는 리뷰어가 잣대로 쓸 수 있다고 본 것만 (하나만 남아도)
-    if sv.get("ok") and len(keep_idx) >= 2 and len(keep_idx) < len(bench):
-        note("bench_vetted", dropped=[(bench[i]["product"], verdict[f"bench-{i + 1}"].get("reason")) for i in range(len(bench)) if i not in keep_idx])
-        bench[:] = [bench[i] for i in keep_idx]
+    # An omitted or ambiguous verdict does not approve a reference. A small set
+    # is still useful to the designer, but never pad it with unrelated screenshots.
+    vetted, dropped, seen = [], [], set()
+    for i, item in enumerate(bench, 1):
+        rating = verdict.get(f"bench-{i}") or {}
+        keys = _product_keys(item)
+        if not sv.get("ok") or rating.get("usable") is not True:
+            dropped.append((item["product"], rating.get("reason") or "비교 적합성 미확인"))
+        elif keys & seen:
+            dropped.append((item["product"], "같은 제품 중복"))
+        else:
+            vetted.append(item)
+            seen.update(keys)
+    if dropped:
+        note("bench_vetted", dropped=dropped)
+        bench[:] = vetted
         bench_block = render_bench()
-    # 블라인드 순위 묶음 — 한 번 골라 이 실행 내내 같은 것으로. 그다음 리뷰어가 쓸 수 있다고 본 이번 화면을 모음에 더한다 (다음 실행용)
-    pool = _rank_pool(settings, root, work, bench, seed=str(run.get("id") or ""))
-    if vetted:
-        _library_add(settings, root, vetted)
+    scope = _reference_scope(brief)
+    pool = _rank_pool(settings, root, work, bench, seed=str(run.get("id") or ""), scope=scope) if brief.strip() else list(bench)
+    if vetted and brief.strip():
+        _library_add(settings, root, vetted, scope=scope)
     if len(pool) > len(bench):
         note("rank_pool", products=[b["product"] for b in pool], from_library=len(pool) - len(bench))
     if 0 < len(pool) < RANK_MIN:
@@ -1479,9 +1639,13 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
             tokens=_tokens_again(c["stem"], x["label"]),
             parts_rule=parts_rule, image_rule=image_rule,
             guide=gtext["screen"], skill_line=_skill_line(gtext["screen"])))
+    if spent("screen"):
+        return fail(cap_error)
     outs = _parallel([screen(c, x) for c, x in zip(chosen, ranked)])
     cost += sum(o.get("cost_usd", 0) for o in outs)
     note("screen", structs=[c["struct"] for c in chosen], took=_took(outs))
+
+    visual_keys: dict[tuple[str, int], str] = {}
 
     def review(rnd: int, only: list[dict] | None = None) -> bool:
         """Review (and rank) the looks of this round — only the ones that changed: re-reviewing an untouched look cost a review and a
@@ -1492,6 +1656,39 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
         if not looks:
             return False
         shots = _shoot(root, looks, f"screen{rnd}", settings)
+        # A "checks only" instruction says nothing about what the designer actually changed.
+        # Capture all changes once, then batch only genuinely new evidence into the CLI request.
+        current = {c["stem"]: c for c in chosen}
+        pending = []
+        for it in shots:
+            stem = it["label"]
+            c = current[stem]
+            gap = _evidence_gap(it, root)
+            if gap:
+                # A failed capture cannot be repaired by asking the designer for another
+                # style. On later rounds the caller restores the last verified files.
+                note("capture_incomplete", round=rnd, look=stem, why=gap)
+                if not rnd:
+                    c.update(evidence_gap=gap, lint=it.get("lint") or [], round_now=0, verdict=gap)
+                    keep_if_best(c, 0)
+                continue
+            key = _visual_key(root, it)
+            if key:
+                visual_keys[stem, rnd] = key
+            if rnd and key and key == visual_keys.get((stem, c.get("round_now"))):
+                previous = set(_blocking(c.get("lint")))
+                lint = it.get("lint") or []
+                c.update(lint=lint, variety=it.get("variety"), round_now=rnd,
+                         fixes=_blocking(lint) + [f for f in c.get("fixes") or [] if f not in previous])
+                keep_if_best(c, rnd)
+                note("review_reused", round=rnd, look=stem, why="same_desktop_mobile_and_parts")
+            else:
+                pending.append(it)
+        if not pending:
+            return True
+        shots = pending
+        labels = {it["label"] for it in shots}
+        looks = [f for f in looks if f.stem in labels]
         pos = {c["stem"]: c.get("position") for c in chosen}
         for it in shots:  # the direction the designer chose, and where the screen measured off it — facts for the reviewer to weigh, not a gate
             if pos.get(it["label"]):
@@ -1513,40 +1710,63 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
             # Left as it was, the edited file shipped with the earlier version's verdict (the reviewer had left it out, or the review failed)
             for c in chosen:
                 if c["stem"] in stems and c.get("round_now", rnd) != rnd:
-                    back = [n for n in (f"{c['stem']}.html", f"{c['stem']}-system.css") if (hist / f"r{c['round_now']}-{n}").is_file()]
-                    for n in back:
-                        shutil.copyfile(hist / f"r{c['round_now']}-{n}", work / n)
+                    back = []
+                    for n in (f"{c['stem']}.html", f"{c['stem']}-system.css"):
+                        original = hist / f"r{c['round_now']}-{n}"
+                        if original.is_file():
+                            shutil.copyfile(original, work / n)
+                            back.append(n)
+                        elif n.endswith(".css"):
+                            (work / n).unlink(missing_ok=True)
                     note("review_missing", round=rnd, look=c["stem"], restored=c["round_now"] if back else None)
         if not rv.get("ok"):
             note("review", round=rnd, error=rv.get("error"))
             unscored(sent)
             return False
-        by = {s: x for x in rv["looks"] for s in [_stem_of(x["label"], [c["stem"] for c in chosen])] if s}
-        unscored(sent - set(by))
+        # Ignore ambiguous labels instead of letting the last answer win.
+        matches = [(_stem_of(x["label"], sorted(sent)), x) for x in rv["looks"]]
+        by = {label: x for label, x in matches if label in sent and sum(k == label for k, _ in matches) == 1}
+        # An incomplete reviewer response is not a low-quality design. Do not ask
+        # the designer to change an unobserved attribute or discard a verified version.
+        incomplete = {stem for stem, item in by.items() if not designreview.complete_scores(item)}
+        for stem in sorted(incomplete):
+            del by[stem]
+            note("review_incomplete", round=rnd, look=stem)
+            if not rnd:
+                candidate = current[stem]
+                reason = "항목별 검토 기록이 불완전해 화면 수정 보류"
+                candidate.update(evidence_gap=reason, round_now=0, verdict=reason)
+                keep_if_best(candidate, 0)
+        unscored(sent - set(by) - (incomplete if not rnd else set()))
         lint = {it["label"]: it.get("lint") or [] for it in shots}
         variety = {it["label"]: it.get("variety") for it in shots}
         for c in chosen:
             if c["stem"] in by:
+                # A new review may have no valid rank. Never inherit one from the previous HTML.
+                for metric in ("standing", "spread", "bench_n"):
+                    c.pop(metric, None)
                 c.update(overall=by[c["stem"]]["overall"], fixes=_blocking(lint.get(c["stem"])) + by[c["stem"]]["fixes"],
                          review_fixes=by[c["stem"]]["fixes"], declined=[],
                          verdict=by[c["stem"]]["verdict"], lint=lint.get(c["stem"], []), scores=by[c["stem"]]["scores"],
                          bar=by[c["stem"]].get("bar") or 0, variety=variety.get(c["stem"]))
                 c["round_now"] = rnd
-        # 실제 제품과 섞은 블라인드 순위 — 통과와 '더 나아졌나'를 이것으로 정한다 (절대 점수는 같은 화면에도 ±0.8 흔들렸고, 다듬은 판을
-        # 앞 판보다 낮게 매겨도 무엇이 나빠졌는지 알 수 없었다). 다듬은 판은 가장 좋았던 앞 판(그때 찍은 그림)과 같은 순위에 함께 넣는다
+        # Optional comparison of eligible directions, never a release criterion.
         review_cost = cost - cost0
-        ranked_now = rank_round(rnd, [c for c in chosen if c["stem"] in by])
+        # First resolve objective defects. A blind vote cannot rescue an ineligible candidate.
+        candidates = [c for c in chosen if c["stem"] in by]
+        eligible = [c for c in candidates if designreview.decision(c)["ready"]
+                    and not _blocking(c.get("lint")) and not c.get("evidence_gap")]
+        if len(pool) >= RANK_MIN and len(candidates) != len(eligible):
+            note("rank_filtered", round=rnd, skipped=[c["stem"] for c in candidates if c not in eligible])
+        ranked_now = rank_round(rnd, eligible)
         for c in chosen:
             if c["stem"] in by:
-                # below the bar in the blind rank: the judge's own words on what the look lacks are what must be fixed — the rubric's
-                # list alone left a look that cleared it still last among real products, with nothing saying why
-                said = [] if designreview.passed(c) else [f"[필수] {RANK_LACK} {x}" for x in c.get("rank_lacks") or []]
-                if said:
-                    c["fixes"], c["review_fixes"] = c["fixes"] + said, c["review_fixes"] + said
+                # the blind judge's words on what a look lacks beside real products stay with the look (rank_lacks) and reach the
+                # person with the result — a comparison, not a defect: it neither blocks the look nor asks for an edit by itself
                 keep_if_best(c, rnd)
         note("review", round=rnd, scores=[(c["stem"], c["overall"], designreview.weak(c), len(_blocking(c.get("lint")))) for c in chosen],
              why=_why([{**by[c["stem"]], "label": c["stem"]} for c in chosen if c["stem"] in by]),
-             bar=rv.get("bar"), bench=[(b["label"], b["overall"]) for b in rv.get("bench") or []],
+             bar=rv.get("bar"), bench=[(b["label"], b.get("overall")) for b in rv.get("bench") or []],
              **({"standing": ranked_now} if ranked_now else {}),
              cost={"review": round(review_cost, 3), "rank": round(cost - cost0 - review_cost, 3)})
         if rv.get("bench"):
@@ -1564,13 +1784,16 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
 
     def rank(c: dict) -> tuple:
         sc = c.get("scores") or {}
-        return (designreview.passed(c) and not _blocking(c.get("lint")), designreview.standing_key(c),
+        return (designreview.decision(c)["ready"] and not _blocking(c.get("lint")), not designreview.blockers(c), designreview.standing_key(c),
                 sum(sc.get(k, 0) for k in (*designreview.RUBRICS["screen"]["core"], "identity")))
 
     def rank_round(rnd: int, looks: list[dict]) -> dict:
         """이번 판(과 가장 좋았던 앞 판)을 견줄 실제 제품과 섞어 블라인드로 줄 세운다 — 견줄 화면이 둘 이상일 때만."""
         nonlocal cost
         if len(pool) < RANK_MIN or not looks:
+            return {}
+        if budget is not None and cost >= budget:
+            note("rank_skipped", round=rnd, why="budget_spent")
             return {}
         def item(label: str, n: int, stem: str) -> dict:
             pc = f".beom/design/shots/screen{n}-{stem}.png"
@@ -1611,80 +1834,81 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
         if c.get("best") is None or rank(c) > rank(c["best"]):
             c["best"] = {**snap, "round": rnd}
 
-    def recheck(rnd: int, looks: list[dict]) -> None:
-        """Re-measure toolkit checks on looks fixed for those alone; their review and standing stay as they were."""
-        files = [work / f"{c['stem']}.html" for c in looks if (work / f"{c['stem']}.html").is_file()]
-        if not files:
-            return
-        got = {it["label"]: it for it in _shoot(root, files, f"screen{rnd}", settings)}
-        for c in looks:
-            it = got.get(c["stem"])
-            if it is None:
-                continue
-            old = set(_blocking(c.get("lint")))
-            lint = it.get("lint") or []
-            c.update(lint=lint, variety=it.get("variety"), fixes=_blocking(lint) + [f for f in c.get("fixes") or [] if f not in old], round_now=rnd)
-            keep_if_best(c, rnd)
-        note("recheck", round=rnd, looks=[(c["stem"], len(_blocking(c.get("lint")))) for c in looks])
-
-    review(0)
+    # Never send failed or unreviewed output to the chooser, even when an old file still exists.
+    chosen[:] = [c for c, result in zip(chosen, outs) if result.get("ok") is not False and
+                 (work / f"{c['stem']}.html").is_file()]
+    if spent("screen_review"):
+        return fail(cap_error)
+    if not chosen or not review(0):
+        reason = next((item["error"] for item in reversed(steps) if item.get("step") == "review" and item.get("error")), None)
+        reason = reason or next((o["error"] for o in outs if o.get("error")), "시안 파일 또는 검토 결과 없음")
+        return fail(f"시안 제작 또는 첫 화면 검토를 완료하지 못했습니다. {reason}")
+    chosen[:] = [c for c in chosen if c.get("round_now") == 0 and c.get("best")]
+    if not chosen:
+        return fail("현재 시안과 일치하는 화면 검토 결과가 없습니다.")
     # 5) 다듬기 — 추천 시안이 기준을 넘으면 멈춘다. 못 넘은 시안만 동시에 고친다
     def done(c: dict) -> bool:  # 기준을 넘고 계획에서 걸릴 툴킷 점검(AI 티·깨짐)도 깨끗하다
-        return designreview.passed(c) and not _blocking(c.get("lint"))
+        return not c.get("evidence_gap") and designreview.decision(c)["ready"] and not _blocking(c.get("lint"))
 
     # 추천 시안이 통과하면 점수를 더 올리려 다듬지 않는다. 다만 다른 시안에 남은 AI 티·깨짐은 계획을 받을 때 똑같이 걸리므로
     # (에이전트가 고치면 리뷰를 다시 받아야 한다) 그것만 여기서 고친다
     def back_to_best(c: dict) -> bool:
         return _back_to_best(c, work, hist, done)
 
-    # no count of refine rounds: refining goes on while a round makes a look clearly better (or clears toolkit checks), and stops
-    # when one does not (refine_stalled), when nothing is left to fix, or at the person's cost cap
-    rnd = 0
-    while True:  # bound: every round must measurably improve on the best so far (_progressed) or the loop ends
-        rnd += 1
+    # Track each design independently. A sibling's progress must never fund repeated failed edits.
+    seen = {c["stem"]: {_look_sig(work, c["stem"])} for c in chosen}
+    def restore(c):
+        for name in (f"{c['stem']}.html", f"{c['stem']}-system.css"):
+            src = hist / f"r{c['round_now']}-{name}"
+            if src.is_file():
+                shutil.copyfile(src, work / name)
+            else:
+                (work / name).unlink(missing_ok=True)
+
+    def repair_once(rnd: int) -> None:
+        """Fix the visible defects together, verify once and report unresolved items."""
+        nonlocal cost
         if budget is not None and cost >= budget:  # the run's cost cap is spent — deliver the best version so far instead of refining more
             note("refine_budget", round=rnd, spent=round(cost, 2), left=round(budget, 2))
-            break
-        # 다듬은 판이 앞 판보다 못하면 그 위에 또 고치지 않는다 — 가장 좋은 판에서 다시 시작한다. 고칠 시안을 고르기 전에 되돌린다:
-        # 가장 좋은 판이 이미 통과했으면 더 다듬지 않고 멈춘다 (예전엔 끝에서만 되돌려, 통과한 판을 두고 나빠진 판을 계속 다듬었다)
-        for c in chosen:
-            c["history"] = _refine_history(c)
-            if back_to_best(c):
-                note("refine_from_best", round=rnd, look=c["stem"], best_round=c["round_now"])
-        passed = any(done(c) for c in chosen)
-        # 점수를 쫓는 다듬기는 첫 판만 모든 고칠 점으로 — 그 뒤는 [필수]가 남은 시안만. [권장]만 남은 시안을 한 판 더 다듬으면 리뷰 점수가
-        # 흔들림 폭(±0.8) 안에서 0.2 오르고 실제 제품과 섞은 순위는 그대로였다 (실험; 연구도 다듬기의 이득은 앞의 한두 판에 몰린다)
+            return
         def must(c: dict) -> bool:
-            return any(f.startswith("[필수]") for f in c.get("review_fixes") or [])
-        todo = [c for c in chosen if (_blocking(c.get("lint")) or (REFINE_SCORE and not passed and not done(c) and (rnd == 1 or must(c))))
+            return _edit_evidence(c, required=True)
+        todo = [c for c in chosen if not c.get("evidence_gap")
+                and (_blocking(c.get("lint")) or must(c))
                 and (work / f"{c['stem']}.html").is_file()]
         if not todo:
             # 스튜디오가 다듬기를 마친 까닭을 남긴다 (기록 — 고칠 것이 남지 않았다)
             note("refine_settled", round=rnd, why="nothing_left")
-            break
-        # A look the review already passed is held back only by toolkit checks (AI tell, broken layout, unreadable colour): fix those
-        # alone and re-measure them — the same check, no new review or rank to put its pass back to the judge's noise
-        # 첫 판 뒤에 [필수] 없이 툴킷 점검만 남은 시안도 그 점검만 고친다 — 전체 고칠 점과 리뷰를 다시 돌리니, 열일곱 번의 스튜디오(시안 34개)에서
-        # 둘째 다듬기의 총점 변화가 평균 +0.07·가운데 0 (흔들림 폭 ±0.8 안)이었다 (실험: 열람실 좌석 예약 — [필수] 0개, 아이콘 점검 하나로
-        # 두 시안이 전체 다듬기와 리뷰를 한 판 더 돌았다, 약 $2)
-        checks_only = {c["stem"] for c in todo if designreview.passed(c) or not REFINE_SCORE or (rnd > 1 and not must(c))}
+            return
+        # Restrict the requested edit, but re-evaluate changed visual evidence even in checks-only mode.
+        if "refine" not in gtext:
+            g = designskills.guide(settings, "refine", run)
+            gtext["refine"] = g["text"]
+            note("skill_guide", used={"refine": g["used"]}, missing=g["missing"])
+        checks_only = {c["stem"] for c in todo if not must(c)}
 
         def refine(c: dict):
             return lambda: _run_designer(settings, run, work, REFINE_PROMPT.format(
-                brief=brief, stem=c["stem"], score=c["overall"], verdict=c["verdict"], weak=", ".join(designreview.weak(c)) or "없음",
-                fixes=" / ".join(_blocking(c.get("lint")) if c["stem"] in checks_only else c["fixes"]) or "없음", bench=bench_block, position=_position_text(c.get("position")) or "(없음)",
+                brief=brief, stem=c["stem"], verdict=c["verdict"],
+                fixes=" / ".join(dict.fromkeys(_blocking(c.get("lint")) + designreview.blockers(c))),
+                bench=bench_block, position=_position_text(c.get("position")) or "(없음)",
                 measured=designreview.measured(c["variety"]) if c.get("variety") else "(없음)",
-                guide=gtext["refine"], skill_line=_skill_line(gtext["refine"]), image_rule=image_rule, history=c.get("history") or "",
-                bar=(f" — {designreview.describe(c)} (견줄 실제 제품의 절반 이상보다 위여야 통과)" if c.get("standing") is not None else
-                     f" (같은 잣대로 매긴 견줄 실제 제품의 가운데 점수 {c['bar']:g} — 이것을 넘어야 한다)" if c.get("bar") else "")))
-        before = {c["stem"]: len(_blocking(c.get("lint"))) for c in todo}
-        prior = {c["stem"]: c.get("best") or {k: c.get(k) for k in ("overall", "scores", "standing", "spread", "bench_n")} for c in todo}
+                guide=gtext["refine"], skill_line=_skill_line(gtext["refine"]), image_rule=image_rule, history=c.get("history") or ""))
         sig0 = {c["stem"]: _look_sig(work, c["stem"]) for c in todo}
         outs = _parallel([refine(c) for c in todo])
         cost += sum(o.get("cost_usd", 0) for o in outs)
         # a look the designer did not change (no edit, or the call failed) is not shot, reviewed or ranked again — the same files
         # give the same checks, and a second judge pass only adds noise and cost
-        same = {c["stem"] for c in todo if _look_sig(work, c["stem"]) == sig0[c["stem"]]}
+        same = set()
+        for c, result in zip(todo, outs):
+            stem = c["stem"]
+            sig = _look_sig(work, stem)
+            if result.get("ok") is False or not (work / f"{stem}.html").is_file() or sig in seen[stem]:
+                if sig != sig0[stem]:
+                    restore(c)
+                same.add(stem)
+                note("refine_skip", round=rnd, look=stem, why=result.get("error") or "unchanged_or_repeated")
+            seen[stem].add(sig)
         if same:
             note("refine_no_change", round=rnd, looks=sorted(same))
         for c, o in zip(todo, outs):  # 디자이너가 고치지 않은 고칠 점과 까닭 — 다음 리뷰가 그 까닭을 보고 같은 지적을 되풀이할지 정한다
@@ -1692,17 +1916,20 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
             c["declined"] = [{"fix": str(d.get("fix") or "")[:200], "why": str(d.get("why") or "")[:200]}  # cut: short decline reasons for next review
                              for d in (got if isinstance(got, list) else []) if isinstance(d, dict) and d.get("fix")][:6]  # cut: reviewer context, not a limit on fixes
         note("refine", round=rnd, looks=[c["stem"] for c in todo], took=_took(outs), **({"checks_only": sorted(checks_only)} if checks_only else {}))
-        recheck(rnd, [c for c in todo if c["stem"] in checks_only and c["stem"] not in same])
-        if any(c["stem"] not in checks_only and c["stem"] not in same for c in todo):
-            review(rnd, [c for c in todo if c["stem"] not in checks_only and c["stem"] not in same])
-        # 지적 목록대로 고쳐도 나아지지 않으면 한 번 더 돌려도 같다 (실험: 실제 제품과 견주자 두 번 다듬는 동안 점수가 그대로였다 —
-        # 모자란 것이 마감이 아니라 구성·내용이었다). 나아진 시안이 없으면 멈춘다 — 나아짐 = 앞의 가장 좋은 판(같은 순위에서 다시 잰 값)보다
-        # 분명히 낫다(designreview.better: 계획 관문과 같은 잣대) 또는 툴킷 점검이 줄었다. '가장 좋은 판이 이번 판이다'로 보면 순위 몫이
-        # 같을 때 흔들리는 총점(±0.8)이 0.1 만 올라도 다음 판을 돌렸다 (실험: 일곱 번의 스튜디오에서 다듬기 라운드가 몫을 거의 못 올렸다)
-        if not any(_progressed(c, prior[c["stem"]], before[c["stem"]]) for c in todo):
-            note("refine_stalled", round=rnd)
-            break
+        changed = [c for c in todo if c["stem"] not in same]
+        if changed and spent("refine_review"):
+            for c in changed:
+                restore(c)
+            return
+        if changed:
+            review(rnd, changed)
+        for c in changed:
+            if c.get("round_now") != rnd:
+                restore(c)
+            elif not done(c):
+                note("refine_unresolved", round=rnd, look=c["stem"])
 
+    repair_once(1)
     # 가장 좋았던 판으로 되돌린다 — 마지막 판이 더 나빴으면
     for c in chosen:
         if back_to_best(c):
@@ -1715,16 +1942,25 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
         shutil.copytree(work / designparts.PARTS_DIR, looks_dir / designparts.PARTS_DIR, dirs_exist_ok=True)
     images = {c["stem"]: _place_images(work, looks_dir, c["stem"]) for c in chosen}
     out = []
-    for c in sorted(chosen, key=lambda c: (done(c), designreview.standing_key(c)), reverse=True):  # 첫 것이 추천 — 점검까지 깨끗한 시안 먼저
+    def ready(c: dict) -> bool:
+        return done(c)
+
+    for c in sorted(chosen, key=lambda c: (ready(c), not designreview.blockers(c), designreview.standing_key(c)), reverse=True):  # 첫 것이 추천 — 점검까지 깨끗한 시안 먼저
         for name in (f"{c['stem']}.html", f"{c['stem']}-system.css"):
             if (work / name).is_file():
                 shutil.copyfile(work / name, looks_dir / name)
-        if (looks_dir / f"{c['stem']}.html").is_file():
+        if (work / f"{c['stem']}.html").is_file():
+            previous_css = looks_dir / f"{c['stem']}-system.css"
+            if not (work / previous_css.name).is_file() and previous_css.is_file():
+                hist.mkdir(exist_ok=True)
+                previous_css.replace(hist / f"prior-{previous_css.name}")
             out.append({"file": f".beom/looks/{c['stem']}.html", "system": f".beom/looks/{c['stem']}-system.css"
                         if (looks_dir / f"{c['stem']}-system.css").is_file() else None,
-                        "name": c["name"], "overall": c["overall"], "bar": c.get("bar") or 0, "verdict": c["verdict"], "fixes": c["fixes"],
+                        "ready": ready(c), "blockers": list(dict.fromkeys(([c["evidence_gap"]] if c.get("evidence_gap") else []) + _blocking(c.get("lint")) + designreview.blockers(c))),
+                         "name": c["name"], "overall": c["overall"], "bar": c.get("bar") or 0, "verdict": c["verdict"], "fixes": c["fixes"],
                         "scores": c.get("scores") or {},
                         **({"standing": c["standing"], "bench_n": c.get("bench_n")} if c.get("standing") is not None else {}),
+                        **({"lacks": c["rank_lacks"]} if c.get("rank_lacks") else {}),
                         **({"lint": c["lint"]} if c.get("lint") else {}),
                         **({"images": images[c["stem"]]} if images.get(c["stem"]) else {}),
                         **({"parts": f".beom/looks/{designparts.PARTS_DIR}/"} if _imports_parts(looks_dir / f"{c['stem']}-system.css") else {})})

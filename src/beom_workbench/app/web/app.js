@@ -9,7 +9,7 @@ const MOD = IS_MAC ? "⌘" : "Ctrl";
 // 남거나 두 번 보내진다. 모든 입력의 Enter 처리보다 먼저(캡처 단계) 한 곳에서 막는다
 document.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.isComposing || e.keyCode === 229)) e.stopImmediatePropagation(); }, true);
 const S = { runs: [], agents: [], kinds: {}, policy: {}, current: null, detail: null, tab: "progress", mode: "request",
-  draft: { request: "", target_root: "", context_dir: "", source: "", feature: "", agent: "claude", model: "", effort: "", max_rounds: 0, confirm_at: "start", manual: false, depth: "standard",
+  draft: { request: "", target_root: "", context_dir: "", source: "", feature: "", agent: "claude", model: "opus", effort: "", max_rounds: 0, confirm_at: "start", manual: false, depth: "standard",
            auth: "subscription", plan_approval: true, policy: null }, permModes: [], preparing: false,
   changes: null, file: null, sig: { feed: "", right: "", side: "" }, startedAt: null };
 
@@ -552,6 +552,38 @@ function toolList(sb, en) {
     note: en.ready ? "" : en.note || "", cmd: en.install, install: !en.ready && en.install ? () => call("installEngines").then(done) : null });
   return out;
 }
+function textPreviewPop(anchor) {
+  const source = h("textarea", { placeholder: "정리할 일반 문장을 붙여 넣으세요", "aria-label": "원문", spellcheck: "false" });
+  const output = h("textarea", { readonly: true, "aria-label": "정리 결과", spellcheck: "false" });
+  const status = h("p", { class: "pnote", role: "status" });
+  const spaces = h("input", { type: "checkbox" });
+  const footer = h("input", { type: "checkbox" });
+  const copy = h("button", { class: "btn sm", disabled: true, onclick: async () => {
+    try { await navigator.clipboard.writeText(output.value); toast("복사했습니다", 1500); }
+    catch { output.focus(); output.select(); status.textContent = t("선택된 결과를 직접 복사하세요"); }
+  } }, "결과 복사");
+  let version = 0;
+  const clear = () => { version++; output.value = ""; copy.disabled = true; status.textContent = ""; };
+  source.oninput = spaces.onchange = footer.onchange = clear;
+  const preview = h("button", { class: "btn primary sm", onclick: async () => {
+    clear();
+    const id = version;
+    const r = await call("cleanTextPreview", JSON.stringify({ text: source.value, normalize: spaces.checked, footer: footer.checked }));
+    if (!r.ok || id !== version || !source.isConnected) return;
+    output.value = r.data.text;
+    copy.disabled = !output.value;
+    const detected = Object.entries(r.data.found).map(([u, n]) => u + " × " + n);
+    status.textContent = t("변경한 문자") + " " + r.data.changed +
+      (detected.length ? " · " + t("발견한 문자") + " " + detected.join(", ") : "");
+  } }, "미리보기");
+  popover(anchor, { width: Math.min(460, innerWidth - 16), title: "숨은 문자 정리", content:
+    h("div", { class: "text-preview" },
+      h("p", { class: "pnote", text: "이 PC에서만 검사합니다. 첫 BOM을 제거하며 통계적 워터마크는 판정하지 않습니다." }),
+      source, h("label", {}, spaces, "특수 공백과 숨은 구분 문자도 정리"),
+      h("label", {}, footer, "글 끝의 Claude Code·Codex 생성 서명 제거"), preview, status, output, copy) });
+  source.focus();
+}
+
 function toolsPop(anchor, tools) {
   const row = (x) => h("div", { class: "orow" },
       h("div", {}, h("b", {}, h("i", { class: "tdot" + (x.ready ? " ok" : "") }), x.name), h("span", { text: x.what }),
@@ -575,6 +607,7 @@ function toolsPop(anchor, tools) {
     return el;
   };
   popover(anchor, { width: 400, content: h("div", { class: "toolpop" },
+    h("button", { class: "pi", onclick: (e) => { e.stopPropagation(); textPreviewPop(anchor); } }, "숨은 문자 정리"),
     h("div", { class: "pt", text: "도구: 툴킷이 쓰는 것" }), ...must.map(row),
     opt.length ? h("div", { class: "pt sub" }, h("span", { text: "선택: 필요한 것만 골라 받기 (언어 서버·그림 생성기·격리 실행·프로젝트 도구·Claude Code 연동)" })) : null,
     ...opt.map(optRow),
@@ -583,9 +616,9 @@ function toolsPop(anchor, tools) {
 
 // ---------------------------------------------------------------- 홈
 const EXAMPLES = [
-  "주문 수량을 받아 총액을 계산하는 API. 개당 2,000원, 10개 이상이면 10% 할인, 수량이 0 이하면 400으로 거절.",
-  "상품 목록을 CSV 로 내려받는 엔드포인트. 카테고리·가격 범위로 거르고, 1만 건이 넘으면 나눠서.",
-  "검색어 자동완성: 입력 앞부분으로 인기 검색어 10개, 초성 검색 지원.",
+  "단골 고객용 스탬프 카드를 만들어 주세요. 휴대폰에서 적립하고, 잘못 누르면 취소할 수 있게 해 주세요.",
+  "매달 들어오는 엑셀 파일을 지점별로 합쳐 주세요. 원본은 그대로 두고 중복 행은 따로 표시해 주세요.",
+  "검색어 자동완성 API를 만들어 주세요. 초성 검색을 지원하고 인기순으로 최대 10개를 보여 주세요.",
 ];
 // 처음 한 번: 시작 메뉴(검색)·바탕화면에서 앱을 열 수 있게
 function shortcutBanner() {
@@ -682,7 +715,7 @@ function renderHome() {
   d.policy = d.policy || { ...S.policy };
   // 모드 고르기 — 같은 크기 카드 넷을 늘어놓지 않고 탭 하나로. 고른 모드의 설명과 흐름만 한 줄로 보인다
   const MODES = [
-    ["request", "spark", "요청사항으로 만들기", "기준과 계획을 정하고, 그 기준을 채울 때까지 만들고 검증합니다. 계획을 확인받을지, 추천대로 진행할지는 고를 수 있습니다.",
+    ["request", "spark", "요청사항으로 만들기", "무엇을 만들고 어떻게 확인할지 정합니다. 계획을 먼저 검토하거나 바로 구현을 맡길 수 있어요.",
      ["요구사항", "합격 기준", "계획", "구현", "검증"]],
     ["reference", "branch", "레퍼런스로 만들기", "오픈소스나 사내 저장소의 기능을 참고해 내 프로젝트에 맞게 옮기고, 기준대로 되는지 확인합니다.",
      ["분석", "범위", "기준", "구현", "비교"]],
@@ -729,8 +762,8 @@ function renderHome() {
       h("button", { class: "btn sm", onclick: () => { if (navigator.clipboard) navigator.clipboard.writeText(S.createError); toast("복사했습니다", 1500); } }, "복사"),
       h("button", { class: "btn sm quiet", title: "닫기", onclick: () => { S.createError = null; renderHome(); } }, "닫기")) : null,
     h("div", { class: "homebox" }, h("div", { class: "box" }, srcFields, ta, atts, where, fields)),
-    S.mode === "plan" ? h("div", { class: "fnote" }, ico("folder"), h("span", { text: "기획서(.beom/brief)는 '기획서 저장할 곳'에 저장됩니다. 기존 기능을 바탕으로 기획하려면 그 저장소를 '기획 기준'으로 고르세요 (그 코드·화면·문서를 근거로 씁니다). 여러 저장소면 그 저장소들이 든 상위 폴더를 저장할 곳으로 고르면 모두 봅니다" })) : null,
-    !d.target_root && S.mode !== "plan" ? h("div", { class: "fnote" }, ico("folder"), h("span", { text: "폴더를 안 고르면 문서 폴더 아래 새 폴더에 새로 만듭니다. 기존 코드에 넣으려면 그 저장소나, 저장소 여럿이 든 상위 폴더를 고르세요 (요청에 맞는 저장소를 찾아 작업합니다)" })) : null,
+    S.mode === "plan" ? h("div", { class: "fnote" }, ico("folder"), h("span", { text: "기존 프로젝트를 참고하려면 ‘기획 기준’에 저장소를 선택하세요. 기획서는 선택한 폴더의 .beom/brief에 저장됩니다." })) : null,
+    !d.target_root && S.mode !== "plan" ? h("div", { class: "fnote" }, ico("folder"), h("span", { text: "기본 저장 위치는 문서 폴더입니다. 기존 프로젝트를 수정하려면 저장소나 상위 폴더를 선택하세요." })) : null,
     d.git && d.target_root && S.mode !== "plan" ? h("div", { class: "fnote git" }, ico("branch"), h("span", { text: d.new_branch === false
         ? (d.git.workspace ? `저장소 ${d.git.repos}개가 든 폴더입니다. 각 저장소의 지금 브랜치에서 그대로 작업합니다`
           : `git 저장소입니다. 지금 브랜치(${d.git.branch || "브랜치 아님"})에서 그대로 작업합니다`)
@@ -759,10 +792,15 @@ function renderHome() {
             if (r.ok) toast("터미널에서 설치가 끝나면 폴더를 다시 골라 확인하세요", 6000); } }, "설치")
             : h("span", { class: "mono", text: n.hint || "" }))))) : null,
     common && S.mode !== "free" ? h("div", { class: "fnote" }, ico("folder"), h("span", { text: `${common}에는 바로 만들지 않고, 그 안에 작업 이름으로 새 폴더를 만들어 그 안에 만듭니다. 개인 파일과 섞이지 않게` })) : null,
-    h("div", { class: "homehint" }, h("span", { text: `${agentName(d.agent)} · ${modelLabel(d.agent, d.model)}${d.effort ? " · " + effortLabel(d.agent, d.model, d.effort) : ""} · 권한 ${modeLabel(d.policy)} · ${+d.max_rounds ? `최대 ${d.max_rounds}회` : "끝날 때까지"} · ${(d.confirm_at || "start") === "start" ? "계획 확인 후 개발" : "추천대로 진행"}${MANUAL_MODES.includes(S.mode) && d.manual ? " · 설명서" : ""}${DEPTH_MODES.includes(S.mode) ? " · 깊이 " + DEPTH_NAME[d.depth || "standard"] : ""}` }),
+    h("div", { class: "homehint" }, h("span", { text: [
+      +d.max_rounds ? `최대 ${d.max_rounds}회` : "횟수 제한 없음",
+      (d.confirm_at || "start") === "start" ? "계획 확인 후 개발" : "추천대로 진행",
+      d.effort && effortLabel(d.agent, d.model, d.effort),
+      MANUAL_MODES.includes(S.mode) && d.manual && "설명서"
+    ].filter(Boolean).join(" · ") }),
       h("span", { class: "k", text: "Enter 시작 · Shift+Enter 줄바꿈" })),
     (req || S.mode === "plan") && !d.request ? h("div", { class: "examples" }, h("h2", { class: "exh", text: "예시로 채우기" }),
-      ...(S.mode === "plan" ? PLAN_EXAMPLES : EXAMPLES).map((x) => h("button", { class: "ex", onclick: () => { d.request = x; renderHome(); } }, h("span", { text: x }), ico("up", "exgo")))) : null,
+      ...(S.mode === "plan" ? PLAN_EXAMPLES : EXAMPLES).map((x, i) => h("button", { class: "ex", onclick: () => { d.request = x; renderHome(); } }, ico(["list", "folder", "chat"][i] || "list", "exicon"), h("span", { text: x }), ico("up", "exgo")))) : null,
     S.runs.length ? h("div", { class: "recent" }, h("h2", { class: "rech", text: "최근 작업" }),
       h("div", { class: "rtable" }, ...S.runs.slice(0, 6).map((r) => h("div", { class: "rrow", onclick: () => openRun(r.id) },
         h("span", { class: "dot tone-" + r.tone }), h("span", { class: "t", title: r.name || "", text: r.name }), h("span", { class: "m", text: r.mode_text }),
@@ -1117,12 +1155,9 @@ function updateSendMode() {
   // 내 차례(승인·답 대기)에 빈 입력은 보낼 것도 멈출 것도 없다 — 카드로 답한다
   b.disabled = !typed && ((S.detail.running && !busy) || (!S.detail.running && r.status === "done" && r.accepted));
 }
-// 쓰던 에이전트가 연결돼 있지 않으면 연결된 것으로 (Claude 고정이 아니라)
+// Never switch providers when login, quota or readiness changes.
 function pickReadyAgent() {
-  const d = S.draft, cur = S.agents.find((a) => a.id === d.agent);
-  if (S.agentPicked || (cur && cur.ready)) return;
-  const ready = S.agents.find((a) => a.ready);
-  if (ready && ready.id !== d.agent) { d.agent = ready.id; d.model = ""; d.effort = ""; }
+  if (!S.agentPicked) Object.assign(S.draft, {agent:"claude", model:"opus"});
 }
 function agentName(id) { const a = S.agents.find((x) => x.id === id); return a ? a.name.replace(" (실험적)", "") : (id || "Claude Code"); }
 async function startRun() {
@@ -1780,12 +1815,17 @@ function decisionTable(plan, bare, only) {
           // 시안이 있으면 그림으로 — 보고 고른다 (그림은 실행 폴더의 .beom 안 png 만 불러온다)
           const pic = d.shots && d.shots[o] ? h("img", { class: "lookimg", alt: o }) : null;
           if (pic) call("runImage", S.current, d.shots[o]).then((r) => { if (r.ok) pic.src = r.data.url; });
+          const review = d.review && d.review[o];
+          const reason = review && ((review.blockers || [])[0] || review.verdict || "");
+          const detail = review && [...new Set([review.verdict, ...(review.blockers || [])].filter(Boolean))].join("\n");
           const b = h("button", { class: "opt" + (pic ? " look" : "") + ((S.picks.v[d.topic] || d.choice) === o ? " on" : ""), disabled: fixed,
             onclick: () => {
               if (o === d.choice) delete S.picks.v[d.topic]; else S.picks.v[d.topic] = o;
               for (const x of row.querySelectorAll(".opt")) x.classList.toggle("on", x === b);
-            } }, pic, h("span", { class: "lt", text: o }), i === 0 && open ? h("span", { class: "rec", text: d.settled ? "앞에서 정함" : d.changed_by_user ? "바꿈" : "추천" }) : null,
-            d.review && d.review[o] ? h("span", { class: "f", title: d.review[o].verdict || "", text: `디자인 리뷰 ${d.review[o].overall}점` }) : null);
+            } }, pic, h("span", { class: "lt", text: o }), i === 0 && open && (d.settled || d.changed_by_user || (!pic && !review) || review?.ready === true) ? h("span", { class: "rec", text: d.settled ? "앞에서 정함" : d.changed_by_user ? "바꿈" : "추천" }) : null,
+            review ? h("span", { class: "look-review", title: detail },
+              h("b", { text: review.ready ? "검토한 시안" : "확인이 필요한 시안" }),
+              reason ? h("span", { text: reason }) : null) : null);
           return b;
         })), refShots(d), d.why ? h("div", { class: "why", text: (d.compare || []).length && !fixed ? `추천하는 까닭: ${d.why}` : d.why }) : null,
         fixed ? null : compareTable(d)));

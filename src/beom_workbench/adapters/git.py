@@ -57,6 +57,29 @@ def remove_quietly(path) -> bool:
     return not p.exists()
 
 
+def _clone_local_bundle(source: Path, tmp: Path) -> None:
+    """Local transport failed. Import committed objects only and preserve the source as origin."""
+    from tempfile import TemporaryDirectory
+
+    repo = source.resolve(strict=True)
+    if not ((repo / ".git").exists() or (repo / "HEAD").is_file() and (repo / "objects").is_dir()):
+        raise ToolError("invalid_request", "로컬 Git 저장소 루트가 필요합니다.")
+    if run(["rev-parse", "--is-shallow-repository"], cwd=repo).strip() != b"false":
+        raise ToolError("engine_error", "부분 이력 저장소는 전체 번들로 가져올 수 없습니다.")
+    before = resolve_commit(repo)
+    ref = run(["rev-parse", "--abbrev-ref", "HEAD"], cwd=repo).decode().strip()
+    with TemporaryDirectory(dir=tmp.parent) as work:
+        bundle = Path(work) / "snapshot.bundle"
+        run(["bundle", "create", str(bundle), "--branches", "--tags", "HEAD"], cwd=repo)
+        branch = ["-b", ref] if ref != "HEAD" else []
+        run(["clone", "--quiet", *branch, "--", str(bundle), str(tmp)])
+        if ref == "HEAD":
+            checkout_detached(tmp, before)
+        if resolve_commit(tmp) != before or resolve_commit(repo) != before:
+            raise ToolError("engine_error", "복사 중 원본 커밋이 바뀌었습니다.")
+        run(["remote", "set-url", "origin", str(repo)], cwd=tmp)
+
+
 def clone(source: str, dest: Path) -> None:
     """임시 폴더에 받은 뒤 성공했을 때만 dest 로 옮긴다 (실패한 반쪽 clone 이 재사용되지 않도록)."""
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -64,9 +87,17 @@ def clone(source: str, dest: Path) -> None:
     remove_tree(tmp)
     try:
         run(["-c", "advice.detachedHead=false", "clone", "--no-hardlinks", "--quiet", source, str(tmp)])
-    except ToolError:
+    except ToolError as error:
         remove_tree(tmp)
-        raise
+        # This fallback requires an explicitly local source. Network failures are never retried.
+        if not (Path(source).is_absolute() and not source.startswith(("//", "\\\\")) and
+                "Could not read from remote repository" in str(error) and Path(source).is_dir()):
+            raise
+        try:
+            _clone_local_bundle(Path(source), tmp)
+        except Exception:
+            remove_tree(tmp)
+            raise
     tmp.rename(dest)
 
 

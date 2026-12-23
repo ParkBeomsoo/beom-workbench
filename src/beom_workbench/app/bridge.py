@@ -964,6 +964,14 @@ class Api(QObject):
 
     @Slot(str, result=str)
     @safe
+    def cleanTextPreview(self, payload):
+        from beom_workbench.core import textclean
+        data = json.loads(payload)
+        return textclean.preview(str(data["text"]), normalize_spacing=data.get("normalize") is True,
+                                 remove_footer=data.get("footer") is True)
+
+    @Slot(str, result=str)
+    @safe
     def setDataPrefs(self, payload):
         from beom_workbench.core import storage
         return storage.save_prefs(self.settings, json.loads(payload))

@@ -768,3 +768,9 @@ beom-workbench data --revoke-sandbox       # Windows: 격리 실행에 준 폴�
 - 개선 제안은 이 저장소의 이슈·풀 리퀘스트로 받습니다 (풀 리퀘스트는 그대로 합치지 않고 관리자가 반영합니다).
 
 사용하는 라이브러리·외부 엔진은 각자의 라이선스를 따릅니다 — [THIRD_PARTY.md](THIRD_PARTY.md).
+
+### 문장 정리와 워터마크
+
+홈의 도구 목록에서 **숨은 문자 정리**를 연다. 붙여 넣은 텍스트만 로컬에서 처리하고 원본은 덮어쓰지 않는다. BOM은 글 앞의 U+FEFF다. 선택 항목은 줄 바꿈 없는 공백, 폭 없는 공백, 단어 결합자와 소프트 하이픈을 바꿀 수 있으니 일반 문장의 결과를 확인한다. 이모지·언어 조합에 쓰이는 ZWJ와 ZWNJ, 양방향 제어 문자는 개수를 표시하고 보존한다. 통계적 워터마크 제거를 검증하는 기능은 아니다.
+
+Claude와 Codex의 공용 도구는 wb_text_cleanup(text, normalize_spacing=False, service=False)다. 선택형 연동은 [watermarks-remover](https://github.com/guillaumemeyer/watermarks-remover)의 POST /clean 텍스트 계약에 맞춰져 있다. 저장소의 설치·모델 구성과 127.0.0.1:8765 서비스 실행은 별도다. 서버의 재작성 모델과 외부 전송 여부, 비용을 확인한 경우에만 실행 환경에서 BEOM_WORKBENCH_TEXT_SERVICE=1을 지정하고 해당 요청에 service=True를 준다. 서버 인증이 필요하면 WATERMARKS_SERVER_API_KEY 환경변수를 사용한다. 재작성 결과는 숫자, 고유명사, 출처 및 의미가 달라지지 않았는지 원문과 비교한다. 웹 UI의 미리보기는 연결 설정과 관계없이 내장 처리만 사용한다.
