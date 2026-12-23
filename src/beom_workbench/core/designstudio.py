@@ -264,7 +264,7 @@ def _progressed(look: dict, prior_best: dict, blocking_before: int) -> bool:
     return designreview.better(look, prior_best) or len(_blocking(look.get("lint"))) < blocking_before
 
 
-def _image_rule(settings) -> str:
+def _image_rule(settings, *, board: bool = False) -> str:
     """How pictures get into a look — the generator when this PC has it, and what a picture may not pretend either way. The bench
     showed both sides: pages with no picture lost to every real site, and stock-looking photos of a real office cost its trust."""
     honest = ("그림은 사실처럼 보이는 거짓을 만들지 않는다 — 실제로 있는 가게·사무실·상품·사람(고객·직원·후기 얼굴)을 찍은 사진인 척하는 그림은 "
@@ -280,7 +280,13 @@ def _image_rule(settings) -> str:
             "(실험: 이름을 가린 비교의 판정자들이 화풍이 섞인 것과 같은 물건이 장면마다 다르게 그려진 것을 기계가 만든 티로 거듭 짚었다). 업무 화면·대시보드에는 장식 그림을 넣지 "
             "않는다 — 빈 상태처럼 그림이 할 일이 있는 곳에만. 공개 페이지는 다르다: 첫 화면만이 아니라 구획마다 그림이 맡을 일(무엇을 받는지, "
             "어떻게 진행되는지, 이 분야의 세계)을 정해 페이지 끝까지 가져간다 — 브랜드 보드에서 만든 그림을 화면에서 버리지 않는다. 뜻을 글자 "
-            "그대로 옮긴 흔한 비유 그림은 쓰지 않는다. 받은 그림은 Read 로 열어 모양이 어긋난 곳이 없는지, 색이 바탕과 맞는지 보고, 어긋나면 prompt 를 고쳐 다시 만든다. " + honest)
+            "그대로 옮긴 흔한 비유 그림은 쓰지 않는다. 받은 그림은 Read 로 열어 모양이 어긋난 곳이 없는지, 색이 바탕과 맞는지 보고, 어긋나면 무엇이 어긋났는지 적고 prompt 를 고쳐 다시 만든다 — 다시 만들어도 "
+            "같은 곳이 어긋나면 이 생성기가 못 그리는 것이다: 같은 주문을 조금씩 바꿔 되풀이하지 않고 구도를 바꾸거나 코드로 그린다 "
+            "(실험: 같은 첫 화면 그림을 네 번 다시 만든 실행이 다른 실행의 세 배 가까이 걸렸다). " + honest
+            # a board shows a direction; only some boards go on to screens, and every picture waits its turn on one graphics card
+            + (" 브랜드 보드에서는 이 방향의 그림체를 보여 줄 견본만 만든다 — 화면에 쓸 그림 한 벌은 이 방향이 뽑힌 뒤 화면 단계에서 만든다 "
+               "(보드 가운데 일부만 화면으로 가고, 그림은 그래픽 카드 한 대가 차례로 만든다 — 실험: 보드 단계에서 만든 그림 22장이 최종 "
+               "화면에 한 장도 쓰이지 않았고, 그 단계가 실행 시간의 절반을 넘었다)." if board else ""))
 
 
 # What a visitor meets while scrolling — checked frame by frame. Defects the first full-page look missed in the bench (12 pages): a
@@ -1479,7 +1485,7 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
             sysfile = f"brand-{i + 1}-system.css"
             return lambda: _run_designer(settings, run, work, BOARD_PROMPT.format(
                 brief=brief, file=f"brand-{i + 1}.html", direction=json.dumps(d, ensure_ascii=False, indent=1),
-                parts_arg=_parts_arg(measured), sysfile=sysfile, parts_rule=parts_rule, image_rule=image_rule,
+                parts_arg=_parts_arg(measured), sysfile=sysfile, parts_rule=parts_rule, image_rule=_image_rule(settings, board=True),
                 guide=gtext["board"], skill_step=_skill_step(gtext["board"])))
         if spent("boards", res.get("cost_usd", 0)):
             return {"error": cap_error, "cost_usd": res.get("cost_usd", 0)}
