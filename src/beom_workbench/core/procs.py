@@ -18,6 +18,11 @@ _SELF = ("beom-workbench-mcp", "beom_workbench.main", "beom_workbench\\main", "b
 # 콘솔 창 호스트 — 명령마다 따라 뜨는 Windows 부속이라 '백그라운드'로 세지 않는다
 _INFRA = {"conhost", "openconsole"}
 _MEMO: dict = {}
+# 경로를 실제 경로로 푼 결과 — Windows 에서는 파일을 열어 묻는 일이라 느리다 (한 번에 0.5~1ms). 화면이 5초마다 묻는 프로세스 목록이
+# 같은 실행 파일 경로를 매번, 자식 프로세스 하나에 열네 번씩 풀어서 조회 한 번에 1.3초(경로 풀이 490번)가 들었다.
+_NORM: dict[str, tuple[float, str]] = {}
+NORM_TTL = 60.0
+_MINE: dict = {}  # 이 앱과 그 조상 프로세스 — 조상을 한 단계 오를 때마다 Windows 는 프로세스 표 전체를 다시 읽는다
 
 
 def _agent_dirs() -> list[str]:
@@ -55,10 +60,34 @@ def _psutil():
 
 def _norm(p: str | Path) -> str:
     import unicodedata  # macOS 한글 폴더 이름(NFD)도 같은 이름으로
+    key = str(p)
+    now = time.monotonic()
+    hit = _NORM.get(key)
+    if hit and now - hit[0] < NORM_TTL:
+        return hit[1]
     try:
-        return unicodedata.normalize("NFC", os.path.normcase(str(Path(p).resolve())))
+        value = unicodedata.normalize("NFC", os.path.normcase(str(Path(p).resolve())))
     except (OSError, ValueError):
-        return unicodedata.normalize("NFC", os.path.normcase(str(p)))
+        value = unicodedata.normalize("NFC", os.path.normcase(key))
+    if len(_NORM) > 5000:
+        _NORM.clear()
+    _NORM[key] = (now, value)
+    return value
+
+
+def _mine(ps) -> set:
+    """이 앱과 그 조상 — 목록에서 뺀다. 앱이 떠 있는 동안 바뀌지 않으므로 5분에 한 번만 다시 본다."""
+    hit = _MINE.get("v")
+    if hit and time.monotonic() - hit[0] < 300:
+        return set(hit[1])
+    me = os.getpid()
+    mine = {me}
+    try:
+        mine |= {x.pid for x in ps.Process(me).parents()}
+    except Exception:  # noqa: BLE001
+        pass
+    _MINE["v"] = (time.monotonic(), frozenset(mine))
+    return mine
 
 
 def _inside(path: str, root: str) -> bool:
@@ -93,12 +122,7 @@ def list_for(run: dict) -> list[dict]:
     if hit and time.monotonic() - hit[0] < 3:
         return hit[1]
     root = _norm(run["target_root"])
-    me = os.getpid()
-    mine = {me}
-    try:
-        mine |= {x.pid for x in ps.Process(me).parents()}
-    except Exception:  # noqa: BLE001
-        pass
+    mine = _mine(ps)
     out: dict[int, dict] = {}
     apid = run.get("agent_pid")
     if apid:
@@ -160,6 +184,7 @@ def reap_orphans(root: str, since: float, keep: set[int] | None = None) -> list[
     ps = _psutil()
     if ps is None or not root:
         return []
+    _NORM.clear()  # 끄는 판단은 기억한 경로가 아니라 지금 푼 경로로 한다
     rootn = _norm(root)
     mine = {os.getpid()} | set(keep or ())
     try:

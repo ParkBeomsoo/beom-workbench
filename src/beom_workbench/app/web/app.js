@@ -3023,6 +3023,15 @@ new QWebChannel(qt.webChannelTransport, async (ch) => {
     setTimeout(tick, Math.min(15000, Math.max(document.hidden ? 4000 : busy ? 1500 : 5000, took * 4)));
   };
   setTimeout(tick, 1500);
+  // 진행 표시(점·막대)의 박자 — 0.8초에 한 번 html 의 data-beat 를 0~3 으로 돌리고, 모양은 app.css 가 정한다. 계속 도는 CSS
+  // 애니메이션 대신 쓴다 (그쪽은 초당 60번 그려서 작업이 도는 동안 코어 하나를 넘게 썼다). 움직일 것이 없으면 아무것도 바꾸지 않는다
+  const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let beat = 0;
+  setInterval(() => {
+    if (document.hidden || calm.matches || !document.querySelector(".tone-run, .state.run i, .pulse, .stepper .st.now")) return;
+    beat = (beat + 1) % 4;
+    document.documentElement.dataset.beat = beat;
+  }, 800);
   // 에이전트 상태는 창으로 돌아왔을 때와 5분마다만 (확인할 때마다 CLI 를 띄운다 — 실행기는 5분 안이면 마지막 값을 준다)
   const agentsNow = () => Promise.all([call("agentStatus"), call("sandboxStatus"), call("engineStatus"), call("toolsCatalog")]).then(([r, s, e, tc]) => {
     if (r.ok) S.agents = r.data; if (s.ok) S.sandbox = s.data; if (e.ok && e.data) S.engines = e.data; if (tc.ok && tc.data) S.tools = tc.data; renderSide(); });
