@@ -1766,6 +1766,12 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
         candidates = [c for c in chosen if c["stem"] in by]
         eligible = [c for c in candidates if designreview.decision(c)["ready"]
                     and not _blocking(c.get("lint")) and not c.get("evidence_gap")]
+        if not rnd:
+            # Before the one repair round a look with open defects is ranked too, so that what the blind judge sees missing beside
+            # real products joins that same repair (trial: a look kept out of the first rank by a toolkit finding was ranked only
+            # after its repair, stood at 0.28 of the real pages, and had no round left). The standing never makes it ready, and
+            # after the repair only ready looks are ranked.
+            eligible = [c for c in candidates if not c.get("evidence_gap") and designreview.complete_scores(c)]
         if len(pool) >= RANK_MIN and len(candidates) != len(eligible):
             note("rank_filtered", round=rnd, skipped=[c["stem"] for c in candidates if c not in eligible])
         ranked_now = rank_round(rnd, eligible)
@@ -1794,7 +1800,11 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
 
     def rank(c: dict) -> tuple:
         sc = c.get("scores") or {}
-        return (designreview.decision(c)["ready"] and not _blocking(c.get("lint")), not designreview.blockers(c), designreview.standing_key(c),
+        ready = designreview.decision(c)["ready"] and not _blocking(c.get("lint"))
+        # a standing measured on a version with open defects feeds its repair only — it must not put that version above a later one
+        # that was not ranked because it still has a defect
+        place = designreview.standing_key(c) if ready else (0, c.get("overall") or 0, 0)
+        return (ready, not designreview.blockers(c), place,
                 sum(sc.get(k, 0) for k in (*designreview.RUBRICS["screen"]["core"], "identity")))
 
     def rank_round(rnd: int, looks: list[dict]) -> dict:
