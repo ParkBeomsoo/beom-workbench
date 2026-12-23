@@ -162,9 +162,10 @@ def helper_run(run: dict, *, requested: str = "") -> dict:
     else:
         return run
     effort = run.get("effort")
-    top = os.environ.get("BEOM_WORKBENCH_HELPER_EFFORT", "medium")  # trial switch: lets a measured run keep the parent's "high"
-    allowed = ("low", "medium", "high")[:("low", "medium", "high").index(top) + 1] if top in ("low", "medium", "high") else ("low", "medium")
-    return {**run, "model": model, "_helper": True, "effort": effort if effort in allowed else allowed[-1]}
+    # Helpers stay at medium. Measured on two briefs, blind beside real sites: high placed 2.0 against 2.5 on one and tied at 1.0 on
+    # the other, where it also made 77 pictures against 22, ran about four times as long and was called machine-made 3 times of 4
+    # against 0 - no consistent gain for a third more cost.
+    return {**run, "model": model, "_helper": True, "effort": effort if effort in ("low", "medium") else "medium"}
 
 
 def _claude_alias(model: str) -> str:
