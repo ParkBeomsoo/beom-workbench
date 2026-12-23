@@ -287,7 +287,8 @@ def _image_rule(settings) -> str:
 # pinned scene that leaves empty screens, a section shown twice, questions with no answer, controls that do nothing, invented specifics
 # The step that moved pages from last to first beside real sites in the bench (blind three-way rank, four briefs: 2.6 -> 1.25): look at
 # the real pages whole, name what they have that ours lacks and what reads machine-made, then close that gap inside our own concept
-RANK_LACK = "[견줌] 이름을 가리고 실제 제품과 나란히 놓고 본 판정자가 이 시안에서 모자라다고 본 것 —"
+# the judge names screens by number; one of three orderings once described the other look's page (a bear on a page that has none)
+RANK_LACK = "[견줌] 이름을 가리고 실제 제품과 나란히 놓고 본 판정자가 이 시안에서 모자라다고 본 것 (이 화면에 없는 것을 말하면 다른 화면과 헷갈린 것이니 넘긴다) —"
 
 ART_DIRECT = ("견줄 화면에 '페이지 전체' 그림이 있으면 그것부터 끝까지 본다 (가까이 볼 곳은 그 그림 옆의 …-partN.png 조각), 그다음 내 화면을 끝까지 "
               "본다. 아트 디렉터로서 두 가지를 적는다 — 실제 페이지에는 있고 내 화면에는 없는 것(그림과 그 쓰임, 글자 크기의 폭과 대비, 구획마다 "
