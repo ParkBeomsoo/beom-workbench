@@ -73,6 +73,21 @@ AXES = tuple(RUBRICS["screen"]["axes"])
 AXIS_KO = {"task": "과업", "focus": "초점", "economy": "절제", "states": "상태", "typography": "글꼴", "spacing": "여백·정렬", "color": "색",
            "craft": "마감", "identity": "정체성", "flow": "흐름", "concept": "개념", "hierarchy": "위계"}
 
+# A page that must win over a first-time visitor is not a work screen. Judged by the work-screen rules alone (one fact once, fits one
+# screen), the studio cut an introduction page down to one well-made screen — and blind judges put it below real sites for just that
+PUBLIC_PAGE = ("일하는 화면과 공개 페이지(처음 온 사람이 이해하고 믿고 행동하게 하는 소개·가게·행사·작업 모음 페이지)는 잣대가 다르다. 공개 페이지는 "
+               "첫 화면 하나로 끝나지 않는다 — 첫 화면이 무엇인지와 다음 행동을 주고, 이어지는 구획이 방문자가 망설이는 것을 차례로 풀고(어떻게 "
+               "진행되는지, 무엇을 받는지, 얼마인지, 내게 해당하는지), 끝이 페이지를 맺는다. 구획마다 하는 일이 다르고 배치·크기·그림의 리듬도 "
+               "달라야 한다 — 같은 카드 줄을 되풀이해 길이만 늘린 것은 짧은 페이지보다 못하다. 구획은 요청에 있는 사실을 풀어 보여 주는 것으로만 "
+               "만든다: 없는 사실(후기·숫자·정책·기능)이 있어야 서는 구획은 만들지 않는다. 핵심 행동을 끝에서 다시 놓는 것과, 첫 화면이 줄여 말한 "
+               "것을 아래에서 풀어 보이는 것은 반복이 아니다. 요청이 한 화면을 원하면 그대로 따른다. "
+               "공개 페이지에서 그림은 내용이다 — 파는 것의 실제 모습(제품 화면은 HTML 로 실제처럼), 이 브랜드만의 그림·질감, 이 분야의 세계를 "
+               "담은 장면이 구획마다 할 일을 맡는다. 글과 도형·알약 줄만으로 끝까지 간 페이지는 실제 사이트 옆에서 덜 끝난 것으로 읽혔다 (실험: "
+               "이름을 가린 비교 여덟 번 모두). 기계가 만든 티도 같은 비교에서 나왔다: 생각 하나·부품 하나를 구획마다 되풀이한 것, 모든 구획이 "
+               "같은 짜임(제목·한 줄·카드 줄)인 것, 한 가지 제목 글꼴과 한 가지 크기 차이로 끝까지 간 것, 같은 단추·안내를 여러 번 놓은 것, "
+               "페이지가 자기 예시를 설명하는 글, 지어낸 이름이 구획마다 다시 나오는 것, 여는 곳(무엇의 페이지인지·길잡이)과 닫는 곳(맺음)이 빈 것. "
+               "브랜드의 생각은 구획마다 모습을 바꿔 나타난다 — 크게 한 번, 작게 한 번, 그림으로 한 번.")
+
 PROMPT = """너는 제품 디자인 팀의 시니어 디자인 디렉터다. 다른 사람이 만든 {what}을 처음 본다. 아래 그림 파일을 Read 로 직접 열어 본다
 (시안마다 PC·휴대폰 그림, 그리고 참고한 실제 서비스 화면). 그림 여러 장은 한 번에 함께 연다. 아래 그림이 시안의 지금 판 전부다 — 폴더의
 다른 그림은 디자이너가 작업 중에 찍은 것이라 옛 판일 수 있으니 찾아 열지 않는다. 이 대화의 다른 맥락은 없다.
@@ -94,6 +109,7 @@ PROMPT = """너는 제품 디자인 팀의 시니어 디자인 디렉터다. 다
 '지우면 무엇을 잃나', 브랜드를 바꿔 끼운다고 생각해 보기. 툴킷이 잰 것은 사실이다 — 판단에 쓴다.{guide_note}
 {axes}
 {core_note}
+""" + PUBLIC_PAGE + """
 
 고칠 점 — 시안마다 점수를 가장 많이 올릴 고침을 심각한 것부터 많아야 6개. 개수를 채우려 찾지 않는다 — 실제로 점수를 깎는 것만, 없으면 적게 낸다. 각 고침은 "[필수]"(통과를 막는 결함) 또는 "[권장]"(다듬기)으로 시작하고 하나의
 고침에는 하나의 일만 담는다. {fix_note}이 시안 안의 요소(화면의 어디인지)를 가리키고, 어느 기준 때문인지와 무엇을 이루어야 하는지를 쓴다
@@ -166,12 +182,17 @@ RANK_PROMPT = """너는 제품 디자인 팀의 시니어 디자인 디렉터다
 기준으로, 그 일을 위해 얼마나 숙련되게 디자인되었는지를 본다: 그 화면의 주된 일이 화면에서 이기는가, 초점과 위계, 정보를 한 번만 보이는 절제,
 상태 표현, 글자(한글 조판 포함)·여백·정렬·색의 체계, 아이콘·선·모서리의 일관성과 마감, 그 제품만의 성격. 화면이 잘렸거나 팝업이 덮은 것 자체로
 낮게 보지 않는다 — 보이는 부분의 완성도로 본다. 장식이 많다고, 어둡다고, 화려하다고 높게 보지 않는다. 덜 끝난 화면(색·글꼴이 없는 초안)은 낮게 본다.
+어떤 화면은 그림이 둘이다 — 첫 화면, 그리고 '전체'(사람이 스크롤해 내려가며 본 화면을 왼쪽 위부터 오른쪽으로, 줄을 바꿔 가며 차례로 줄여 놓은 한 장).
+전체가 있는 화면은 첫 화면 뒤에 무엇이 이어지는지(구획마다 달라지는 짜임, 그림, 맺음)까지 완성도로 본다 — 길다는 것만으로 높게 보지 않는다. 화면에 고정된 요소(머리줄·단추)가
+장마다 다시 보이는 것은 중복이 아니다.
+전체가 없는 화면은 보이는 것만으로 본다 (없는 부분을 짐작해 올리거나 깎지 않는다).
 
 <screens>
 {screens}
 </screens>
 
-결과는 마지막에 JSON 하나로만: {{"ranking": ["S?", "S?", ...], "why": "1등과 꼴찌를 가른 점 한 줄"}}
+결과는 마지막에 JSON 하나로만: {{"ranking": ["S?", "S?", ...], "why": "1등과 꼴찌를 가른 점 한 줄",
+"lacks": {{"S?": "위쪽 화면들과 견주어 이 화면에 가장 모자란 것 — 화면의 어디에 무엇이 (화면마다 한두 줄, 1등은 빈 글)"}}}}
 """
 
 
@@ -197,9 +218,13 @@ def rank_blind(settings, run_: dict, task: str, items: list[dict], bench: list[d
     real = [b for b in bench if (root / b["shot"]).is_file()]
     if not ours or len(real) < 2:
         return {"ok": False, "error": "견줄 실제 제품 화면이 둘 이상 있어야 순위를 매긴다", "cost_usd": 0}
-    pool = [("ours", x["label"], x["pc"]) for x in ours] + [("real", f"bench-{i + 1}", b["shot"]) for i, b in enumerate(real)]
+    def whole(x: dict) -> str | None:  # the page past its first screen, on one sheet — only when the toolkit made one
+        s = x.get("sheet")
+        return s if s and (root / s).is_file() else None
+    pool = ([("ours", x["label"], x["pc"], whole(x)) for x in ours]
+            + [("real", f"bench-{i + 1}", b["shot"], whole(b)) for i, b in enumerate(real)])
     if anchor and (root / anchor).is_file():
-        pool.append(("anchor", "anchor", anchor))
+        pool.append(("anchor", "anchor", anchor, None))
     rng = random.Random()
     blind_root = root / ".beom" / "design" / "rank"
     # Prepare shared parents once. Concurrent parent creation can fail with WinError 5.
@@ -220,32 +245,40 @@ def rank_blind(settings, run_: dict, task: str, items: list[dict], bench: list[d
             folder = Path(tmp)
             for n, it in names.items():
                 shutil.copyfile(root / it[2], folder / f"{n}.png")
-            lines = "\n".join(f"- {n}: {(folder / f'{n}.png').as_posix()}" for n in names)
+                if it[3]:
+                    shutil.copyfile(root / it[3], folder / f"{n}-whole.png")
+            lines = "\n".join(f"- {n}: {(folder / f'{n}.png').as_posix()}"
+                              + (f" (첫 화면) · 전체: {(folder / f'{n}-whole.png').as_posix()}" if it[3] else "") for n, it in names.items())
             out = review._run(settings, judge_run, RANK_PROMPT.format(screens=lines))
-        rank = None
+        rank, said = None, {}
         for j in _objects(out.get("text") or ""):
             if isinstance(j, dict) and isinstance(j.get("ranking"), list):
                 rank = [str(x).strip() for x in j["ranking"]]
+                said = j.get("lacks") if isinstance(j.get("lacks"), dict) else {}
                 break
         seen = list(dict.fromkeys(n for n in (rank or []) if n in names))
         if len(seen) < len(names):  # 화면을 다 줄 세우지 않은 답은 쓰지 않는다 (빠진 화면의 자리를 짐작하지 않는다)
-            return None, out.get("cost_usd", 0)
+            return None, out.get("cost_usd", 0), {}
         pos = {names[n][1]: i for i, n in enumerate(seen)}
         reals = [it[1] for it in pool if it[0] == "real"]
         if "anchor" in pos and any(pos["anchor"] < pos[r] for r in reals):
-            return "unreliable", out.get("cost_usd", 0)  # 덜 끝난 와이어프레임을 실제 제품보다 위에 둔 판정 — 믿지 않는다
+            return "unreliable", out.get("cost_usd", 0), {}  # 덜 끝난 와이어프레임을 실제 제품보다 위에 둔 판정 — 믿지 않는다
+        # what the judge found missing in our screens against the ones it put above them — the refine works on this, not only on
+        # the rubric's fixes (a look could clear every rubric fix and stay last in this ranking: nothing told it why)
+        lacking = {names[n][1]: " ".join(str(v).split()) for n, v in said.items()
+                   if n in names and names[n][0] == "ours" and str(v or "").strip()}
         got = {}
-        for kind, label, _p in pool:
+        for kind, label, _p, _w in pool:
             if kind != "ours" or label not in pos:
                 continue
             below = [r for r in reals if r in pos and pos[r] > pos[label]]
             got[label] = len(below) / max(1, len([r for r in reals if r in pos]))
-        return got, out.get("cost_usd", 0)
+        return got, out.get("cost_usd", 0), lacking
     with ThreadPoolExecutor(max_workers=shuffles) as ex:
         results = list(ex.map(one, range(shuffles)))
-    cost = sum(c for _, c in results)
-    runs = [g for g, _ in results if isinstance(g, dict)]
-    dropped = sum(1 for g, _ in results if g == "unreliable")
+    cost = sum(c for _, c, _l in results)
+    runs = [g for g, _, _l in results if isinstance(g, dict)]
+    dropped = sum(1 for g, _, _l in results if g == "unreliable")
     # 버린 판정이 절반을 넘으면 남은 것도 믿지 않는다 — 판정자가 기준 화면을 못 가려내는 상태다. Usable orderings must be a majority too:
     # a judge that timed out or ranked only some screens twice left one ordering, and one ordering carries the position bias the
     # shuffles are there to cancel (its spread read 0 — as if the judge had agreed with itself)
@@ -259,7 +292,14 @@ def rank_blind(settings, run_: dict, task: str, items: list[dict], bench: list[d
         if vals:
             standing[label] = round(sum(vals) / len(vals), 2)
             spread[label] = round(max(vals) - min(vals), 2)  # how far the same screen moved between orderings — the judge's own noise
-    return {"ok": True, "standing": standing, "spread": spread, "bench_n": len(real), "runs": len(runs), "dropped": dropped, "cost_usd": cost}
+    lacks: dict[str, list[str]] = {}
+    for g, _c, said in results:
+        if isinstance(g, dict):
+            for label, text in said.items():
+                if text not in lacks.setdefault(label, []):
+                    lacks[label].append(text)
+    return {"ok": True, "standing": standing, "spread": spread, "bench_n": len(real), "runs": len(runs), "dropped": dropped, "cost_usd": cost,
+            "lacks": lacks}
 
 
 def weak(look: dict, kind: str = "screen") -> list[str]:
@@ -333,6 +373,7 @@ def build_prompt(request: str, looks: list[dict], refs: list[dict], kind: str = 
                        + "\n".join(f"- bench-{i + 1} ({b.get('product') or b.get('url')}"
                                    + (f", {'같은 과업을 푸는 제품' if b.get('role') == 'task' else '과업은 달라도 마감으로 인정받은 제품'}" if b.get("role") else "")
                                    + f"): {b['shot']}"
+                                   + (f" (첫 화면) · 페이지 전체를 차례로 줄여 놓은 한 장: {b['sheet']}" if b.get("sheet") else "")
                                    + (f" — 리서처가 본 구성: {b['composition']}" if b.get("composition") else "")
                                    + (f"\n  툴킷이 같은 방법으로 잰 것 — {measured(b['variety'])}" if b.get("variety") else
                                       f"\n  툴킷이 재지 못함 ({b['variety_error']}) — 이 제품은 그림으로만 견준다" if b.get("variety_error") else "")

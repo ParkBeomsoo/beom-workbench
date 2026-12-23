@@ -991,6 +991,43 @@ NOW_JS = """(() => {
 })();"""
 
 
+# What a visitor does before reading a site that opens with something over it (a sign-up offer, a cookie notice): close it. A
+# reference page shot to its end with the offer left open showed the offer in all eleven frames and none of the page (2026-12-23).
+# Hidden: open dialogs, and fixed layers that span the viewport and lie on top of it (a fixed backdrop behind the content is the
+# page's own look and stays) — never one holding most of the page's text (an app's own shell) —
+# and fixed notices at an edge that speak of cookies or consent. A scroll lock the pop-up put on the page goes with it.
+UNCOVER_JS = r"""(() => {
+  const vw = innerWidth, vh = innerHeight, all = Math.max(1, (document.body.innerText || "").length), closed = [];
+  const vis = (e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && parseFloat(s.opacity || "1") > 0.05; };
+  const name = (e) => String(e.id || (e.className && e.className.baseVal !== undefined ? e.className.baseVal : e.className) || e.tagName).slice(0, 60);
+  const hide = (e) => { e.style.setProperty("display", "none", "important"); closed.push(name(e)); };
+  const fixed = [...document.querySelectorAll("body *")].filter((e) => getComputedStyle(e).position === "fixed" && vis(e));
+  const at = [0.2, 0.5, 0.8], onTop = (e) => {  // topmost at most of a 3 x 3 grid of points: over the page, not behind it
+    let n = 0;
+    for (const x of at) for (const y of at) { const hit = document.elementFromPoint(vw * x, vh * y); if (hit && e.contains(hit)) n++; }
+    return n > at.length * at.length / 2; };
+  const covers = fixed.filter((e) => { const r = e.getBoundingClientRect(); return r.width >= vw * 0.9 && r.height >= vh * 0.9 && onTop(e); });
+  const dialogs = [...document.querySelectorAll("dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]")].filter(vis);
+  for (const e of new Set([...covers, ...dialogs])) {
+    if ((e.innerText || "").length / all > 0.5) continue;
+    if (e.tagName === "DIALOG") { try { e.close(); } catch (x) {} }
+    hide(e);
+  }
+  for (const e of fixed) {
+    if (!vis(e)) continue;
+    const r = e.getBoundingClientRect();
+    if (r.height < vh * 0.6 && (r.top <= 1 || r.bottom >= vh - 1) && /cookie|consent|쿠키|개인정보.{0,12}동의/i.test(e.innerText || "")) hide(e);
+  }
+  if (closed.length) for (const el of [document.documentElement, document.body]) {
+    const s = getComputedStyle(el);
+    if (s.overflowY === "hidden") el.style.setProperty("overflow-y", "auto", "important");
+    if (el === document.body && s.position === "fixed") el.style.setProperty("position", "static", "important");
+  }
+  return JSON.stringify(closed);
+})()"""
+
+
 def partial(cur: dict, why: list[str]) -> None:
     """Mark a page result as not covering the whole page: partial=True and partial_why, one Korean line per part left out.
     A caller shows these lines — a clean result from part of a page must not read as the whole page being fine."""
@@ -1298,6 +1335,15 @@ def main() -> int:
             # every control seen and pressed — the untouched-controls gate reads these; a cut list hid controls past the cap
             cur["controls"] = {"seen": dict(cur["_seen"]), "used": sorted(cur.get("_used") or [])}
         w, h = int(p.get("width") or 1280), int(p.get("height") or 800)
+        unc = any(isinstance(a, dict) and a.get("uncover") for a in p.get("actions") or [])  # a visitor's closing of pop-ups (UNCOVER_JS)
+
+        def note_closed(raw):
+            try:
+                names = json.loads(raw) if isinstance(raw, str) else raw
+            except ValueError:
+                names = []
+            if isinstance(names, list) and names:
+                cur.setdefault("uncovered", []).extend(str(x) for x in names)
         real = max(h, int(res.get("height") or h)) if p.get("full_page", True) else h
         # 창 하나는 이 높이까지 (그래픽 버퍼 한계) — 더 긴 페이지는 조각 그림으로 이어 찍는다. scroll: 창을 화면 높이 그대로 두고 사람이
         # 스크롤하듯 한 화면씩 이어 찍는다 — 창을 페이지 높이로 늘리면 화면 높이에 맞춘 배치(100vh·고정 영역)가 늘어나고, 점검도 그 높이로 잰다
@@ -1326,6 +1372,10 @@ def main() -> int:
         def shoot():
             if idx != state["i"]:
                 return
+            if unc and not cur.get("_uncovered"):
+                # once more right before the first picture: an offer that opened while the page settled (after the action) covered it
+                cur["_uncovered"] = True
+                return view.page().runJavaScript(UNCOVER_JS, 0, lambda r: (note_closed(r), QTimer.singleShot(150, shoot)))
             if full < real and "_sb" not in cur:
                 # 창 높이 상한보다 긴 페이지만 스크롤바가 생겨 그 폭만큼 내용이 좁아졌다 (휴대폰 너비면 배치가 바뀐다) — 그 폭을 재어 창을
                 # 그만큼 넓히고 찍은 뒤 잘라 낸다. 내용 폭은 정한 너비 그대로다 (엔진의 스크롤바 끄기 설정은 이 엔진에서 듣지 않았다)
@@ -1416,9 +1466,19 @@ def main() -> int:
                             cur["_parts_done"] = True
                             return finish()
                         # at once — a page with scroll-behavior: smooth would still be moving when the slab is read
-                        view.page().runJavaScript("(() => { try { window.scrollTo({ left: 0, top: %d, behavior: 'instant' }); } catch (e) { window.scrollTo(0, %d); } "
-                                                  "return window.scrollY; })()" % (top, top), 0,
-                                                  lambda at: QTimer.singleShot(200, lambda: settle(lambda: grab_slab(top, int(at or 0)))))
+                        # uncover: an offer that opened while the visitor read on is closed before the next frame too
+                        def scrolled(raw):
+                            if idx != state["i"]:
+                                return
+                            try:
+                                got = json.loads(raw) if isinstance(raw, str) else {}
+                            except ValueError:
+                                got = {}
+                            note_closed(got.get("closed"))
+                            QTimer.singleShot(200, lambda: settle(lambda: grab_slab(top, int(got.get("at") or 0))))
+                        view.page().runJavaScript("(() => { const c = %s; try { window.scrollTo({ left: 0, top: %d, behavior: 'instant' }); } "
+                                                  "catch (e) { window.scrollTo(0, %d); } return JSON.stringify({ at: window.scrollY, closed: c }); })()"
+                                                  % (UNCOVER_JS if unc else "'[]'", top, top), 0, scrolled)
 
                     def grab_slab(top, at):
                         if idx != state["i"]:
@@ -1715,6 +1775,17 @@ def main() -> int:
 
         if set(a) <= {"wait_ms"}:
             after("")
+        elif a.get("uncover"):  # close what opened over the page, as a visitor would — the result names what was closed
+            def uncovered(raw):
+                if idx == state["i"]:
+                    try:
+                        names = json.loads(raw) if isinstance(raw, str) else []
+                    except ValueError:
+                        names = []
+                    if isinstance(names, list):
+                        state["cur"].setdefault("uncovered", []).extend(str(x) for x in names)
+                after("")
+            view.page().runJavaScript(UNCOVER_JS, 0, uncovered)
         elif a.get("reload"):  # 새로고침 — 같은 브라우저 저장소(localStorage·쿠키)를 둔 채 다시 연다. 저장이 남는지를 실제로 본다
             def reloaded(ok):
                 try:

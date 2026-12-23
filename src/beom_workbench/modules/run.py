@@ -7073,10 +7073,12 @@ def _public_url(url: str) -> bool:
 
 
 @mcp.tool()
-def wb_design_refs(urls: list[str], mobile: bool = False) -> dict:
+def wb_design_refs(urls: list[str], mobile: bool = False, whole: bool = False) -> dict:
     """참고 화면 찍기 — 같은 분야에서 좋은 평을 받는 서비스의 화면, 또는 만들 결과물(영상·이미지·소리 콘텐츠)이 겨룰 잘 되는 실제 예
     (검색 결과·대표 작품 페이지)를 찍어 .beom/refs/ 에 남긴다 (최대 4개). 결과의 shot 을 직접 열어 본다 — 화면이면 색 분위기·글꼴·사진/
     그림 쓰는 법·배치를, 결과물이면 그 품질(화질·장면의 정교함·분량·목록에서 보이는 첫인상)을 뽑아 우리 결과(wb_media_look)와 견준다. 베끼지 않고 원리만.
+    whole=true: 페이지를 끝까지 찍는다 (소개 페이지처럼 첫 화면 아래가 중요한 것) — shot 은 첫 화면, whole 은 스크롤해 내려가며 본 화면을 차례로
+    줄여 놓은 한 장, 가까이 볼 조각은 parts.
     바깥 사이트에 접속하는 일이라 웹 권한 규칙을 따른다 (묻기면 사용자에게 한 번 묻는다). 화면은 쿠키·저장소 없이 새로 연다."""
     from beom_workbench.common.response import ToolError
     from beom_workbench.core import screens
@@ -7118,8 +7120,13 @@ def wb_design_refs(urls: list[str], mobile: bool = False) -> dict:
     for u in picks:
         name = re.sub(r"[^\w-]+", "_", re.sub(r"^https?://", "", u)).strip("_")[:60] + ("-mobile" if mobile else "")
         w, h = (screens.MOBILE[0], screens.MOBILE[1]) if mobile else (screens.DESKTOP[0], 900)  # 점검 폭은 한 곳(screens)에서
-        pages.append({"url": u, "out": str(out_dir / f"{name}.png"), "width": w, "height": h, "wait_ms": 2500, "full_page": False, "dump": True,
-                      "timeout_ms": 30000})
+        for old in out_dir.glob(f"{name}-*.png") if whole else ():  # frames of an earlier, longer capture of this page
+            if re.fullmatch(re.escape(name) + r"-(part\d+|sheet)", old.stem):
+                old.unlink(missing_ok=True)
+        pages.append({"url": u, "out": str(out_dir / f"{name}.png"), "width": w, "height": h, "wait_ms": 2500, "dump": True,
+                      # whole: one screen at a time down to the end, as a visitor scrolls (app/shot.py parts) — else the first screen only
+                      # a visitor closes the offer or cookie notice a site opens with — left open, it is all a frame shows
+                      **({"parts": True, "scroll": True} if whole else {"full_page": False}), "actions": [{"uncover": True}], "timeout_ms": 30000})
     try:
         got = screens.capture(pages)
     except ToolError as e:
@@ -7138,7 +7145,11 @@ def wb_design_refs(urls: list[str], mobile: bool = False) -> dict:
             errors = ["참고 화면의 내용이 표시되지 않았습니다"]
             shot = None
         store = bool(shot) and _store_listing(url)
+        frames = screens.parts_of(Path(shot)) if shot and whole else []
+        sheet = screens.page_sheet(Path(shot), frames) if frames else None
         shots.append({"url": url, "ok": bool(shot) and not store, "shot": shot, "title": result.get("title"), "errors": errors,
+                      **({"whole": str(sheet), "parts": [str(f) for f in frames]} if sheet else {}),
+                      **({"closed": result["uncovered"]} if result.get("uncovered") else {}),
                       **({"not_ui": STORE_NOTE} if store else {})})
     captured = [shot for shot in shots if shot["shot"] and not shot.get("not_ui")]
     if not captured:

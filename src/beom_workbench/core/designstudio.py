@@ -35,6 +35,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from beom_workbench.core import designparts, imagegen
+from beom_workbench.core.designreview import PUBLIC_PAGE
 from beom_workbench.common import jsonlines
 
 EXPLORE = 4       # 브랜드 방향 수
@@ -268,17 +269,26 @@ def _image_rule(settings) -> str:
     showed both sides: pages with no picture lost to every real site, and stock-looking photos of a real office cost its trust."""
     honest = ("그림은 사실처럼 보이는 거짓을 만들지 않는다 — 실제로 있는 가게·사무실·상품·사람(고객·직원·후기 얼굴)을 찍은 사진인 척하는 그림은 "
               "넣지 않는다. 그런 사진이 들어갈 자리는 비율이 맞는 자리 표시로 두고 무엇을 찍어 넣을지 적는다. 화면 속 제품 UI 는 그림이 아니라 "
-              "HTML 로 만들고, 로고와 글자는 그림에 맡기지 않는다.")
+              "HTML 로 만들고 (실제 제품처럼 보이게 — 도형 몇 개로 줄인 도식은 제품을 보여 주지 못한다), 로고와 글자는 그림에 맡기지 않는다.")
     if not imagegen.installed(settings):
         return honest + " 이 PC 에는 그림 생성기가 없다 — 그림은 인라인 SVG·CSS 로 만들 수 있는 것만 쓴다."
     return ("그림은 mcp__beom-workbench__wb_design_image(prompt, file, width, height) 로 만든다 (이 PC 에서 만든다 — 무료, 한 장에 2분 안쪽, 다른 작업이 그래픽 카드를 쓰면 그 작업이 끝날 때까지 기다린다 — 쓸 자리와 그림을 모두 정한 뒤 한 번에 함께 주문해 한 차례에 이어 만들게 한다). "
             "이 브랜드의 세계에 있는 장면·재료·물건을 그리고, 그림체 하나를 정해 화면 끝까지 지킨다. 업무 화면·대시보드에는 장식 그림을 넣지 "
-            "않는다 — 소개 페이지의 첫 화면, 빈 상태처럼 그림이 할 일이 있는 곳에만. 뜻을 글자 그대로 옮긴 흔한 비유 그림은 "
-            "쓰지 않는다. 받은 그림은 Read 로 열어 모양이 어긋난 곳이 없는지, 색이 바탕과 맞는지 보고, 어긋나면 prompt 를 고쳐 다시 만든다. " + honest)
+            "않는다 — 빈 상태처럼 그림이 할 일이 있는 곳에만. 공개 페이지는 다르다: 첫 화면만이 아니라 구획마다 그림이 맡을 일(무엇을 받는지, "
+            "어떻게 진행되는지, 이 분야의 세계)을 정해 페이지 끝까지 가져간다 — 브랜드 보드에서 만든 그림을 화면에서 버리지 않는다. 뜻을 글자 "
+            "그대로 옮긴 흔한 비유 그림은 쓰지 않는다. 받은 그림은 Read 로 열어 모양이 어긋난 곳이 없는지, 색이 바탕과 맞는지 보고, 어긋나면 prompt 를 고쳐 다시 만든다. " + honest)
 
 
 # What a visitor meets while scrolling — checked frame by frame. Defects the first full-page look missed in the bench (12 pages): a
 # pinned scene that leaves empty screens, a section shown twice, questions with no answer, controls that do nothing, invented specifics
+# The step that moved pages from last to first beside real sites in the bench (blind three-way rank, four briefs: 2.6 -> 1.25): look at
+# the real pages whole, name what they have that ours lacks and what reads machine-made, then close that gap inside our own concept
+ART_DIRECT = ("견줄 화면에 '페이지 전체' 그림이 있으면 그것부터 끝까지 본다 (가까이 볼 곳은 그 그림 옆의 …-partN.png 조각), 그다음 내 화면을 끝까지 "
+              "본다. 아트 디렉터로서 두 가지를 적는다 — 실제 페이지에는 있고 내 화면에는 없는 것(그림과 그 쓰임, 글자 크기의 폭과 대비, 구획마다 "
+              "달라지는 짜임과 리듬, 브랜드가 드러나는 방식, 여는 법과 맺는 법, 밀도와 마감), 그리고 내 화면에서 기계가 만든 티가 나는 것. 그 차이를 "
+              "메운다: 그들의 배치·브랜드·문구·주장은 옮기지 않고, 이 시안의 개념과 세계를 지킨 채 실제 페이지의 마감까지 끌어올린다 (개념이 "
+              "나타나는 모습을 구획마다 바꾸고, 자리를 주고, 그림과 맺음까지 가져간다). 더 매끈해졌지만 어느 회사 것이어도 되는 화면은 더 나쁘다.")
+
 FRAME_CHECK = ("찍은 그림은 parts 까지 PC·휴대폰 모두 열어 한 장씩 본다 (사람이 스크롤하며 보는 순서다 — 고정된 요소가 여러 장에 보이는 것은 중복이 "
                "아니다): 비었거나 거의 빈 화면, 겹치거나 잘린 글, 끝까지 가지 않는 스크롤 연출, 두 번 나오는 구획·단추, 답이 없는 질문·눌러도 아무 "
                "일 없는 조작, brief 에 없는 숫자·이름·기능. 스크롤로 움직이는 연출은 내용을 앞으로 보내는 곳 하나까지만 — 빨리 넘기거나 "
@@ -358,6 +368,7 @@ STRUCTURE_PROMPT = ROLE + """
 {skill_line}1. 정한다: 이 화면에서 사용자가 하러 오는 일(핵심 과업) 하나, 보조 과업 둘셋, 화면에 놓을 정보의 우선순위. 기능 목록이나 데이터의
    필드 순서가 아니라 사용자가 하는 일에서 시작한다. 정보 하나는 한 번, 한 방식으로만 보인다. 자주 하는 일일수록 동작이 적어야 한다 —
    단계 하나하나가 정말 필요한지 따진다.
+   """ + PUBLIC_PAGE + """ 공개 페이지면 초안도 끝까지 그린다 — 구획의 차례와 각 구획이 푸는 물음까지가 구조다.
 2. 구조가 서로 다른 초안 {n}개 — struct-1.html … struct-{n}.html. '서로 다르다'는 핵심 과업을 푸는 방식(무엇을 어디에 어떤 순서로
    놓고 어떻게 다음 행동으로 가는가)이 다르다는 뜻이다 — 같은 배치의 변형이 아니다. 실제에 가까운 문구·숫자로 채운다 (brief 의 것).
    내용에 딸린 그림(사용자 데이터의 사진·이미지)이 있는 제품이면 그 자리와 크기도 구조의 일부로 정한다 (회색 상자로).
@@ -389,6 +400,9 @@ BENCH_PROMPT = """너는 제품 디자인 팀의 디자인 리서처다. 디자�
    (나)로 채운다 (실험: 공개 데모를 찾아 30여 곳을 찍느라 12분이 걸려 나머지 디자이너가 기다렸다).
 3. 새로 찾은 제품은 실제 사용 화면 — 과업을 하는 화면에 실제 데이터가 든 것 — 이 보이는 주소를 mcp__beom-workbench__wb_design_refs(urls=[...]) 로 찍는다.
    제품 소개 페이지의 큰 광고 그림·문구, 로그인·가입 화면, 배경 그림 위에 앱 창을 얹은 홍보용 연출은 견줄 화면이 아니다.
+   만들 것이 공개 페이지(소개·가게·행사·작업 모음)면 반대다 — 같은 분야에서 실제로 쓰이는 공개 페이지가 (가)이고, 앱 안의 화면은 견주지 않는다.
+   공개 페이지는 wb_design_refs(urls=[...], whole=true) 로 끝까지 찍는다 — 결과의 whole(페이지 전체를 차례로 줄여 놓은 한 장)을 열어, 첫 화면
+   뒤에 무엇을 이어 놓았는지(구획마다 달라지는 짜임, 그림의 쓰임, 맺음)까지 5번의 구성에 적는다. bench 의 shot 은 그대로 첫 화면 그림이다.
 4. 찍힌 그림을 Read 로 열어 확인한다 — 실제 제품 화면이 알아볼 만큼 크게, 잘리지 않고 보이지 않으면 버리고 다른 것을 찾는다. 해상도가 낮거나 일부만
    잘린 그림도 버린다 (이런 그림이 잣대가 되면 시안이 실제보다 높아 보인다).
 5. 남긴 화면마다 이 제품이 어떻게 구성했는지 적는다 — 무엇을 어디에 얼마나 크게 두었나, 정보의 밀도, 부품과 상태 표현, 마감에서 잘한 점.
@@ -437,13 +451,14 @@ SCREEN_PROMPT = ROLE + """
    요소마다 무엇을 알려 주는지 답할 수 있어야 남긴다. 색 하나에는 의미 하나. 글자 크기·선·모서리·그림자는 정해 둔 단계만 쓴다 (툴킷이 가짓수를 잰다).
    구획은 여백과 바탕의 톤으로 먼저 나누고 선은 그것으로 안 될 때만 — 툴킷이 테두리 두른 상자 수를 실제 제품과 같은 방법으로 잰다.
    상태마다 보일 것과 안 보일 것을 정한다.
+   """ + PUBLIC_PAGE + """
    실제 내용으로 디자인한다 — 실제 문구·숫자, 그리고 이 제품이 실제로 보여 줄 내용에 딸린 그림(사용자 데이터의 사진·이미지)은 실제 제품이
    그것을 얻는 곳(사용자가 넣는 것·공개 자료)에서 온 실제 그림으로 넣고, 그 그림이 없을 때의 모습도 정한다. 내용이 빠져 글자와 선만 남은
    화면은 실제 제품 옆에서 버티지 못한다 (툴킷이 그림이 차지한 면적을 잰다). 장식·아이콘은 인라인 SVG 한 벌.
    {image_rule} 브랜드 보드의 그림(img/ 폴더)은 맞으면 그대로 다시 쓴다.
 3. mcp__beom-workbench__wb_screen_shot(files=[".beom/design/{stem}.html"], both=true, measure=true) 한 번으로 PC·휴대폰을 찍고 툴킷이
    잰 것(measured — 리뷰어가 보는 것과 같은 사실)을 받는다. 그림을 직접 보고 다듬는다 — 견줄 화면이 있으면 그것과 나란히 보고 마감이
-   모자란 곳을 찾고, 잰 것에 걸린 것은 리뷰 전에 고친다. """ + FRAME_CHECK + " " + SELF_CHECK + """
+   모자란 곳을 찾고, 잰 것에 걸린 것은 리뷰 전에 고친다. """ + ART_DIRECT + " " + FRAME_CHECK + " " + SELF_CHECK + """
 마지막에 JSON 하나로만: {{"file": "{stem}.html", "system": "{stem}-system.css", "name": "{name}"}}
 """
 
@@ -466,7 +481,7 @@ REFINE_PROMPT = ROLE + """
 고칠 것이 brief 가 보이라고 한 내용을 지우게 되면 지우지 않는다 — brief 가 우선한다. 그 내용을 한 단위로 묶거나 무게를 나누어 지적을 푼다.
 고칠 것을 모두 반영하고, mcp__beom-workbench__wb_screen_shot(files=[".beom/design/{stem}.html"], both=true, measure=true) 한 번으로
 PC·휴대폰을 찍고 툴킷이 잰 것을 받아, 직접 보고 지적이 실제로 풀렸는지·새 문제가 없는지 확인한다 (""" + SELF_CHECK + """).
-""" + FRAME_CHECK + """ 고침은 이 시안의 브랜드 개념 안에서 한다 — 지적을 풀려고 개념을 걷어 내 흔한 모습으로 돌아가면 다른 시안과 구분되지 않는다.
+""" + ART_DIRECT + " " + FRAME_CHECK + """ 고침은 이 시안의 브랜드 개념 안에서 한다 — 지적을 풀려고 개념을 걷어 내 흔한 모습으로 돌아가면 다른 시안과 구분되지 않는다.
 고치지 않은 고칠 점이 있으면 (brief 와 부딪히거나, 고치면 더 나빠진다고 본 것) declined 에 그 까닭과 함께 적는다 — 다음 리뷰가 그 까닭을 본다.
 마지막에 JSON 하나로만: {{"file": "{stem}.html", "declined": [{{"fix": "고치지 않은 고칠 점", "why": "까닭"}}]}}
 """
@@ -1138,22 +1153,44 @@ def _library_add(settings, root: Path, bench: list[dict]) -> int:
         keys = _product_keys(b)
         for old in [x for x in items if keys & _product_keys(x)]:
             items.remove(old)
-            (lib / str(old["file"])).unlink(missing_ok=True)
+            for f in filter(None, (old["file"], old.get("sheet"))):
+                (lib / str(f)).unlink(missing_ok=True)
         lib.mkdir(parents=True, exist_ok=True)
         name = f"{digest}{src.suffix.lower() or '.png'}"
         (lib / name).write_bytes(data)
-        items.append({"product": b.get("product") or "", "url": b.get("url") or "", "file": name, "sha": digest, "added": time.time()})
+        entry = {"product": b.get("product") or "", "url": b.get("url") or "", "file": name, "sha": digest, "added": time.time()}
+        if b.get("sheet"):  # the page past its first screen — a later run ranks whole pages against whole pages
+            try:
+                shutil.copyfile(root / b["sheet"], lib / f"{digest}-sheet.png")
+                entry["sheet"] = f"{digest}-sheet.png"
+            except OSError:
+                pass
+        items.append(entry)
         added += 1
     if not added:
         return 0
     items.sort(key=lambda x: x.get("added") or 0)
     for old in items[:-LIBRARY_MAX]:
-        (lib / str(old["file"])).unlink(missing_ok=True)
+        for f in filter(None, (old["file"], old.get("sheet"))):
+            (lib / str(f)).unlink(missing_ok=True)
     items = items[-LIBRARY_MAX:]
     tmp = lib / "index.json.tmp"
     tmp.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(lib / "index.json")
     return added
+
+
+RANK_LACK = "이름을 가리고 실제 제품과 섞어 줄 세운 판정자가 이 화면에 모자라다고 본 것 —"
+
+
+def _sheet_of(root: Path, shot: str) -> str | None:
+    """The whole-page sheet of a picture under the target folder (screens.page_sheet), as a path from that folder; None for one screen."""
+    from beom_workbench.core import screens
+    try:
+        sheet = screens.page_sheet(root / shot)
+        return sheet.relative_to(root).as_posix() if sheet else None
+    except (OSError, ValueError):
+        return None
 
 
 def _rank_pool(settings, root: Path, work: Path, bench: list[dict], seed: str, n: int = RANK_POOL) -> list[dict]:
@@ -1179,7 +1216,14 @@ def _rank_pool(settings, root: Path, work: Path, bench: list[dict], seed: str, n
         except OSError:
             continue
         taken |= keys
-        pool.append({"product": x.get("product") or "", "url": x.get("url") or "", "shot": dest.relative_to(root).as_posix(), "library": True})
+        item = {"product": x.get("product") or "", "url": x.get("url") or "", "shot": dest.relative_to(root).as_posix(), "library": True}
+        if x.get("sheet"):
+            try:
+                shutil.copyfile(lib / str(x["sheet"]), dest.with_name(str(x["sheet"])))
+                item["sheet"] = dest.with_name(str(x["sheet"])).relative_to(root).as_posix()
+            except OSError:
+                pass
+        pool.append(item)
     return pool
 
 
@@ -1313,6 +1357,10 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
                             # 다시 열어 잴 주소는 툴킷이 찍은 기록에 있는 것만 — 디자이너가 적은 아무 주소나 브라우저로 열지 않는다
                             "url": url if url in captured else "", "shot": rel,
                             "composition": " ".join(str(b.get("composition") or "").split())[:400], "why": str(b.get("why") or "")[:200]})
+        for g in got:  # a page shot to its end (wb_design_refs whole=true) — its sheet goes to designers, reviewer and the blind rank
+            sheet = _sheet_of(root, g["shot"])
+            if sheet:
+                g["sheet"] = sheet
         _measure_bench(work, got[:6])
         return {**res, "bench": got[:6]}
 
@@ -1340,7 +1388,8 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
     note("bench", products=[b["product"] for b in bench], shots=[b["shot"] for b in bench], took=_took([bn]), **({"error": bn.get("error")} if not bench else {}))
     def render_bench() -> str:
         lines = "\n".join(f"- {b['product']}" + (f" ({'같은 과업을 푸는 제품' if b.get('role') == 'task' else '마감 본보기'})" if b.get("role") else "")
-                          + f": {(root / b['shot']).as_posix()} — {b['composition']}"
+                          + f": {(root / b['shot']).as_posix()}"
+                          + (f" (첫 화면) · 페이지 전체: {(root / b['sheet']).as_posix()}" if b.get("sheet") else "") + f" — {b['composition']}"
                           + (f"\n  툴킷이 잰 것 — {designreview.measured(b['variety'])}" if b.get("variety") else "") for b in bench)
         return BENCH_BLOCK.format(lines=lines) if bench else ""
     bench_block = render_bench()
@@ -1489,6 +1538,11 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
         ranked_now = rank_round(rnd, [c for c in chosen if c["stem"] in by])
         for c in chosen:
             if c["stem"] in by:
+                # below the bar in the blind rank: the judge's own words on what the look lacks are what must be fixed — the rubric's
+                # list alone left a look that cleared it still last among real products, with nothing saying why
+                said = [] if designreview.passed(c) else [f"[필수] {RANK_LACK} {x}" for x in c.get("rank_lacks") or []]
+                if said:
+                    c["fixes"], c["review_fixes"] = c["fixes"] + said, c["review_fixes"] + said
                 keep_if_best(c, rnd)
         note("review", round=rnd, scores=[(c["stem"], c["overall"], designreview.weak(c), len(_blocking(c.get("lint")))) for c in chosen],
              why=_why([{**by[c["stem"]], "label": c["stem"]} for c in chosen if c["stem"] in by]),
@@ -1518,11 +1572,16 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
         nonlocal cost
         if len(pool) < RANK_MIN or not looks:
             return {}
-        items = [{"label": c["stem"], "pc": f".beom/design/shots/screen{rnd}-{c['stem']}.png"} for c in looks]
+        def item(label: str, n: int, stem: str) -> dict:
+            pc = f".beom/design/shots/screen{n}-{stem}.png"
+            sheet = _sheet_of(root, pc)  # a look longer than one screen is ranked as the whole page — what follows the first screen counts
+            return {"label": label, "pc": pc, **({"sheet": sheet} if sheet else {})}
+        items = [item(c["stem"], rnd, c["stem"]) for c in looks]
         for c in looks:
+            c.pop("rank_lacks", None)
             b = c.get("best")
             if b and b["round"] != rnd:
-                items.append({"label": f"{c['stem']}@r{b['round']}", "pc": f".beom/design/shots/screen{b['round']}-{c['stem']}.png"})
+                items.append(item(f"{c['stem']}@r{b['round']}", b["round"], c["stem"]))
         # 기준 화면 — 이번 시안에서 스타일을 걷어 낸 판(브라우저 기본 모습)은 덜 끝난 화면이 분명하다. 판정자가 이것을 실제 제품보다 위에
         # 두면 그 순위는 버린다 (구조 초안의 흑백 와이어프레임은 이미 정돈된 화면이라 일부 실제 제품보다 낫게 보여 기준이 되지 못했다)
         anchor = _unstyled_shot(root, work / f"{looks[0]['stem']}.html")
@@ -1535,6 +1594,7 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
         for c in looks:
             if c["stem"] in got:
                 c.update(standing=got[c["stem"]], spread=spread.get(c["stem"], 0), bench_n=rk["bench_n"])
+                c["rank_lacks"] = list((rk.get("lacks") or {}).get(c["stem"]) or [])
             b = c.get("best")
             key = f"{c['stem']}@r{b['round']}" if b else ""
             if b and key in got:  # 앞 판도 같은 순위에서 다시 잰 값으로 — 다른 순위의 값과 섞어 견주지 않는다

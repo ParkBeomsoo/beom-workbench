@@ -14,6 +14,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -203,6 +204,61 @@ _LIST_NAMES = {"contrast": "대비 부족", "tiny_targets": "누르기 너무 �
                "broken_wrap": "한두 글자씩 줄바꿈", "overlap": "겹친 단추", "small_text": "너무 작은 글자", "control_border": "흐린 입력칸 경계",
                "focus_hidden": "보이지 않는 포커스", "placeholder": "흐린 안내 글자", "name_mismatch": "보이는 글자와 다른 이름",
                "unlabeled": "이름 없는 입력칸", "nameless": "이름 없는 단추·링크", "button_mismatch": "같은 버튼의 다른 글자"}
+
+
+SHEET_COLS = 4     # frames in one row of a page sheet (layout only — every frame of the page is on the sheet)
+SHEET_FRAME = 480  # width of one frame on the sheet, px
+
+
+def parts_of(shot: Path) -> list[Path]:
+    """The frames shot of this page top to bottom (…-partN.png beside the picture, see app/shot.py), in scroll order."""
+    got = []
+    for f in shot.parent.glob("*-part*.png"):
+        m = re.fullmatch(re.escape(shot.stem) + r"-part(\d+)", f.stem)
+        if m:
+            got.append((int(m.group(1)), f))
+    return [f for _, f in sorted(got)]
+
+
+def page_sheet(shot: Path, parts: list[Path] | None = None) -> Path | None:
+    """A whole page on one picture: its frames scaled down and laid left to right, row after row, on grey (so a frame's edge is not read
+    as part of the page). For whoever must weigh the page past its first screen — a judge ranking it beside other pages, a designer
+    studying a real site — without opening every frame. None when the page is one screen, or this process cannot draw pictures."""
+    parts = parts_of(shot) if parts is None else parts
+    if len(parts) < 2:
+        return None
+    try:
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QColor, QImage, QPainter
+    except ImportError:
+        return None
+    out = shot.with_name(f"{shot.stem}-sheet.png")
+    try:
+        if out.is_file() and out.stat().st_mtime >= max(p.stat().st_mtime for p in parts):
+            return out
+    except OSError:
+        pass
+    frames = []
+    for p in parts:
+        im = QImage(str(p))
+        if not im.isNull():
+            frames.append(im.scaledToWidth(min(SHEET_FRAME, im.width()), Qt.TransformationMode.SmoothTransformation))
+    if len(frames) < 2:
+        return None
+    gap, cols = 10, min(SHEET_COLS, len(frames))
+    cell = max(f.width() for f in frames)
+    rows = [frames[i:i + cols] for i in range(0, len(frames), cols)]
+    heights = [max(f.height() for f in row) for row in rows]
+    sheet = QImage(cols * cell + (cols + 1) * gap, sum(heights) + (len(rows) + 1) * gap, QImage.Format.Format_RGB32)
+    sheet.fill(QColor(128, 128, 128))
+    painter = QPainter(sheet)
+    y = gap
+    for row, h in zip(rows, heights):
+        for i, f in enumerate(row):
+            painter.drawImage(gap + i * (cell + gap), y, f)
+        y += h + gap
+    painter.end()
+    return out if sheet.save(str(out)) else None
 
 
 def coverage_notes(r: dict) -> list[str]:
