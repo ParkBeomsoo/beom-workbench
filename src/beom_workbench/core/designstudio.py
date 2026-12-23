@@ -273,7 +273,11 @@ def _image_rule(settings) -> str:
     if not imagegen.installed(settings):
         return honest + " 이 PC 에는 그림 생성기가 없다 — 그림은 인라인 SVG·CSS 로 만들 수 있는 것만 쓴다."
     return ("그림은 mcp__beom-workbench__wb_design_image(prompt, file, width, height) 로 만든다 (이 PC 에서 만든다 — 무료, 한 장에 2분 안쪽, 다른 작업이 그래픽 카드를 쓰면 그 작업이 끝날 때까지 기다린다 — 쓸 자리와 그림을 모두 정한 뒤 한 번에 함께 주문해 한 차례에 이어 만들게 한다). "
-            "이 브랜드의 세계에 있는 장면·재료·물건을 그리고, 그림체 하나를 정해 화면 끝까지 지킨다. 업무 화면·대시보드에는 장식 그림을 넣지 "
+            "이 브랜드의 세계에 있는 장면·재료·물건을 그리고, 그림체 하나를 정해 화면 끝까지 지킨다. 그림은 한 벌이다 — 만든 그림과 코드로 그린 "
+            "도형·아이콘·도식이 한 화면에서 같은 손으로 읽혀야 한다 (사진 같은 그림 옆에 납작한 도형 그림을 섞으면 둘 다 빌려 온 것으로 보인다 — "
+            "한쪽으로 정하거나, 색·선·질감을 둘이 함께 쓰게 한다). 여러 그림에 다시 나오는 물건·사람은 같은 것으로 보여야 한다: prompt 마다 그 "
+            "생김새(모양·색·재질)를 같은 말로 적고, 받은 그림들을 나란히 열어 견준 뒤 다르면 다시 만들거나 그 물건을 한 그림에만 둔다 "
+            "(실험: 이름을 가린 비교의 판정자들이 화풍이 섞인 것과 같은 물건이 장면마다 다르게 그려진 것을 기계가 만든 티로 거듭 짚었다). 업무 화면·대시보드에는 장식 그림을 넣지 "
             "않는다 — 빈 상태처럼 그림이 할 일이 있는 곳에만. 공개 페이지는 다르다: 첫 화면만이 아니라 구획마다 그림이 맡을 일(무엇을 받는지, "
             "어떻게 진행되는지, 이 분야의 세계)을 정해 페이지 끝까지 가져간다 — 브랜드 보드에서 만든 그림을 화면에서 버리지 않는다. 뜻을 글자 "
             "그대로 옮긴 흔한 비유 그림은 쓰지 않는다. 받은 그림은 Read 로 열어 모양이 어긋난 곳이 없는지, 색이 바탕과 맞는지 보고, 어긋나면 prompt 를 고쳐 다시 만든다. " + honest)
@@ -283,6 +287,8 @@ def _image_rule(settings) -> str:
 # pinned scene that leaves empty screens, a section shown twice, questions with no answer, controls that do nothing, invented specifics
 # The step that moved pages from last to first beside real sites in the bench (blind three-way rank, four briefs: 2.6 -> 1.25): look at
 # the real pages whole, name what they have that ours lacks and what reads machine-made, then close that gap inside our own concept
+RANK_LACK = "[견줌] 이름을 가리고 실제 제품과 나란히 놓고 본 판정자가 이 시안에서 모자라다고 본 것 —"
+
 ART_DIRECT = ("견줄 화면에 '페이지 전체' 그림이 있으면 그것부터 끝까지 본다 (가까이 볼 곳은 그 그림 옆의 …-partN.png 조각), 그다음 내 화면을 끝까지 "
               "본다. 아트 디렉터로서 두 가지를 적는다 — 실제 페이지에는 있고 내 화면에는 없는 것(그림과 그 쓰임, 글자 크기의 폭과 대비, 구획마다 "
               "달라지는 짜임과 리듬, 브랜드가 드러나는 방식, 여는 법과 맺는 법, 밀도와 마감), 그리고 내 화면에서 기계가 만든 티가 나는 것. 그 차이를 "
@@ -403,6 +409,10 @@ BENCH_PROMPT = """너는 제품 디자인 팀의 디자인 리서처다. 디자�
    만들 것이 공개 페이지(소개·가게·행사·작업 모음)면 반대다 — 같은 분야에서 실제로 쓰이는 공개 페이지가 (가)이고, 앱 안의 화면은 견주지 않는다.
    공개 페이지는 wb_design_refs(urls=[...], whole=true) 로 끝까지 찍는다 — 결과의 whole(페이지 전체를 차례로 줄여 놓은 한 장)을 열어, 첫 화면
    뒤에 무엇을 이어 놓았는지(구획마다 달라지는 짜임, 그림의 쓰임, 맺음)까지 5번의 구성에 적는다. bench 의 shot 은 그대로 첫 화면 그림이다.
+   공개 페이지는 같은 분야의 실제 페이지를 이미 찍은 것까지 모두 {rank_min}곳 모은다 (2번의 '두세 개면 더 찾지 않는다'와 '{n}개'는 일하는 화면의
+   기준이다) — 시안을 이름을 가리고 실제 페이지와 섞어 줄 세우는 비교는 실제 페이지가 그만큼 있어야 매겨지고, 그 비교가 없으면 실제보다
+   뒤처진 시안이 고칠 것 없이 나간다 (실험: 리뷰에서 필수 고칠 점이 없던 시안이 실제 두 곳 옆에서 두 번 다 꼴찌였다). 공개 페이지는 로그인
+   뒤에 있지 않아 찾기 쉽다 — 4번에서 버린 것은 세지 않고, 5번의 구성은 잣대로 삼을 두세 곳만 자세히, 나머지는 한 줄로 적는다.
 4. 찍힌 그림을 Read 로 열어 확인한다 — 실제 제품 화면이 알아볼 만큼 크게, 잘리지 않고 보이지 않으면 버리고 다른 것을 찾는다. 해상도가 낮거나 일부만
    잘린 그림도 버린다 (이런 그림이 잣대가 되면 시안이 실제보다 높아 보인다).
 5. 남긴 화면마다 이 제품이 어떻게 구성했는지 적는다 — 무엇을 어디에 얼마나 크게 두었나, 정보의 밀도, 부품과 상태 표현, 마감에서 잘한 점.
@@ -1478,7 +1488,7 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
     def benchmarks() -> dict:
         if not web:
             return {"bench": [], "cost_usd": 0, "error": "웹 접속을 허락하지 않아 견줄 화면 없이 진행"}
-        res = _run_designer(settings, run, work, BENCH_PROMPT.format(brief=brief, n=BENCH, have=_have_block(root, refs)), BENCH_TOOLS)
+        res = _run_designer(settings, run, work, BENCH_PROMPT.format(brief=brief, n=BENCH, rank_min=RANK_MIN, have=_have_block(root, refs)), BENCH_TOOLS)
         # 참고 화면(refs)도 툴킷이 찍은 것이다 (그림이 있다) — 그 주소를 버리면 모음에 주소 없이 쌓여, 같은 제품이 이름만 달리
         # ('GitHub 프로필 (기여 달력)' · 'GitHub (프로필 페이지 — 기여 달력)') 순위 묶음에 두 번 들어갔다 (실험: 일곱 번 모두)
         captured = _capture_index(settings, run, root, refs)
@@ -1873,8 +1883,16 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
             return
         def must(c: dict) -> bool:
             return _edit_evidence(c, required=True)
+        def behind(c: dict) -> list[str]:
+            # A look can clear its review and still sit behind the real products it was ranked with (trial: a help-desk page with no
+            # must-fix placed last of three beside two real sites, twice; one round on the judge's notes moved it to second, twice).
+            # It stays ready - the rank is not a release rule - but what the judge saw missing is an observed gap, so it gets the
+            # same single repair round as a defect.
+            if c.get("standing") is None or c["standing"] >= designreview.STAND_PASS:
+                return []
+            return [f"{RANK_LACK} {x}" for x in c.get("rank_lacks") or []]
         todo = [c for c in chosen if not c.get("evidence_gap")
-                and (_blocking(c.get("lint")) or must(c))
+                and (_blocking(c.get("lint")) or must(c) or behind(c))
                 and (work / f"{c['stem']}.html").is_file()]
         if not todo:
             # 스튜디오가 다듬기를 마친 까닭을 남긴다 (기록 — 고칠 것이 남지 않았다)
@@ -1885,12 +1903,13 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
             g = designskills.guide(settings, "refine", run)
             gtext["refine"] = g["text"]
             note("skill_guide", used={"refine": g["used"]}, missing=g["missing"])
-        checks_only = {c["stem"] for c in todo if not must(c)}
+        checks_only = {c["stem"] for c in todo if not must(c) and not behind(c)}
+        trailing = sorted(c["stem"] for c in todo if behind(c))
 
         def refine(c: dict):
             return lambda: _run_designer(settings, run, work, REFINE_PROMPT.format(
                 brief=brief, stem=c["stem"], verdict=c["verdict"],
-                fixes=" / ".join(dict.fromkeys(_blocking(c.get("lint")) + designreview.blockers(c))),
+                fixes=" / ".join(dict.fromkeys(_blocking(c.get("lint")) + designreview.blockers(c) + behind(c))),
                 bench=bench_block, position=_position_text(c.get("position")) or "(없음)",
                 measured=designreview.measured(c["variety"]) if c.get("variety") else "(없음)",
                 guide=gtext["refine"], skill_line=_skill_line(gtext["refine"]), image_rule=image_rule, history=c.get("history") or ""))
@@ -1915,7 +1934,8 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
             got = _last_json(o.get("text") or "", "declined")
             c["declined"] = [{"fix": str(d.get("fix") or "")[:200], "why": str(d.get("why") or "")[:200]}  # cut: short decline reasons for next review
                              for d in (got if isinstance(got, list) else []) if isinstance(d, dict) and d.get("fix")][:6]  # cut: reviewer context, not a limit on fixes
-        note("refine", round=rnd, looks=[c["stem"] for c in todo], took=_took(outs), **({"checks_only": sorted(checks_only)} if checks_only else {}))
+        note("refine", round=rnd, looks=[c["stem"] for c in todo], took=_took(outs), **({"checks_only": sorted(checks_only)} if checks_only else {}),
+             **({"behind_real": trailing} if trailing else {}))
         changed = [c for c in todo if c["stem"] not in same]
         if changed and spent("refine_review"):
             for c in changed:
@@ -1928,6 +1948,8 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
                 restore(c)
             elif not done(c):
                 note("refine_unresolved", round=rnd, look=c["stem"])
+            elif behind(c):
+                note("rank_behind", round=rnd, look=c["stem"], standing=c["standing"])
 
     repair_once(1)
     # 가장 좋았던 판으로 되돌린다 — 마지막 판이 더 나빴으면

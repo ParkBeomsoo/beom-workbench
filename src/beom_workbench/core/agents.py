@@ -162,7 +162,9 @@ def helper_run(run: dict, *, requested: str = "") -> dict:
     else:
         return run
     effort = run.get("effort")
-    return {**run, "model": model, "_helper": True, "effort": effort if effort in ("low", "medium") else "medium"}
+    top = os.environ.get("BEOM_WORKBENCH_HELPER_EFFORT", "medium")  # trial switch: lets a measured run keep the parent's "high"
+    allowed = ("low", "medium", "high")[:("low", "medium", "high").index(top) + 1] if top in ("low", "medium", "high") else ("low", "medium")
+    return {**run, "model": model, "_helper": True, "effort": effort if effort in allowed else allowed[-1]}
 
 
 def _claude_alias(model: str) -> str:
