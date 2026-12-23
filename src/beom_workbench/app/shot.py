@@ -244,8 +244,19 @@ AUDIT_JS = r"""(() => {
       const name = (el) => el.id ? "#" + el.id : el.tagName.toLowerCase() + (el.classList.length ? "." + [...el.classList].slice(0, 2).join(".") : "");
       // 글자 단위로 자른다 — UTF-16 단위로 자르면 이모지가 반쪽(외톨이 서로게이트)이 되어 결과 JSON 전체를 쓰지 못했다
       const txt = (el) => [...(el.innerText || el.value || el.getAttribute("aria-label") || "").trim().replace(/\s+/g, " ")].slice(0, 30).join("");
-      const parse = (c) => { const m = String(c).match(/rgba?\(([^)]+)\)/); if (!m) return null;
-        const p = m[1].split(/[ ,\/]+/).filter(Boolean).map(parseFloat); return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 }; };
+      // A computed colour is not always rgb(): color-mix() comes back as color(srgb ...), and oklch()/lab()/display-p3 keep their own
+      // notation. Reading those as "no colour" hid real borders and skipped contrast checks (the app's own request box, bordered with
+      // color-mix, was reported as having no border). The browser paints any colour it accepts - one canvas pixel gives its sRGB value.
+      const paint = (() => { try { const cv = document.createElement("canvas"); cv.width = cv.height = 1;
+        return cv.getContext("2d", { willReadFrequently: true }); } catch (e) { return null; } })();
+      const painted = new Map();
+      const parse = (c) => { c = String(c); const m = c.match(/rgba?\(([^)]+)\)/);
+        if (m) { const p = m[1].split(/[ ,\/]+/).filter(Boolean).map(parseFloat); return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 }; }
+        if (painted.has(c)) return painted.get(c);
+        let got = null;
+        try { if (paint && window.CSS && CSS.supports("color", c)) { paint.clearRect(0, 0, 1, 1); paint.fillStyle = c; paint.fillRect(0, 0, 1, 1);
+          const d = paint.getImageData(0, 0, 1, 1).data; got = { r: d[0], g: d[1], b: d[2], a: +(d[3] / 255).toFixed(3) }; } } catch (e) { got = null; }
+        painted.set(c, got); return got; };
       const lum = (c) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
         return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
       const bgOf = (el) => { const layers = []; for (let e = el; e && e.nodeType === 1; e = e.parentElement) {

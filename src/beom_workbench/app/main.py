@@ -307,7 +307,9 @@ class Window(QMainWindow):
         if self._closing or self._restore_pending or status == QWebEnginePage.RenderProcessTerminationStatus.NormalTerminationStatus:
             return
         if self._restore_used:
-            self.statusBar().showMessage(f"화면 프로세스가 다시 종료되어 자동 복구를 멈췄습니다 ({code}). 작업은 재실행하지 않았습니다.")
+            from beom_workbench import i18n
+            self.statusBar().showMessage(i18n.tr(
+                f"화면 프로세스가 다시 종료되어 자동 복구를 멈췄습니다 ({code}). 작업은 재실행하지 않았습니다.", self.api.lang()))
             return
         self._restore_pending = True
         self._restore_used = True
@@ -317,7 +319,8 @@ class Window(QMainWindow):
         self._restore_pending = False
         if self._closing:
             return
-        self.statusBar().showMessage("화면을 복구했습니다. 저장 전 입력은 사라질 수 있습니다. 작업은 재실행하지 않았습니다.", 12000)
+        from beom_workbench import i18n
+        self.statusBar().showMessage(i18n.tr("화면을 복구했습니다. 저장 전 입력은 사라질 수 있습니다. 작업은 재실행하지 않았습니다.", self.api.lang()), 12000)
         self.view.load(QUrl.fromLocalFile(str(web_root() / "index.html")))
 
     def show_browser(self, url: str = "", key: str = "") -> None:

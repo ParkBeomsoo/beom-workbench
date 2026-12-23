@@ -2533,5 +2533,7 @@
 "단골 고객용 스탬프 카드를 만들어 주세요. 휴대폰에서 적립하고, 잘못 누르면 취소할 수 있게 해 주세요.": "Build a mobile loyalty card. Let staff add stamps and undo a mistaken tap.",
 "매달 들어오는 엑셀 파일을 지점별로 합쳐 주세요. 원본은 그대로 두고 중복 행은 따로 표시해 주세요.": "Combine monthly spreadsheets by branch. Keep originals intact and flag duplicate rows.",
 "검색어 자동완성 API를 만들어 주세요. 초성 검색을 지원하고 인기순으로 최대 10개를 보여 주세요.": "Create an autocomplete API with Korean initial consonant search and up to ten popular matches.",
-"무엇을 만들고 어떻게 확인할지 정합니다. 계획을 먼저 검토하거나 바로 구현을 맡길 수 있어요.": "Define what to build and how to verify it. Review the plan first or proceed automatically."
+"무엇을 만들고 어떻게 확인할지 정합니다. 계획을 먼저 검토하거나 바로 구현을 맡길 수 있어요.": "Define what to build and how to verify it. Review the plan first or proceed automatically.",
+"화면 프로세스가 다시 종료되어 자동 복구를 멈췄습니다 ({0}). 작업은 재실행하지 않았습니다.": "The screen process stopped again, so automatic recovery is off ({0}). No task was run again.",
+"화면을 복구했습니다. 저장 전 입력은 사라질 수 있습니다. 작업은 재실행하지 않았습니다.": "The screen was restored. Anything typed but not saved may be gone. No task was run again."
 }

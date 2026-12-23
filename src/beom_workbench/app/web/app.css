@@ -1268,7 +1268,7 @@ body.resizing iframe { pointer-events: none; }
 .homewrap .homehint { flex-wrap:wrap;gap:5px 14px;color:var(--muted); }
 .homewrap .ex:focus-visible, .homewrap .mtab:focus-visible { outline:2px solid var(--ink);outline-offset:3px; }
 .homewrap .homebox .box { border-radius:18px; padding:20px 17px 15px 22px; }
-.homewrap .homebox .box:focus-within { border-color:color-mix(in srgb,var(--ink) 54%,var(--line2)); box-shadow:0 2px 4px #1b1a1605,0 10px 28px #1b1a1609; }
+.homewrap .homebox .box:focus-within { border-color:color-mix(in srgb,var(--ink) 72%,var(--line2)); box-shadow:0 2px 4px #1b1a1605,0 10px 28px #1b1a1609; }
 .homewrap .homebox textarea { min-height:100px; font-size:16px; line-height:1.7; }
 .homewrap .examples { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin-top:27px; }
 .homewrap .exh { grid-column:1/-1; margin-bottom:0; }
