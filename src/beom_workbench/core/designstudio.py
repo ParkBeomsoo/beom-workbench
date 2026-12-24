@@ -1771,14 +1771,11 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
         review_cost = cost - cost0
         # First resolve objective defects. A blind vote cannot rescue an ineligible candidate.
         candidates = [c for c in chosen if c["stem"] in by]
-        eligible = [c for c in candidates if designreview.decision(c)["ready"]
-                    and not _blocking(c.get("lint")) and not c.get("evidence_gap")]
-        if not rnd:
-            # Before the one repair round a look with open defects is ranked too, so that what the blind judge sees missing beside
-            # real products joins that same repair (trial: a look kept out of the first rank by a toolkit finding was ranked only
-            # after its repair, stood at 0.28 of the real pages, and had no round left). The standing never makes it ready, and
-            # after the repair only ready looks are ranked.
-            eligible = [c for c in candidates if not c.get("evidence_gap") and designreview.complete_scores(c)]
+        # A look with open defects is ranked too, so that what the blind judge sees missing beside real products joins its repair
+        # and a repair can be measured (trial: a look kept out of the first rank by a toolkit finding was ranked only after its
+        # repair, stood at 0.28 of the real pages, and had no round left). The standing never makes it ready and never puts it
+        # above a ready look (see rank()).
+        eligible = [c for c in candidates if not c.get("evidence_gap") and designreview.complete_scores(c)]
         if len(pool) >= RANK_MIN and len(candidates) != len(eligible):
             note("rank_filtered", round=rnd, skipped=[c["stem"] for c in candidates if c not in eligible])
         ranked_now = rank_round(rnd, eligible)
@@ -1892,29 +1889,37 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
             else:
                 (work / name).unlink(missing_ok=True)
 
-    def repair_once(rnd: int) -> None:
-        """Fix the visible defects together, verify once and report unresolved items."""
+    def repair(rnd: int, only: list[dict] | None = None) -> list[dict]:
+        """Fix the visible defects together, verify once and report unresolved items. Returns the looks that earned another round:
+        the ones this round left clearly higher beside real products and that real products still stand clearly above.
+        only: the looks a later round is for (the ones the round before returned) — a defect alone gets the first round and no more."""
         nonlocal cost
         if budget is not None and cost >= budget:  # the run's cost cap is spent — deliver the best version so far instead of refining more
             note("refine_budget", round=rnd, spent=round(cost, 2), left=round(budget, 2))
-            return
+            return []
         def must(c: dict) -> bool:
             return _edit_evidence(c, required=True)
         def behind(c: dict) -> list[str]:
             # A look can clear its review and still sit behind the real products it was ranked with (trial: a help-desk page with no
             # must-fix placed last of three beside two real sites, twice; one round on the judge's notes moved it to second, twice).
-            # It stays ready - the rank is not a release rule - but what the judge saw missing is an observed gap, so it gets the
-            # same single repair round as a defect.
-            if c.get("standing") is None or c["standing"] >= designreview.STAND_PASS:
+            # It stays ready - the rank is not a release rule - but what the judge saw missing is an observed gap, so it is repaired
+            # like a defect. Behind = a clear step up is still open (designreview.room), not "below the middle of the field": looks
+            # that stood above two thirds of the field's products were still placed last beside its two best, three runs in a row.
+            if not designreview.room(c):
                 return []
             return [f"{RANK_LACK} {x}" for x in c.get("rank_lacks") or []]
-        todo = [c for c in chosen if not c.get("evidence_gap")
-                and (_blocking(c.get("lint")) or must(c) or behind(c))
+        todo = [c for c in (chosen if only is None else only) if not c.get("evidence_gap")
+                and (behind(c) if only is not None else _blocking(c.get("lint")) or must(c) or behind(c))
                 and (work / f"{c['stem']}.html").is_file()]
         if not todo:
             # 스튜디오가 다듬기를 마친 까닭을 남긴다 (기록 — 고칠 것이 남지 않았다)
             note("refine_settled", round=rnd, why="nothing_left")
-            return
+            return []
+        if only is not None:
+            for c in todo:  # what the round before did to this look — without it the designer repeats the same kind of edit
+                c["history"] = _refine_history(c)
+        # the version each look has to beat: its best so far, re-measured in the ranking this round's version is measured in
+        prior = {c["stem"]: c.get("best") or {} for c in todo}
         # Restrict the requested edit, but re-evaluate changed visual evidence even in checks-only mode.
         if "refine" not in gtext:
             g = designskills.guide(settings, "refine", run)
@@ -1957,18 +1962,33 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
         if changed and spent("refine_review"):
             for c in changed:
                 restore(c)
-            return
+            return []
         if changed:
             review(rnd, changed)
+        again = []
         for c in changed:
             if c.get("round_now") != rnd:
                 restore(c)
-            elif not done(c):
+                continue
+            if not done(c):
                 note("refine_unresolved", round=rnd, look=c["stem"])
-            elif behind(c):
-                note("rank_behind", round=rnd, look=c["stem"], standing=c["standing"])
+            if behind(c):
+                # Another round only on a measured step: the round before must have left the look clearly higher beside real
+                # products (trial, same brief: three such rounds took a page from 2.5th of three beside two real sites to 1.75th,
+                # one round left it between 2nd and 3rd four runs in a row), and a round that did not is the last one — repeating
+                # an edit list that moved nothing moved nothing again.
+                if designreview.climbed(c, prior[c["stem"]]):
+                    again.append(c)
+                else:
+                    note("rank_behind", round=rnd, look=c["stem"], standing=c["standing"])
+        if again:
+            note("refine_again", round=rnd, looks=[(c["stem"], prior[c["stem"]].get("standing"), c["standing"]) for c in again])
+        return again
 
-    repair_once(1)
+    rnd, again = 1, repair(1)
+    while again:  # bound: each further round needs a clear measured rise in standing (at least RANK_STEP of a share that ends at 1), or the run's cost cap ends it
+        rnd += 1
+        again = repair(rnd, again)
     # 가장 좋았던 판으로 되돌린다 — 마지막 판이 더 나빴으면
     for c in chosen:
         if back_to_best(c):

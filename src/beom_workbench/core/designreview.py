@@ -190,9 +190,27 @@ def better(a: dict, b: dict) -> bool:
     if passed(a) != passed(b):
         return passed(a)
     if a.get("standing") is not None and b.get("standing") is not None:
-        noise = ((a.get("spread") or 0) + (b.get("spread") or 0)) / 2
-        return float(a["standing"]) - float(b["standing"]) >= max(0.15, noise)
+        return climbed(a, b)
     return (a.get("overall") or 0) - (b.get("overall") or 0) >= 0.5
+
+
+RANK_STEP = 0.15   # the smallest change of standing read as a real one — below it the same picture moved by itself between orderings
+
+
+def climbed(a: dict, b: dict) -> bool:
+    """Does a stand clearly higher beside real products than b — both measured in the same ranking, by more than the judge's own
+    swing between orderings (spread) and never by less than RANK_STEP."""
+    if a.get("standing") is None or b.get("standing") is None:
+        return False
+    noise = ((a.get("spread") or 0) + (b.get("spread") or 0)) / 2
+    return float(a["standing"]) - float(b["standing"]) >= max(RANK_STEP, noise)
+
+
+def room(look: dict) -> bool:
+    """Is a clear step up beside real products still open to this look — the share of real products placed above it is larger than
+    what `climbed` reads as a real difference. A look this near the top has nothing left that the rank could show as better."""
+    s = look.get("standing")
+    return s is not None and 1 - float(s) >= max(RANK_STEP, look.get("spread") or 0)
 
 
 def describe(look: dict) -> str:
