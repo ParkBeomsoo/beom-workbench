@@ -203,9 +203,10 @@ def _gpu_lock_path() -> Path:
 
 @contextlib.contextmanager
 def gpu_turn(waiting=None):
-    """Hold this PC's one GPU turn. Waits while the holder's process lives, takes over a dead holder's lock. waiting(owner): told once."""
+    """Hold this PC's one GPU turn. Waits while the holder's process lives, takes over a dead holder's lock.
+    waiting(owner): told who holds it when the wait begins and each time the holder changes, then '' when the turn comes."""
     from beom_workbench.common import liveness
-    p, told = _gpu_lock_path(), False
+    p, told = _gpu_lock_path(), None
     while True:  # bound: ends when the holder finishes or dies
         # stamped at each try, so the lock says when the turn began, not when the waiting did
         me = json.dumps({"owner": "beom-workbench image-gen", "pid": os.getpid(), "since": datetime.now().astimezone().isoformat(timespec="seconds")})
@@ -234,10 +235,13 @@ def gpu_turn(waiting=None):
                     if not pid or p.read_text(encoding="utf-8") == raw:  # still the dead holder's
                         p.unlink()
                 continue
-            if waiting and not told:
-                told = True
-                waiting(str(held.get("owner") or "다른 작업"))
+            who = str(held.get("owner") or "다른 작업")
+            if waiting and who != told:
+                told = who
+                waiting(who)
             time.sleep(3)
+    if waiting and told is not None:
+        waiting("")
     try:
         yield
     finally:

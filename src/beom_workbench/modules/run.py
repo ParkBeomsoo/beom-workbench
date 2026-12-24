@@ -6887,8 +6887,25 @@ def wb_design_image(prompt: str, file: str, width: int = 1536, height: int = 864
         w, h, sd = int(width), int(height), int(seed or 0)
     except (TypeError, ValueError):
         return {"ok": False, "error": "width·height·seed 는 정수"}
-    got = imagegen.generate(settings, prompt, out, w, h, sd, waiting=lambda who: inbox.log(
-        settings, run["id"], "activity", text=f"그래픽 카드를 다른 작업({who})이 쓰는 중 — 끝나면 그림을 만든다"))
+    from beom_workbench.common import liveness
+    me, marked = f"{os.getpid()}-{out.name}", []
+
+    def waiting(who: str) -> None:
+        # The run record says so for as long as the picture waits: the screen's one line shows why the run stands still
+        # (view._activity). Real run: a look waited five hours for another job's turn while the screen only said the studio was working.
+        if who:
+            inbox.update_run(settings, run["id"], lambda r: r.update(
+                gpu_wait={**(r.get("gpu_wait") or {}), me: {"pid": os.getpid(), "born": liveness.born(os.getpid()), "who": who, "at": inbox._now()}}))
+            inbox.log(settings, run["id"], "activity", text=f"그래픽 카드를 다른 작업({who})이 쓰는 중 — 끝나면 그림을 만든다")
+            marked[:] = [who]
+        else:
+            marked.clear()
+            inbox.update_run(settings, run["id"], lambda r: r.update(gpu_wait={k: v for k, v in (r.get("gpu_wait") or {}).items() if k != me}))
+    try:
+        got = imagegen.generate(settings, prompt, out, w, h, sd, waiting=waiting)
+    finally:
+        if marked:  # the wait ended without its turn (an error on the way)
+            waiting("")
     inbox.log(settings, run["id"], "design_image", ok=got["ok"], file=out.name, prompt=str(prompt)[:500],  # cut: a log preview
               **{k: got[k] for k in ("width", "height", "seed", "secs", "error") if k in got})
     if not got["ok"]:

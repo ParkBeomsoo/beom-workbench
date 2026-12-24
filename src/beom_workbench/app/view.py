@@ -951,6 +951,16 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _gpu_wait(run: dict) -> str:
+    """Who holds the graphics card while a picture of this run waits for its turn — '' when none waits.
+    A waiter whose process is gone is not waiting (its mark stays in the record when the run was stopped under it)."""
+    from beom_workbench.common import liveness
+    for w in (run.get("gpu_wait") or {}).values():
+        if isinstance(w, dict) and liveness.alive(w.get("pid"), w.get("born")) is not False:  # born: not a later process given the same pid
+            return str(w.get("who") or "다른 작업")
+    return ""
+
+
 def _activity(run: dict, asks: list, reviews: int = 0, license_open: bool = False) -> dict | None:
     """지금 하는 일 한 줄 — 사람을 기다리는 동안에는 에이전트가 마지막에 남긴 '…하는 중'이 아니라 기다리는 이유를 보여 준다."""
     s = run.get("status")
@@ -984,6 +994,8 @@ def _activity(run: dict, asks: list, reviews: int = 0, license_open: bool = Fals
         return {"text": "답을 기다리는 중: 아래 카드에 답해 주세요"}
     if _holds_for_plan(run, reviews):  # 화면도 이 두 모드에서만 기준을 계획과 함께 띄운다
         return {"text": "기준을 정리했습니다. 계획까지 세우면 한 번에 확인하도록 보여 드립니다"}
+    if s == "running" and (who := _gpu_wait(run)):  # a picture waits for the graphics card — say so instead of the last '…하는 중'
+        return {"text": f"그래픽 카드를 기다리는 중: 다른 작업({who})이 끝나면 그림을 만들고 이어서 진행합니다"}
     if s == "running" and reviews and run.get("confirm_at") == "end" and not run.get("activity"):
         return {"text": "기준을 정리했습니다. 추천안대로 만든 뒤 한 번에 확인을 요청합니다"}
     return run.get("activity")
