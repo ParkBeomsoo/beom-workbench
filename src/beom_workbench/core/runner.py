@@ -3426,7 +3426,7 @@ class Runner:
                 if e.get("session_id"):
                     run = self._set(session_id=e["session_id"])
                     if e.get("cost_usd"):
-                        self._add_cost(e["session_id"], float(e["cost_usd"]))
+                        self._add_cost(e["session_id"], float(e["cost_usd"]), idle=e.get("turns") == 0)
             if self._stop.is_set():
                 break
         if self._stop.is_set():
@@ -4294,14 +4294,19 @@ class Runner:
 
         return inbox.update_run(self.settings, self.run_id, close)
 
-    def _add_cost(self, session_id: str, reported: float) -> None:
+    def _add_cost(self, session_id: str, reported: float, idle: bool = False) -> None:
         """라운드 비용을 더한다. Claude Code 는 이어 받은 세션의 누적값을 알려 주므로 지난번 값과의 차이만 더한다
-        (그대로 더하면 라운드가 쌓일수록 비용이 부풀고 비용 상한이 일찍 걸린다)."""
+        (그대로 더하면 라운드가 쌓일수록 비용이 부풀고 비용 상한이 일찍 걸린다).
+        idle: 한 턴도 돌지 않은 결과 — 쓴 것이 없다. 이어 받은 세션이 일을 시작하기 전에 앞의 누적값을 빈 결과로 다시 알려 줄 때가 있는데
+        (앞 라운드를 백그라운드 작업이 남은 채 닫은 뒤), 그 값이 마지막 값보다 작으면 '새 세션'으로 보고 통째로 다시 더했다 — 실측:
+        13.33 뒤에 온 빈 결과 12.89 가 그대로 더해져 실행 비용이 60.5 → 73.4 달러가 됐다. 이런 결과는 세지 않고 마지막 값도 내리지 않는다."""
         cumulative = getattr(self.agent, "cost_cumulative", False)
 
         def put(r):
             seen = r.setdefault("cost_sessions", {})
             last = float(seen.get(session_id) or 0) if cumulative else 0.0
+            if cumulative and idle and reported <= last:
+                return
             delta = reported - last if reported >= last else reported  # 줄었으면 새 세션으로 본다
             seen[session_id] = reported
             r["cost_usd"] = round(float(r.get("cost_usd") or 0) + delta, 4)
