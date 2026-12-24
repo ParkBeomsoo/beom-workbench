@@ -158,11 +158,15 @@ body.resizing iframe { pointer-events: none; }
   width: 24px; height: 24px; border-radius: var(--r-xs); cursor: pointer; opacity: 0; font-size: var(--fs-body); line-height: 1; box-shadow: var(--shadow-sm); }
 .run:hover .more, .run .more:focus-visible { opacity: 1; } .run .more:hover { color: var(--text); }
 .dot { width: 6px; height: 6px; border-radius: 50%; grid-column: 2; grid-row: 1 / 3; align-self: center; background: var(--line3); flex: none; }
-.tone-run { background: var(--signal); animation: breathe 1.8s ease-in-out infinite; }
+.tone-run { background: var(--signal); }
 .tone-turn, .tone-check { background: var(--turn); }
 .tone-ok { background: var(--ok); } .tone-fail { background: var(--fail); } .tone-idle { background: var(--line3); }
 .tone-wait { background: var(--wait); }
-@keyframes breathe { 50% { opacity: .45; } }
+/* 진행 표시(점·막대)는 app.js 의 박자(0.8초, html 의 data-beat 0~3)에 맞춰 한 번씩만 바뀐다. 계속 도는 애니메이션은 화면을 초당 60번
+   새로 그리게 하고, 이 앱은 한 번 그릴 때마다 창 전체를 다시 합친다 — 점 세 개가 작업이 도는 내내 코어 하나를 넘게 썼다
+   (앱 63% + 화면 프로세스 58%, 박자로 바꾸면 2~3%) */
+:root[data-beat="1"] .tone-run, :root[data-beat="3"] .tone-run,
+:root[data-beat="1"] .state.run i, :root[data-beat="3"] .state.run i { opacity: .45; }
 .agents { border-top: 1px solid var(--line); padding: 10px 6px 4px; display: flex; flex-direction: column; gap: 2px; }
 .agent { display: grid; grid-template-columns: 8px minmax(64px, 1fr) minmax(0, max-content) auto; align-items: center; gap: 8px; font-size: var(--fs-caption); color: var(--muted); padding: 3px 4px; border-radius: var(--r-xs); }
 .agent i { width: 6px; height: 6px; border-radius: 50%; background: var(--line3); }
@@ -207,7 +211,7 @@ body.resizing iframe { pointer-events: none; }
 .state { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-caption); font-weight: 560; color: var(--muted); padding: 2px 9px 2px 8px;
   border-radius: 999px; background: transparent; white-space: nowrap; box-shadow: inset 0 0 0 1px var(--line2); }
 .state i { width: 6px; height: 6px; border-radius: 50%; background: var(--line3); }
-.state.run { color: var(--signal); background: transparent; box-shadow: inset 0 0 0 1px currentColor; } .state.run i { background: var(--signal); animation: breathe 1.6s ease-in-out infinite; }
+.state.run { color: var(--signal); background: transparent; box-shadow: inset 0 0 0 1px currentColor; } .state.run i { background: var(--signal); }
 .state.turn, .state.check { color: var(--turn); background: transparent; box-shadow: inset 0 0 0 1px currentColor; } .state.turn i, .state.check i { background: var(--turn); }
 .state.ok { color: var(--ok); background: transparent; box-shadow: inset 0 0 0 1px currentColor; } .state.ok i { background: var(--ok); }
 .state.fail { color: var(--fail); background: transparent; box-shadow: inset 0 0 0 1px currentColor; } .state.fail i { background: var(--fail); }
@@ -247,13 +251,15 @@ body.resizing iframe { pointer-events: none; }
 .stepper .st span { overflow: hidden; text-overflow: ellipsis; }
 .stepper .st.done { color: var(--muted); } .stepper .st.done::before { background: var(--brass); height: 4px; }
 .stepper .st.now { color: var(--text); font-weight: 620; }
-.stepper .st.now::before { background: linear-gradient(90deg, var(--signal) 0 40%, var(--signal-soft) 40%); background-size: 250% 100%; animation: flow 2.4s linear infinite; }
-@keyframes flow { from { background-position: 100% 0; } to { background-position: -150% 0; } }
+.stepper .st.now::before { background: linear-gradient(90deg, var(--signal) 0 var(--beat-fill, 25%), var(--signal-soft) var(--beat-fill, 25%)); }
+:root[data-beat="1"] .stepper .st.now::before { --beat-fill: 50%; }
+:root[data-beat="2"] .stepper .st.now::before { --beat-fill: 75%; }
+:root[data-beat="3"] .stepper .st.now::before { --beat-fill: 100%; }
 
 .activity { display: flex; align-items: center; gap: 10px; margin: 12px 28px 0; padding: 8px 12px; border-radius: var(--r-sm);
   background: var(--sunk); color: var(--text); font-size: var(--fs-ui); }
-.pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--signal); box-shadow: 0 0 0 0 var(--signal-line); animation: ping 1.6s ease-out infinite; flex: none; }
-@keyframes ping { 0% { box-shadow: 0 0 0 0 var(--signal-line); } 80%, 100% { box-shadow: 0 0 0 7px transparent; } }
+.pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--signal); box-shadow: 0 0 0 0 var(--signal-line); flex: none; }
+:root[data-beat="1"] .pulse, :root[data-beat="3"] .pulse { box-shadow: 0 0 0 4px var(--signal-line); }
 .activity .wr { font-size: var(--fs-caption); color: var(--signal); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .activity .el { margin-left: auto; font-size: var(--fs-caption); color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
@@ -398,7 +404,7 @@ body.resizing iframe { pointer-events: none; }
 .send:disabled { background: var(--line2); box-shadow: none; cursor: default; color: var(--panel); }
 .send.stopmode { background: var(--text); color: var(--bg); box-shadow: none; }
 .send.stopmode .ico { width: 13px; height: 13px; }
-.spin { width: 15px; height: 15px; border: 2px solid color-mix(in srgb, currentColor 40%, transparent); border-top-color: currentColor; border-radius: 50%; animation: rot .7s linear infinite; }
+.spin { width: 15px; height: 15px; border: 2px solid color-mix(in srgb, currentColor 40%, transparent); border-top-color: currentColor; border-radius: 50%; animation: rot .8s steps(8) infinite; }  /* 여덟 칸으로 끊어 돈다 — 매끄럽게 돌리면 초당 60번 그린다 */
 @keyframes rot { to { transform: rotate(360deg); } }
 .atts { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; }
 .att { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 4px 0 9px; background: var(--sunk); border-radius: var(--r-sm); font-size: var(--fs-caption); white-space: nowrap;
@@ -1009,9 +1015,9 @@ body.resizing iframe { pointer-events: none; }
 .build:disabled { opacity: .45; cursor: not-allowed; }
 .ho-act { display: flex; align-items: center; gap: 10px; margin: 2px 0 10px; }
 
-/* 움직임을 줄이도록 설정했으면 — 숨쉬는 점·흐르는 막대·튀어나오는 창을 멈춘다. 상태는 색과 글로 그대로 보인다 */
+/* 움직임을 줄이도록 설정했으면 — 깜박이는 점·차오르는 막대(app.js 가 박자를 멈춘다)·도는 표시·튀어나오는 창을 멈춘다. 상태는 색과 글로 그대로 보인다 */
 @media (prefers-reduced-motion: reduce) {
-  .tone-run, .state.run i, .pulse, .stepper .st.now::before { animation: none; }
+  .spin { animation: none; }
   .stepper .st.now::before { background: var(--signal); }
   .pop, .reader, .lightbox, .dialog-scrim { animation: none; }
   .toast, .tg i, .ho-chev, .wchev, .fchev, .cchev, .meterrow .mt i, .mtab, .ex { transition: none; }

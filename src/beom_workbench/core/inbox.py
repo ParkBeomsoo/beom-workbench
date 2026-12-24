@@ -178,9 +178,14 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+_MADE: set[str] = set()  # 만들어 둔 실행 폴더 — 화면이 1.5초마다 실행마다 두 번씩 묻는다 (그때마다 mkdir 을 하면 실행 30개에 한 번 갱신마다 60번)
+
+
 def runs_dir(settings: Settings) -> Path:
     d = settings.home / "runs"
-    d.mkdir(parents=True, exist_ok=True)
+    if str(d) not in _MADE:
+        d.mkdir(parents=True, exist_ok=True)
+        _MADE.add(str(d))
     return d
 
 
@@ -348,11 +353,18 @@ def deps_changed(run: dict, deps: tuple[frozenset, str] | None) -> bool:
 _LIST: dict[str, tuple[int, dict]] = {}
 
 
-def list_runs(settings: Settings) -> list[dict]:
+def list_runs(settings: Settings, copy: bool = True) -> list[dict]:
     """실행 목록 (최근 것 먼저). 화면이 몇 초마다 부르므로 run.json 이 그대로면 지난번 읽은 것을 쓴다.
-    도중에 휴지통으로 옮겨진 폴더·쓰는 중인 파일은 건너뛴다 (목록 전체가 실패하지 않게)."""
+    도중에 휴지통으로 옮겨진 폴더·쓰는 중인 파일은 건너뛴다 (목록 전체가 실패하지 않게).
+    copy=False: 읽기만 하는 쪽(화면 목록)에 캐시의 것을 그대로 준다 — 고치면 안 된다. 실행 기록은 수백 KB 까지 커져서, 1.5초마다
+    모든 실행을 통째로 복사하는 일이 화면 갱신 시간의 절반이었다. run.json 이 그대로면 같은 객체가 다시 나온다."""
     rows = []
-    for d in runs_dir(settings).iterdir():
+    try:
+        dirs = list(runs_dir(settings).iterdir())
+    except FileNotFoundError:  # 도는 중에 폴더가 지워졌다 — 다시 만든다
+        _MADE.discard(str(settings.home / "runs"))
+        dirs = list(runs_dir(settings).iterdir())
+    for d in dirs:
         if not re.fullmatch(r"run_[0-9a-f]{12}", d.name):  # 실행 폴더가 아니다 — 목록의 다른 실행까지 못 열게 하지 않는다
             continue
         f = d / "run.json"
@@ -374,7 +386,7 @@ def list_runs(settings: Settings) -> list[dict]:
             continue
         rows.append((max(st.st_mtime, _mtime(d)), run))
     rows.sort(key=lambda x: x[0], reverse=True)
-    return [json.loads(json.dumps(r)) for _, r in rows]  # 부르는 쪽이 고쳐도 캐시는 그대로
+    return [json.loads(json.dumps(r)) if copy else r for _, r in rows]  # 부르는 쪽이 고쳐도 캐시는 그대로
 
 
 def _mtime(p: Path) -> float:

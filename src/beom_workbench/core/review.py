@@ -483,10 +483,27 @@ def naming_checklist(run: dict, diff: str) -> str:
             "이름·사전에 없는 뜻이면 넘어간다): " + "; ".join(rows))
 
 
+def prior_note(chunk_files: list[str], prior: dict[str, list[dict]] | None) -> str:
+    """앞 리뷰가 이미 전체를 본 파일이 이 묶음에 있으면 — diff 에 그 뒤 바뀐 부분만 있다는 것과 그때의 지적을 알린다.
+    다시 뒤지지 않고 바뀐 줄만 보되, 앞 지적은 지금 파일로 하나씩 확인해 남은 것만 다시 적게 한다 (적지 않은 것은 고쳐진 것으로 기록된다)."""
+    mine = [f for f in chunk_files if f in (prior or {})]
+    if not mine:
+        return ""
+    lines = [f"다음 파일은 앞 리뷰가 이미 전체를 보았고, 이 diff 에는 그 뒤에 바뀐 부분만 있다: {', '.join(mine)}.",
+             "이 파일들에서는 바뀐 줄이 들여온 결함만 찾는다 (바뀌지 않은 곳을 다시 뒤지지 않는다)."]
+    old = [(f, x) for f in mine for x in (prior or {}).get(f) or []]
+    if old:
+        lines.append("앞 리뷰가 이 파일들에 남긴 지적은 아래와 같다. 지금 파일을 열어(Read) 하나씩 확인해, 아직 그대로인 것만 같은 file·severity 로 "
+                     "findings 에 다시 적는다. 고쳐진 것은 적지 않는다 — 여기 다시 적지 않은 지적은 고쳐진 것으로 기록된다:")
+        lines += [f"  - [{x.get('severity')}] {f}:{x.get('line')} {_clip(x.get('problem'), 400)}" for f, x in old]
+    return "\n".join(lines)
+
+
 def run_review(settings, run: dict, diff: str, files: list[str], others: list[str] | None = None,
-               screens: list[dict] | None = None, look: dict | None = None) -> dict:
+               screens: list[dict] | None = None, look: dict | None = None, prior: dict[str, list[dict]] | None = None) -> dict:
     """리뷰어를 한 번 돌린다 → {"ok", "findings", "error"?, "langs"}. others: 코드가 아니라 diff 에 넣지 않은 바뀐 파일.
-    screens: 툴킷이 찍은 만든 화면 — 있으면 화면 리뷰어 하나를 코드 리뷰어와 함께 돌린다 (look: 사용자가 고른 시안)."""
+    screens: 툴킷이 찍은 만든 화면 — 있으면 화면 리뷰어 하나를 코드 리뷰어와 함께 돌린다 (look: 사용자가 고른 시안).
+    prior: 앞 리뷰가 이미 본 파일 → 그때의 지적. 이 파일들의 diff 는 그 뒤 바뀐 부분만이다 (prior_note)."""
     intent = intent_of(settings, run)
     if others:  # 실험 189: 계획의 README 단계를 'README 변경이 없다'고 잘못 짚었다 — diff 는 코드만 담는다
         intent += "\n이 diff 에 넣지 않은 바뀐 파일 (문서·설정 — 리뷰 대상은 아니지만 바뀌었다. '안 바꿨다'고 하지 않는다): " + ", ".join(others)
@@ -508,8 +525,9 @@ def run_review(settings, run: dict, diff: str, files: list[str], others: list[st
         names = naming_checklist(run, chunk)
         mine = [f for f in cut if f in _diff_files(chunk)]
         note = (f"\n이 묶음의 {', '.join(mine)} 는 diff 가 길어 뒤쪽이 이 리뷰에 없다 (없는 부분은 '문제 없음'이라 하지 않는다)." if mine else "")
-        # 이 묶음에 대한 알림(뒤쪽이 빠진 파일)을 맨 앞에 — 의도가 길어도 가장 먼저 읽힌다
-        body = (note.strip() + "\n" if note else "") + (names + "\n" if names else "") + intent
+        again = prior_note(_diff_files(chunk), prior)
+        # 이 묶음에 대한 알림(뒤쪽이 빠진 파일·바뀐 부분만 있는 파일)을 맨 앞에 — 의도가 길어도 가장 먼저 읽힌다
+        body = (note.strip() + "\n" if note else "") + (again + "\n" if again else "") + (names + "\n" if names else "") + intent
         return _run(settings, run, build_prompt(chunk, files, body, run.get("target_root"), f"intent-{abs(hash(chunk)) % 10**8}"))
 
     # Screens go to the screen reviewers in batches of SCREEN_BATCH — every built screen is seen (a cap of 8 dropped the screens opened

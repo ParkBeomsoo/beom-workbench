@@ -3571,7 +3571,9 @@ def wb_handoff(summary: str, how_to_run: str | list[str], risks: str | list[str]
     if run is not None and run.get("mode") in ("request", "reference"):
         problems += _still_running(run)  # 받는 중인 모델·도는 긴 작업 — 다른 문제와 함께 한 번에 알린다
     if run is not None and run.get("mode") in ("request", "reference"):
-        words = [summary, *_as_list(_items(how_to_run)), *_as_list(_items(risks, 6)), *_as_list(_items(follow_ups, 6)),
+        # 인계 글 전부 — 개수·길이 한도를 넘은 줄도 넣는다. 잘라낸 뒤 보면 일곱 번째 위험에 적은 파일 이름이 '적지 않음'으로 걸려,
+        # 한도 초과와 엉뚱한 거절이 함께 나갔다 (한도는 아래에서 따로 알린다)
+        words = [summary, *map(str, _as_list(how_to_run)), *map(str, _as_list(risks)), *map(str, _as_list(follow_ups)),
                  *(changes or []), *(checked or [])]
         # 확인했다는 주장은 한 일을 적는 칸(summary·changes·checked)에서만 본다 — risks 의 '비교하지 못했다'·how_to_run 의 '화면에서
         # 확인합니다'는 주장이 아니다 (리뷰)
@@ -3712,6 +3714,53 @@ def _code_diff_parts(run: dict) -> tuple[str, list[str], list[str]]:
 
 
 OTHERS_SHOWN = 200
+DELTA_CONTEXT = 12  # 바뀐 부분만 보여 줄 때 앞뒤로 함께 싣는 줄 수
+DELTA_MAX = 0.6  # 바뀐 부분이 그 파일 전체 diff 의 이 비율을 넘으면 전체를 다시 본다
+
+
+def _review_copy(run: dict, rel: str) -> Path:
+    import hashlib
+    return inbox.run_dir(settings, run["id"]) / "reviewed" / (hashlib.sha1(rel.encode("utf-8", "replace")).hexdigest()[:20] + ".txt")
+
+
+def _keep_review_copies(run: dict, seen: list[str], drop: list[str]) -> None:
+    """리뷰어가 본 파일의 그때 내용을 실행 폴더에 둔다 — 다음 리뷰는 이 사본과 견주어 그 뒤 바뀐 부분만 보여 준다.
+    다 보지 못한 파일(drop)의 사본은 지운다 (다음에 전체를 다시 본다)."""
+    root = Path(run["target_root"])
+    for rel in drop:
+        try:
+            _review_copy(run, rel).unlink(missing_ok=True)
+        except OSError:
+            pass
+    for rel in seen:
+        dst = _review_copy(run, rel)
+        try:
+            src = root / rel
+            if src.is_file() and src.stat().st_size <= 2_000_000:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(src.read_bytes())
+            else:
+                dst.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _delta_part(run: dict, rel: str, full_part: str) -> str | None:
+    """앞 리뷰가 본 뒤에 바뀐 부분만의 diff — 리뷰 때 둔 사본과 지금 파일을 견준다. 사본이 없거나 바뀐 부분이 전체의 대부분이면 None
+    (전체를 다시 본다). 새로 만든 프로젝트는 파일의 diff 가 곧 파일 전체라, 몇 줄만 고쳐도 큰 파일을 통째로 다시 리뷰했다 (실측: 파일 9개를
+    조금씩 고친 뒤의 리뷰 한 번이 약 10달러, 지적 28개 중 대부분이 앞 리뷰와 같은 것)."""
+    import difflib
+    try:
+        old = _review_copy(run, rel).read_text(encoding="utf-8", errors="replace")
+        new = (Path(run["target_root"]) / rel).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    a, b = [(t if t.endswith("\n") or not t else t + "\n").splitlines(keepends=True) for t in (old, new)]
+    body = "".join(difflib.unified_diff(a, b, f"a/{rel}", f"b/{rel}", n=DELTA_CONTEXT))
+    if not body.strip():
+        return None
+    part = f"diff --git a/{rel} b/{rel}\n{body}"
+    return part if len(part) <= len(full_part) * DELTA_MAX else None
 
 
 @mcp.tool()
@@ -3761,19 +3810,28 @@ def wb_review() -> dict:
     if not changed:
         return {"ok": True, "findings": carried, "repeat": True,
                 "note": "이 코드는 이미 리뷰를 받았다 — 다시 돌리지 않는다. high 를 고쳤으면 테스트로 확인하고 인계한다 (남은 지적은 인계 카드에 보인다)"}
-    if len(changed) < len(parts):
+    # A file an earlier review saw whole is shown as what changed since (its copy from then against the file now), with that
+    # review's findings to re-check — not the whole file again. Files no review saw, and files changed for the most part, go whole.
+    prior: dict[str, list] = {}
+    for f in changed:
+        if f in seen_sigs and (part := _delta_part(run, f, parts[f])):
+            parts[f], prior[f] = part, seen_findings.get(f, [])
+    if prior or len(changed) < len(parts):
         diff, files = "".join(parts[f] for f in changed), [f for f in files if f in changed]
     if (stop := _budget_refusal(run, "코드 리뷰")):
         return stop
     shots, look = _review_screens(run)
-    res = review.run_review(settings, run, diff, files, others=others, screens=shots, look=look)
+    res = review.run_review(settings, run, diff, files, others=others, screens=shots, look=look, prior=prior)
+    if res.get("ok"):
+        part_seen = set(res.get("unreviewed") or []) | set(res.get("partly_reviewed") or [])
+        _keep_review_copies(run, [f for f in changed if f not in part_seen], [f for f in changed if f in part_seen])
     if carried and res.get("ok"):  # 이어서 본 리뷰 — 앞 리뷰의 지적도 이 기록에 함께 남긴다 (인계가 '마지막 리뷰'의 high 를 보므로)
         have = {(f.get("file"), f.get("line"), f.get("problem")) for f in carried}
         res["findings"] = carried + [f for f in res.get("findings") or [] if (f.get("file"), f.get("line"), f.get("problem")) not in have]
     if res.get("cost_usd"):  # 리뷰어 호출도 이 작업이 쓴 비용이다
         inbox.update_run(settings, run["id"], lambda r: r.update(cost_usd=round(float(r.get("cost_usd") or 0) + float(res["cost_usd"]), 4)))
     inbox.log(settings, run["id"], "review", round=run.get("round"), files=files[:40], findings=res.get("findings") or [], sig=sig,
-              file_sigs={f: now_sigs[f] for f in changed},
+              file_sigs={f: now_sigs[f] for f in changed}, **({"delta": sorted(prior)} if prior else {}),
               langs=res.get("langs") or [], **({"error": res["error"]} if res.get("error") else {}),
               **({"unreviewed": res["unreviewed"]} if res.get("unreviewed") else {}),
               **({"partly_reviewed": res["partly_reviewed"]} if res.get("partly_reviewed") else {}),
@@ -4619,6 +4677,8 @@ def _handoff_problems(run: dict, words: list[str]) -> list[str]:
             out.append("계획한 파일을 바꾸지 않았다: " + ", ".join(untouched[:40])
                        + (f" 외 {len(untouched) - 40}개" if len(untouched) > 40 else "") + f" (모두 {len(untouched)}개) — 계획대로 고치거나, 다른 이름으로 만들었으면 인계 changes 에 "
                     "'옛 이름 → 새 이름 · 까닭'을, 하지 않았으면 risks 에 까닭을 적는다 (하지 않은 단계는 wb_plan_progress 로 skipped). "
+                    "파일 이름이 인계 글에 한 번 나오면 된다 — 여러 파일은 changes 의 한 줄에 묶어 적는다 (changes 8줄·risks 6줄·한 줄 "
+                    "300자 안에서. 줄이다가 이름을 빼면 다시 걸린다). "
                     "툴킷 점검(디자인 비교 등)을 맞추려고 요청한 변경을 되돌리지 않는다")
         plan_at = str((run.get("plan") or {}).get("at") or "")
         asked_more = any(str(m.get("at") or "") > plan_at for m in run.get("messages") or [] if isinstance(m, dict) and m.get("text"))
@@ -6203,7 +6263,12 @@ def _sibling_imports(run: dict) -> str | None:
 CODE_LIT_RX = re.compile(r"""(["'`])([A-Z][A-Z0-9_]{2,31})\1""")
 PATH_LIT_RX = re.compile(r"""(["'`])(/[A-Za-z][\w\-.]*(?:/[A-Za-z][\w\-.]*)+)/?(?=["'`$])""")
 COMMON_LITS = {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "JSON", "HTML", "UTF", "ASC", "DESC", "API", "URL", "KRW",
-               "USD", "TRUE", "FALSE", "NULL", "NONE", "ENTER", "ESCAPE", "TAB", "INPUT", "BUTTON", "DIV", "SPAN", "FORM"}
+               "USD", "TRUE", "FALSE", "NULL", "NONE", "ENTER", "ESCAPE", "TAB", "INPUT", "BUTTON", "DIV", "SPAN", "FORM",
+               # 표준이 정한 이름 — 어느 시스템이든 같은 글자를 쓴다 (실험: OTP 표준 RFC 6238 의 알고리즘 이름 'SHA512' 를 원본 시스템의
+               # 코드 값으로 보고 인계를 돌려보냈다. 같은 줄의 SHA1·SHA256 은 시작 전부터 있어 걸리지 않았다)
+               "SHA1", "SHA224", "SHA256", "SHA384", "SHA512", "MD5", "HMAC", "AES", "RSA", "ECDSA", "PBKDF2", "ARGON2", "TOTP", "HOTP",
+               "UTF8", "UTF16", "ASCII", "BASE32", "BASE64", "HEX", "GZIP", "UUID", "HTTP", "HTTPS", "UTC", "GMT", "ISO", "XML",
+               "YAML", "TOML", "CSV", "PDF", "PNG", "JPG", "JPEG", "GIF", "SVG", "RGB", "RGBA", "INFO", "WARN", "ERROR", "DEBUG", "TRACE"}
 
 
 def _code_literals(text: str) -> set[str]:

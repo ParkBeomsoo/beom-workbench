@@ -3013,12 +3013,25 @@ new QWebChannel(qt.webChannelTransport, async (ch) => {
   });
   api.agentsChanged.connect((raw) => { S.agents = JSON.parse(raw); pickReadyAgent(); renderSide(); if (!S.current) renderHome(); });
   // 진행 중일 때만 자주(1.5초), 한가하면 5초, 창이 가려져 있으면 쉰다 — 앱이 쓸데없이 일하지 않게
+  // 갱신 한 번이 오래 걸리면(파일 접근이 느린 때 — 보안 검사·업데이트 중, 작업이 아주 많을 때) 걸린 시간의 네 배는 쉰다.
+  // 그대로 1.5초 뒤에 또 물으면 앱이 쉬지 못해 창이 굼떠진다
   const tick = async () => {
+    const t0 = performance.now();
     if (!document.hidden) { try { await refresh(); } catch (e) { /* 다음 번에 다시 */ } }
+    const took = performance.now() - t0;
     const busy = (S.detail && S.detail.running) || S.runs.some((r) => r.tone === "run");
-    setTimeout(tick, document.hidden ? 4000 : busy ? 1500 : 5000);
+    setTimeout(tick, Math.min(15000, Math.max(document.hidden ? 4000 : busy ? 1500 : 5000, took * 4)));
   };
   setTimeout(tick, 1500);
+  // 진행 표시(점·막대)의 박자 — 0.8초에 한 번 html 의 data-beat 를 0~3 으로 돌리고, 모양은 app.css 가 정한다. 계속 도는 CSS
+  // 애니메이션 대신 쓴다 (그쪽은 초당 60번 그려서 작업이 도는 동안 코어 하나를 넘게 썼다). 움직일 것이 없으면 아무것도 바꾸지 않는다
+  const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let beat = 0;
+  setInterval(() => {
+    if (document.hidden || calm.matches || !document.querySelector(".tone-run, .state.run i, .pulse, .stepper .st.now")) return;
+    beat = (beat + 1) % 4;
+    document.documentElement.dataset.beat = beat;
+  }, 800);
   // 에이전트 상태는 창으로 돌아왔을 때와 5분마다만 (확인할 때마다 CLI 를 띄운다 — 실행기는 5분 안이면 마지막 값을 준다)
   const agentsNow = () => Promise.all([call("agentStatus"), call("sandboxStatus"), call("engineStatus"), call("toolsCatalog")]).then(([r, s, e, tc]) => {
     if (r.ok) S.agents = r.data; if (s.ok) S.sandbox = s.data; if (e.ok && e.data) S.engines = e.data; if (tc.ok && tc.data) S.tools = tc.data; renderSide(); });
