@@ -149,8 +149,10 @@ def opus_model(model: str | None = None) -> str:
     return name if re.fullmatch(r"(?:claude-)?opus(?:-\d+)*(?:\[1m\])?", name) else "opus"
 
 
-def helper_run(run: dict, *, requested: str = "") -> dict:
-    """Explicit models for child CLI calls. Never inherit a costly or unknown account default."""
+def helper_run(run: dict, *, requested: str = "", craft: bool = False) -> dict:
+    """Explicit models for child CLI calls. Never inherit a costly or unknown account default.
+    craft: this helper makes or repairs the thing the person receives (the designer drawing a screen) — it keeps the person's effort
+    up to high. Every other helper (research, boards, structure, review, judging) stays at medium."""
     agent = run.get("agent") or "claude"
     model = (requested or run.get("model") or "").strip().lower()
     if agent == "claude":
@@ -162,10 +164,11 @@ def helper_run(run: dict, *, requested: str = "") -> dict:
     else:
         return run
     effort = run.get("effort")
-    # Helpers stay at medium. Measured on two briefs, blind beside real sites: high placed 2.0 against 2.5 on one and tied at 1.0 on
-    # the other, where it also made 77 pictures against 22, ran about four times as long and was called machine-made 3 times of 4
-    # against 0 - no consistent gain for a third more cost.
-    return {**run, "model": model, "_helper": True, "effort": effort if effort in ("low", "medium") else "medium"}
+    # Helpers stay at medium. Measured on two briefs, blind beside real sites: high for every helper placed 2.0 against 2.5 on one and
+    # tied at 1.0 on the other, where it also made 77 pictures against 22, ran about four times as long and was called machine-made
+    # 3 times of 4 against 0 - no consistent gain for a third more cost. The one place the pages differed was the screen itself.
+    top = ("low", "medium", "high") if craft else ("low", "medium")
+    return {**run, "model": model, "_helper": True, "effort": effort if effort in top else top[-1]}
 
 
 def _claude_alias(model: str) -> str:

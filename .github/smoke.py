@@ -93,6 +93,8 @@ def quality() -> None:
             main_request = {"agent": vendor, "model": parent, "effort": "high"}
             child_request = agents.helper_run(main_request)
             assert child_request["model"] == safe and child_request["effort"] == "medium"
+            maker = agents.helper_run({**main_request, "effort": "max"}, craft=True)  # the designer drawing the screen: high, never above
+            assert maker["model"] == safe and maker["effort"] == "high"
             assert main_request["model"] == parent
         with patch.dict(os.environ, BEOM_WORKBENCH_JUDGE_MODEL="fable"):
             assert designreview.judge_model() == "opus"

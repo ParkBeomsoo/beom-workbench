@@ -553,24 +553,25 @@ def _codex_designer(settings, run: dict, cwd: Path, prompt: str, tools: list[str
 
 
 
-def _run_designer(settings, run: dict, cwd: Path, prompt: str, tools: list[str] | None = None) -> dict:
-    """One designer call; tried once more when its sign-in was turned down (review.signed_out) — hours of the other designers' work hang on it."""
+def _run_designer(settings, run: dict, cwd: Path, prompt: str, tools: list[str] | None = None, *, craft: bool = False) -> dict:
+    """One designer call; tried once more when its sign-in was turned down (review.signed_out) — hours of the other designers' work hang on it.
+    craft: the call draws or repairs a screen the person receives (agents.helper_run)."""
     from beom_workbench.core import review
-    out = _designer_once(settings, run, cwd, prompt, tools)
+    out = _designer_once(settings, run, cwd, prompt, tools, craft=craft)
     if review.signed_out(out):
         spent = float(out.get("cost_usd") or 0)
-        out = _designer_once(settings, run, cwd, prompt, tools)
+        out = _designer_once(settings, run, cwd, prompt, tools, craft=craft)
         out["cost_usd"] = round(float(out.get("cost_usd") or 0) + spent, 4)
     return out
 
 
-def _designer_once(settings, run: dict, cwd: Path, prompt: str, tools: list[str] | None = None) -> dict:
+def _designer_once(settings, run: dict, cwd: Path, prompt: str, tools: list[str] | None = None, *, craft: bool = False) -> dict:
     """디자이너 에이전트를 한 번 돌린다 — {ok, text, cost_usd, error}."""
     from beom_workbench.core import agenthome, agents, rounds
     agent_id = run.get("agent") or "claude"
     if rounds.helper_exhausted(settings, run):
         return {"ok": False, "cost_usd": 0, "error": "사용자가 설정한 작업 예산에 도달했습니다"}
-    run = agents.helper_run(run)
+    run = agents.helper_run(run, craft=craft)
     if agent_id == "codex":
         return _codex_designer(settings, run, cwd, prompt, tools or TOOLS)
     if agent_id != "claude":
@@ -1655,7 +1656,7 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
             bench=bench_block, position=_position_text(c["position"]) or "(없음)",
             tokens=_tokens_again(c["stem"], x["label"]),
             parts_rule=parts_rule, image_rule=image_rule,
-            guide=gtext["screen"], skill_line=_skill_line(gtext["screen"])))
+            guide=gtext["screen"], skill_line=_skill_line(gtext["screen"])), craft=True)
     if spent("screen"):
         return fail(cap_error)
     outs = _parallel([screen(c, x) for c, x in zip(chosen, ranked)])
@@ -1934,7 +1935,8 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
                 fixes=" / ".join(dict.fromkeys(_blocking(c.get("lint")) + designreview.blockers(c) + behind(c))),
                 bench=bench_block, position=_position_text(c.get("position")) or "(없음)",
                 measured=designreview.measured(c["variety"]) if c.get("variety") else "(없음)",
-                guide=gtext["refine"], skill_line=_skill_line(gtext["refine"]), image_rule=image_rule, history=c.get("history") or ""))
+                guide=gtext["refine"], skill_line=_skill_line(gtext["refine"]), image_rule=image_rule, history=c.get("history") or ""),
+                craft=True)
         sig0 = {c["stem"]: _look_sig(work, c["stem"]) for c in todo}
         outs = _parallel([refine(c) for c in todo])
         cost += sum(o.get("cost_usd", 0) for o in outs)
