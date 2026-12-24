@@ -86,7 +86,13 @@ PUBLIC_PAGE = ("일하는 화면과 공개 페이지(처음 온 사람이 이해
                "이름을 가린 비교 여덟 번 모두). 기계가 만든 티도 같은 비교에서 나왔다: 생각 하나·부품 하나를 구획마다 되풀이한 것, 모든 구획이 "
                "같은 짜임(제목·한 줄·카드 줄)인 것, 한 가지 제목 글꼴과 한 가지 크기 차이로 끝까지 간 것, 같은 단추·안내를 여러 번 놓은 것, "
                "페이지가 자기 예시를 설명하는 글, 지어낸 이름이 구획마다 다시 나오는 것, 만든 그림과 코드로 그린 도형의 화풍이 섞인 것, 같은 물건이 그림마다 다르게 그려진 것, 여는 곳(무엇의 페이지인지·길잡이)과 닫는 곳(맺음)이 빈 것. "
-               "브랜드의 생각은 구획마다 모습을 바꿔 나타난다 — 크게 한 번, 작게 한 번, 그림으로 한 번.")
+               "브랜드의 생각은 구획마다 모습을 바꿔 나타난다 — 크게 한 번, 작게 한 번, 그림으로 한 번. "
+               "페이지의 깊이도 실제와 견준다 — 툴킷이 잰 '페이지 전체'(길이·구획·글의 양·큰 그림)가 견줄 실제 페이지들 가운데 가장 얕은 곳에도 "
+               "한참 못 미치면 방문자가 묻는 것을 덜 답한 페이지다 (실험: 실제 페이지의 절반 길이인 시안이 이름을 가린 비교마다 '구획이 적고 "
+               "깊이가 얕다'로 실제 페이지 아래에 놓였다). 견줄 페이지들이 답하는데 이 페이지에 없는 물음을 찾아, 요청에 있는 사실로 답할 수 "
+               "있는 것만 구획으로 더한다 — 파는 것을 쓰는 모습을 구획마다 다른 깊이로(전체 모습, 하나를 열어 본 모습, 일이 다음으로 넘어가는 "
+               "순간), 처음 온 사람이 흔히 묻는 것, 행동한 뒤에 일어나는 일. 리뷰는 이 차이를 빠진 물음과 함께 고칠 점으로 낸다. 실제 페이지의 "
+               "길이 가운데 후기·고객 로고·숫자처럼 이 요청에 없는 사실로 채운 몫은 따라가지 않는다 — 그 몫만큼 짧은 것은 결함이 아니다.")
 
 PROMPT = """너는 제품 디자인 팀의 시니어 디자인 디렉터다. 다른 사람이 만든 {what}을 처음 본다. 아래 그림 파일을 Read 로 직접 열어 본다
 (시안마다 PC·휴대폰 그림, 그리고 참고한 실제 서비스 화면). 그림 여러 장은 한 번에 함께 연다. 아래 그림이 시안의 지금 판 전부다 — 폴더의
@@ -603,8 +609,16 @@ def measured(v: dict) -> str:
         parts.append(f"그림이 차지한 면적 {v['image_area']}%")
     if v.get("boxed") is not None:
         parts.append(f"테두리 두른 상자 {v['boxed']}개")
-    parts.append(f"글자 크기 {len(v.get('sizes') or [])}가지 {v.get('sizes')}, 글자 색 {v.get('text_colors')}가지, 단추 모양 {v.get('buttons', '?')}가지, "
-                 f"모서리 {len(v.get('radii') or [])}가지 {v.get('radii')}, 선 {len(v.get('lines') or [])}가지 {v.get('lines')}, 그림자 {v.get('shadows')}가지")
+    if "sizes" in v or "text_colors" in v:  # a draft shot without the screen check carries the page's length alone
+        parts.append(f"글자 크기 {len(v.get('sizes') or [])}가지 {v.get('sizes')}, 글자 색 {v.get('text_colors')}가지, 단추 모양 {v.get('buttons', '?')}가지, "
+                     f"모서리 {len(v.get('radii') or [])}가지 {v.get('radii')}, 선 {len(v.get('lines') or [])}가지 {v.get('lines')}, 그림자 {v.get('shadows')}가지")
+    pg = v.get("page") or {}
+    if pg.get("height"):  # measured in px at the PC width; told in screens, the unit the pieces of a look come in
+        from beom_workbench.core import screens
+        pg = {**pg, "screens": round(pg["height"] / screens.DESKTOP[1], 1)}
+    if pg.get("screens"):
+        parts.append(f"페이지 전체 — 길이 {pg['screens']} 화면"
+                     + (f", 제목 단 구획 {pg.get('sections', 0)}곳, 글 {pg['chars']}자, 큰 그림·영상 {pg.get('pictures', 0)}장" if "chars" in pg else ""))
     h = v.get("hangul") or {}
     if h.get("blocks"):
         parts.append(f"한글 글 요소 {h['blocks']}곳 — 여러 줄로 감기는데 낱말 단위 줄바꿈(keep-all)이 아닌 곳 {h.get('wrap_break', 0)}, "

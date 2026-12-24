@@ -943,6 +943,24 @@ AUDIT_JS = r"""(() => {
           if (w >= 48 && h >= 48) area += w * h;
         }
         picShare = Math.min(1, area / (vw * vh)); }
+      // 페이지 전체의 깊이 — 길이(화면 수)·제목 단 구획·글의 양·큰 그림. 첫 화면만 재면 실제 페이지의 절반 길이인 시안이 같아 보인다
+      // (실험: 공개 페이지 시안은 4.3~4.8 화면·구획 4~6곳, 같은 분야 실제 페이지 여덟 곳은 모두 8.9 화면 이상 — 리뷰가 이 차이를 볼 사실이 없었다)
+      // height: px — the window may be as tall as the page when it is shot whole, so the reader divides by the screen's height
+      const page = { height: 0, sections: 0, chars: 0, pictures: 0 };
+      if (document.body) {
+        page.height = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight);
+        page.sections = [...document.querySelectorAll("h1,h2")].filter(vis).length;
+        const tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        while (tw.nextNode()) {
+          const el = tw.currentNode.parentElement, t = tw.currentNode.textContent.trim();
+          if (t && el && !/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(el.tagName) && vis(el)) page.chars += t.length;
+        }
+        for (const e of document.body.querySelectorAll("img,video,canvas,svg")) {
+          if (e.ownerSVGElement || !vis(e) || behind(e)) continue;
+          const r = e.getBoundingClientRect();
+          if (r.width >= 160 && r.height >= 160) page.pictures++;  // 내용으로 읽히는 크기 — 아이콘·로고·글머리 그림은 세지 않는다
+        }
+      }
       // 첫 화면 바탕의 밝기와 온도 — 고르게 놓은 점마다 그 자리에 칠해진 바탕색을 재어 평균한다. 방향의 자리(밝다·어둡다, 따뜻하다·
       // 차갑다)가 화면까지 지켜졌는지 견줄 사실 (실험: 어둡고 차가운 브랜드 보드가 화면에서 미색 바탕으로 바뀌었다)
       let bgLight = null, bgWarm = null, bgChroma = null;
@@ -958,7 +976,7 @@ AUDIT_JS = r"""(() => {
       unseen.frames = [...document.querySelectorAll("iframe,frame,object,embed")].filter(vis).length;  // their pages are not measured
       return JSON.stringify({ issues: out, variety: { fonts: [...fonts], sizes: [...sizes].sort((a, b) => a - b), text_colors: colors.size,
                                                        radii: [...radii].slice(0, 20), lines: [...lines].slice(0, 20), shadows: shadows.size, buttons: buttonLooks.size,
-                                                       mixed_slots: mixedSlots, boxed, image_area: Math.round(picShare * 100),
+                                                       mixed_slots: mixedSlots, boxed, image_area: Math.round(picShare * 100), page,
                                                        bg_light: bgLight, bg_warm: bgWarm, bg_chroma: bgChroma, hangul },
                               // the page has its own dialog component — a native confirm()/alert() beside it is the one window
                               // drawn by the browser, not by the product (request5: delete asked through confirm() next to <dialog>s)

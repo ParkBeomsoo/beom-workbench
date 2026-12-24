@@ -1073,7 +1073,9 @@ def _shoot(root: Path, files: list[Path], prefix: str, settings=None, screen: bo
               "pc_parts": parts(pc_of[i]), "mobile_parts": parts(m_of[i]),
               "lint": _lint((pc_of[i] or {}).get("audit"), det.get(f.stem), audited=screen, why=why(pc_of[i]),
                             det_error=det_failed.get(f.stem, "")),
-              "variety": ((pc_of[i] or {}).get("audit") or {}).get("variety") if screen else None,
+              # a draft shot without the screen check still says how long the page is — its screen-high pieces, the unit the check uses
+              "variety": ((pc_of[i] or {}).get("audit") or {}).get("variety") if screen
+              else ({"page": {"screens": len((pc_of[i] or {}).get("parts") or [])}} if (pc_of[i] or {}).get("parts") else None),
               "off_system": _off_system(f) if screen else []} for i, f in enumerate(files)]
     for i, it in enumerate(items):
         if screen and m_of[i] is not None:
