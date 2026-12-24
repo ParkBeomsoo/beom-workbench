@@ -4299,13 +4299,15 @@ class Runner:
         (그대로 더하면 라운드가 쌓일수록 비용이 부풀고 비용 상한이 일찍 걸린다).
         idle: 한 턴도 돌지 않은 결과 — 쓴 것이 없다. 이어 받은 세션이 일을 시작하기 전에 앞의 누적값을 빈 결과로 다시 알려 줄 때가 있는데
         (앞 라운드를 백그라운드 작업이 남은 채 닫은 뒤), 그 값이 마지막 값보다 작으면 '새 세션'으로 보고 통째로 다시 더했다 — 실측:
-        13.33 뒤에 온 빈 결과 12.89 가 그대로 더해져 실행 비용이 60.5 → 73.4 달러가 됐다. 이런 결과는 세지 않고 마지막 값도 내리지 않는다."""
+        13.33 뒤에 온 빈 결과 12.89 가 그대로 더해져 실행 비용이 60.5 → 73.4 달러가 됐다. 이런 결과는 더하지 않는다. 다만 세션은 그 값에서
+        다시 세어 가므로(다음 결과는 13.02) 기준은 그 값으로 맞춘다 — 기준을 그대로 두면 다음 결과가 '줄어든 값'으로 통째로 더해진다."""
         cumulative = getattr(self.agent, "cost_cumulative", False)
 
         def put(r):
             seen = r.setdefault("cost_sessions", {})
             last = float(seen.get(session_id) or 0) if cumulative else 0.0
             if cumulative and idle and reported <= last:
+                seen[session_id] = reported
                 return
             delta = reported - last if reported >= last else reported  # 줄었으면 새 세션으로 본다
             seen[session_id] = reported
