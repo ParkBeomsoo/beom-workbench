@@ -254,6 +254,48 @@ RANK_PROMPT = """너는 제품 디자인 팀의 시니어 디자인 디렉터다
 """
 
 
+VET_PROMPT = """너는 제품 디자인 팀의 시니어 디자인 디렉터다. 아래 그림은 실제 제품의 공개 페이지를 찍은 것이다 — 우리 시안을 이 페이지들과
+이름을 가리고 섞어 줄 세우는 비교에 넣으려 한다. Read 로 모두 열어 본다 (첫 화면, 있으면 페이지 전체를 차례로 줄여 놓은 한 장도).
+이 대화의 다른 맥락은 없다.
+
+그림마다 그 비교의 잣대로 쓸 수 있는지 판정한다. 쓸 수 있다 = 실제 제품의 공개 페이지가 여는 곳부터 알아볼 만큼 온전히 찍혔다.
+쓸 수 없다(usable=false, 까닭을 적는다) = 중간에서 끊기거나 같은 화면이 되풀이 찍힌 캡처, 낮은 해상도, 팝업·채팅창·쿠키 안내가 내용을 가린
+캡처, 로그인·가입·오류·차단 화면, 제품의 페이지가 아닌 것(검색 결과·기사·목록 사이트). 실제 제품이라고 후하게 보지 않는다 — 이런 그림이
+잣대가 되면 시안이 실제보다 높아 보인다. 디자인이 좋은지 나쁜지는 여기서 보지 않는다 (그것은 줄 세울 때 본다).
+
+<captures>
+{captures}
+</captures>
+
+결과는 마지막에 JSON 하나로만: {{"bench": [{{"label": "new-1", "usable": true, "reason": ""}}]}}
+"""
+
+
+def vet_bench(settings, run_: dict, items: list[dict]) -> dict:
+    """Judge whether real pages found after the structure review are fit to stand in the blind rank. The structure review vets
+    the first set; a page found later has no verdict, and an unvetted capture (cut, covered, a login wall) must not become a
+    yardstick. Result: {ok, verdicts: [{usable, reason}] in the order of items, cost_usd}. A capture the judge left out is not approved."""
+    from beom_workbench.core import agents, review
+    root = Path(run_["target_root"]).resolve()
+    judge_run = agents.helper_run(run_)
+    if judge_run.get("agent", "claude") == "claude":
+        judge_run["model"] = judge_model()
+    lines = "\n".join(f"- new-{i + 1}: {(root / b['shot']).as_posix()}"
+                      + (f" (첫 화면) · 전체: {(root / b['sheet']).as_posix()}" if b.get("sheet") else "") for i, b in enumerate(items))
+    out = review._run(settings, judge_run, VET_PROMPT.format(captures=lines))
+    said = {}
+    for j in _objects(out.get("text") or ""):
+        if isinstance(j, dict) and isinstance(j.get("bench"), list):
+            said = {str(x.get("label") or ""): x for x in j["bench"] if isinstance(x, dict)}
+            break
+    verdicts = []
+    for i in range(len(items)):
+        x = said.get(f"new-{i + 1}") or {}
+        verdicts.append({"usable": x.get("usable") is True,
+                         "reason": " ".join(str(x.get("reason") or "").split())[:160]})  # cut: a one-line reason for the run record
+    return {"ok": bool(said), "verdicts": verdicts, "cost_usd": out.get("cost_usd", 0), **({} if said else {"error": out.get("error") or "판정을 읽지 못함"})}
+
+
 def rank_blind(settings, run_: dict, task: str, items: list[dict], bench: list[dict], shuffles: int = RANK_SHUFFLES,
                anchor: str | None = None) -> dict:
     """블라인드 순위 — 우리 화면들(items: [{label, pc}])을 견줄 실제 제품 화면(bench: [{shot}])과 섞고, 이름을 가린 채 순서를 바꿔 여러 번

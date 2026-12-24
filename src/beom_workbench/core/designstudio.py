@@ -429,6 +429,36 @@ BENCH_PROMPT = """너는 제품 디자인 팀의 디자인 리서처다. 디자�
 "composition": "구성", "why": "평이 좋다는 근거"}}]}}
 """
 
+# The blind rank needs RANK_MIN real pages. The researcher gathers that many, then the structure review drops the captures it
+# cannot use (cut, covered, staged) — and nothing replaced them: a whole app run lost two of six, the rank never ran, and the
+# looks went out with no word on how they stand beside real pages. This asks for the missing ones, told what was dropped and why.
+MORE_BENCH_PROMPT = """너는 제품 디자인 팀의 디자인 리서처다. 디자이너들의 시안을 같은 분야의 실제 공개 페이지와 이름을 가리고 섞어 줄 세우려는데
+실제 페이지가 모자란다 — {need}곳을 더 찾아 찍는다 (파일은 만들지 않는다).
+
+<brief>
+{brief}
+</brief>
+
+<have>
+이미 있는 실제 페이지 (다시 찍지 않는다):
+{have}
+</have>
+
+<dropped>
+리뷰어가 잣대로 쓸 수 없다고 뺀 것과 그 까닭 (같은 제품을 다시 내지 않는다 — 같은 까닭으로 빠질 페이지도 고르지 않는다):
+{lost}
+</dropped>
+
+1. 같은 분야에서 실제로 쓰이는 제품의 공개 페이지를 찾는다 (WebSearch) — 위에 없는 제품으로, 사용자 평이 좋은 것부터. 같은 분야에서 더 찾을 수
+   없으면 가까운 분야의 같은 종류 페이지로 넓힌다. 검색 결과·기사·목록 사이트는 제품의 페이지가 아니다.
+2. mcp__beom-workbench__wb_design_refs(urls=[...], whole=true) 로 끝까지 찍는다.
+3. 찍힌 그림(첫 화면과 whole)을 Read 로 열어 확인한다 — 중간에서 끊겼거나, 팝업·채팅창이 내용을 가렸거나, 해상도가 낮거나, 로그인·차단 화면이면
+   버리고 다른 것을 찾는다. 쓸 만한 것이 {need}곳이 되면 멈춘다. 찾을 수 없으면 찾은 만큼만 낸다 (채우려고 맞지 않는 것을 넣지 않는다).
+마지막에 JSON 하나로만:
+{{"bench": [{{"product": "제품 이름", "role": "task 또는 craft", "url": "찍은 주소", "shot": "wb_design_refs 가 돌려준 그림 경로",
+"composition": "구성 한 줄", "why": "평이 좋다는 근거"}}]}}
+"""
+
 BENCH_BLOCK = """<benchmarks>
 견줄 화면 — 실제 제품의 화면이다 (Read 로 연다). 같은 과업을 푸는 제품은 과업·구성·정보 밀도·상태의 잣대, 마감 본보기는 글자·여백·색·
 화면의 정보 위계, 상호작용과 표현의 완성도를 견준다. 제품의 개성은 유지한다.
@@ -1497,6 +1527,12 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
         if not web:
             return {"bench": [], "cost_usd": 0, "error": "웹 접속을 허락하지 않아 견줄 화면 없이 진행"}
         res = _run_designer(settings, run, work, BENCH_PROMPT.format(brief=brief, n=BENCH, rank_min=RANK_MIN, have=_have_block(root, refs)), BENCH_TOOLS)
+        got = found(res)
+        _measure_bench(work, got[:6])
+        return {**res, "bench": got[:6]}
+
+    def found(res: dict) -> list[dict]:
+        """The real product screens a researcher's answer names — only the ones the toolkit itself captured in this run."""
         # 참고 화면(refs)도 툴킷이 찍은 것이다 (그림이 있다) — 그 주소를 버리면 모음에 주소 없이 쌓여, 같은 제품이 이름만 달리
         # ('GitHub 프로필 (기여 달력)' · 'GitHub (프로필 페이지 — 기여 달력)') 순위 묶음에 두 번 들어갔다 (실험: 일곱 번 모두)
         captured = _capture_index(settings, run, root, refs)
@@ -1515,16 +1551,17 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
             if not url and len(urls) == 1:
                 url = next(iter(urls))
             if url in urls and not any(g["shot"] == rel or g["url"] == url for g in got):
-                got.append({"product": str(b.get("product") or "")[:60], "role": b.get("role") if b.get("role") in ("task", "craft") else "",
+                got.append({"product": str(b.get("product") or "")[:60],  # cut: a product name is a short label
+                            "role": b.get("role") if b.get("role") in ("task", "craft") else "",
                             # 다시 열어 잴 주소는 툴킷이 찍은 기록에 있는 것만 — 디자이너가 적은 아무 주소나 브라우저로 열지 않는다
                             "url": url, "shot": rel,
-                            "composition": " ".join(str(b.get("composition") or "").split())[:400], "why": str(b.get("why") or "")[:200]})
+                            "composition": " ".join(str(b.get("composition") or "").split())[:400],  # cut: the researcher's note beside the picture, which holds the whole page
+                            "why": str(b.get("why") or "")[:200]})  # cut: a one-line reason for the record
         for g in got:  # a page shot to its end (wb_design_refs whole=true) — its sheet goes to designers, reviewer and the blind rank
             sheet = _sheet_of(root, g["shot"])
             if sheet:
                 g["sheet"] = sheet
-        _measure_bench(work, got[:6])
-        return {**res, "bench": got[:6]}
+        return got
 
     def brand_review(files: list[Path], position_of: dict):
         shots = _shoot(root, files, "brand", settings, screen=False)
@@ -1611,6 +1648,7 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
     # An omitted or ambiguous verdict does not approve a reference. A small set
     # is still useful to the designer, but never pad it with unrelated screenshots.
     vetted, dropped, seen = [], [], set()
+    found_all = [dict(b) for b in bench]
     for i, item in enumerate(bench, 1):
         rating = verdict.get(f"bench-{i}") or {}
         keys = _product_keys(item)
@@ -1631,8 +1669,45 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
         _library_add(settings, root, vetted, scope=scope)
     if len(pool) > len(bench):
         note("rank_pool", products=[b["product"] for b in pool], from_library=len(pool) - len(bench))
-    if 0 < len(pool) < RANK_MIN:
+    # pages shot to their end = the researcher was gathering a field of public pages for the rank; a working screen's few
+    # benchmarks sit behind logins and are not chased (the researcher once spent 12 minutes hunting public demos)
+    topup = bool(web and brief.strip() and len(pool) < RANK_MIN and any(b.get("sheet") for b in found_all))
+    if 0 < len(pool) < RANK_MIN and not topup:
         note("rank_skipped", products=len(pool), need=RANK_MIN)
+
+    def more_bench() -> dict:
+        """Find the real pages the blind rank still lacks, while the screens are being drawn (it costs the run no waiting).
+        Each find gets its own verdict before it joins the pool — an unvetted capture is not a yardstick."""
+        added, lost, outs_, spent_, err = [], [], [], 0.0, ""
+        known = [*found_all, *pool]
+        try:
+            while len(pool) + len(added) < RANK_MIN:  # bound: a pass that brings no usable real page ends the search
+                have = "\n".join(f"- {b.get('product') or ''} ({b.get('url') or ''})" for b in [*pool, *added]) or "(없음)"
+                gone = "\n".join(f"- {p}: {why}" for p, why in [*dropped, *lost]) or "(없음)"
+                res = _run_designer(settings, run, work, MORE_BENCH_PROMPT.format(
+                    brief=brief, need=RANK_MIN - len(pool) - len(added), have=have, lost=gone), BENCH_TOOLS)
+                outs_.append(res)
+                spent_ += res.get("cost_usd", 0)
+                taken = set().union(*(_product_keys(b) for b in known)) if known else set()
+                new = []
+                for g in found(res):
+                    keys = _product_keys(g)
+                    if not keys & taken:  # a product already in the pool, or already dropped, is not found again
+                        new.append(g)
+                        taken |= keys
+                if not new:
+                    break
+                known += new
+                vr = designreview.vet_bench(settings, run, new)
+                spent_ += vr.get("cost_usd", 0)
+                good = [g for g, v in zip(new, vr["verdicts"]) if v["usable"]]
+                lost += [(g["product"], v["reason"] or "비교 적합성 미확인") for g, v in zip(new, vr["verdicts"]) if not v["usable"]]
+                if not good:
+                    break
+                added += good
+        except Exception as e:  # noqa: BLE001 — the screens drawn beside this search must not be lost to it
+            err = str(e)[:200]  # cut: diagnostic preview only
+        return {"added": added[:RANK_POOL - len(pool)], "lost": lost, "cost_usd": spent_, "outs": outs_, "error": err}
     meta = st.get("meta") or {}
     sinfo = {Path(x["file"]).stem: x for x in st["items"]}
 
@@ -1659,9 +1734,19 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
             guide=gtext["screen"], skill_line=_skill_line(gtext["screen"])), craft=True)
     if spent("screen"):
         return fail(cap_error)
-    outs = _parallel([screen(c, x) for c, x in zip(chosen, ranked)])
+    outs = _parallel([screen(c, x) for c, x in zip(chosen, ranked)] + ([more_bench] if topup else []))
+    more = outs.pop() if topup else None
     cost += sum(o.get("cost_usd", 0) for o in outs)
     note("screen", structs=[c["struct"] for c in chosen], took=_took(outs))
+    if more is not None:
+        cost += more["cost_usd"]
+        pool.extend(more["added"])
+        if more["added"]:
+            _library_add(settings, root, more["added"], scope=scope)
+        note("bench_more", added=[b["product"] for b in more["added"]], dropped=more["lost"], products=len(pool), took=_took(more["outs"]),
+             **({"error": more["error"]} if more["error"] else {}))
+        if len(pool) < RANK_MIN:
+            note("rank_skipped", products=len(pool), need=RANK_MIN)
 
     visual_keys: dict[tuple[str, int], str] = {}
 
