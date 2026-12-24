@@ -780,7 +780,7 @@ def _memo(key, stamp, fn, max_age: float | None = None):
 
 
 _IDLE: dict = {}  # 실행 id → (run 객체, 본 시각, 잡은 실행기가 있었나, 요약)
-IDLE_RECHECK = 12.0  # 아무도 잡고 있지 않은 실행을 다시 들여다보는 간격(초)
+IDLE_RECHECK = 12.0  # 아무도 잡고 있지 않은 실행을 다시 들여다보는 간격(초)  # limit: resource guard — how often an idle run is re-read, never a limit on work
 
 
 def summary(settings, run: dict) -> dict:
@@ -789,7 +789,7 @@ def summary(settings, run: dict) -> dict:
     # 실행(runs 가 넘기는 run 은 그때 같은 객체다)은 몇 초에 한 번만 다시 본다. 진행 중인 실행과 방금 바뀐 실행은 매번 본다.
     hit = _IDLE.get(run["id"])
     now = time.monotonic()
-    if hit and hit[0] is run and not hit[2] and now - hit[1] < IDLE_RECHECK + int(run["id"][-2:], 16) % 8:  # 한꺼번에 몰리지 않게 실행마다 조금씩 다르게
+    if hit and hit[0] is run and not hit[2] and now - hit[1] < IDLE_RECHECK + int(run["id"][-2:], 16) % 8:  # 한꺼번에 몰리지 않게 실행마다 조금씩 다르게  # cut: the id's last two digits only spread the re-checks, no data is dropped
         return dict(hit[3])
     alive = runner.lock_owner(settings, run["id"]) is not None
     value = dict(_memo(("summary", run["id"]), (_run_stamp(settings, run), alive), lambda: _summary(settings, run, alive)))

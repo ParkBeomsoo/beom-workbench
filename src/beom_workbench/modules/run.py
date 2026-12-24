@@ -3715,12 +3715,12 @@ def _code_diff_parts(run: dict) -> tuple[str, list[str], list[str]]:
 
 OTHERS_SHOWN = 200
 DELTA_CONTEXT = 12  # 바뀐 부분만 보여 줄 때 앞뒤로 함께 싣는 줄 수
-DELTA_MAX = 0.6  # 바뀐 부분이 그 파일 전체 diff 의 이 비율을 넘으면 전체를 다시 본다
+DELTA_MAX = 0.6  # 바뀐 부분이 그 파일 전체 diff 의 이 비율을 넘으면 전체를 다시 본다  # limit: past it the reviewer gets the whole file — the safe side, nothing goes unreviewed
 
 
 def _review_copy(run: dict, rel: str) -> Path:
     import hashlib
-    return inbox.run_dir(settings, run["id"]) / "reviewed" / (hashlib.sha1(rel.encode("utf-8", "replace")).hexdigest()[:20] + ".txt")
+    return inbox.run_dir(settings, run["id"]) / "reviewed" / (hashlib.sha1(rel.encode("utf-8", "replace")).hexdigest()[:20] + ".txt")  # cut: a file name made from the path's hash, not content
 
 
 def _keep_review_copies(run: dict, seen: list[str], drop: list[str]) -> None:
