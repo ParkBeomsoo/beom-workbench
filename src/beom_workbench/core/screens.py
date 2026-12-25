@@ -183,8 +183,11 @@ def capture(pages: list[dict], timeout: float | None = None, coverage_dir: Path 
         raise ToolError("capability_unavailable", "화면 케이스에는 앱 구성요소가 필요함",
                         recovery="pip install 'beom-workbench[app]' (PySide6 WebEngine)")
     # 결과는 UTF-8 로 받는다 — Windows 기본 코드 페이지(cp949)로 나오면 한글 확인 결과가 깨진다
+    # QSG_RHI_PREFER_SOFTWARE_RENDERER: the engine draws without the graphics card already (--disable-gpu), but Qt still opened a
+    # device on the card when the first page was made, and waited for the card while another job filled it (measured on a card kept
+    # busy by a model job: 3-17 s per start, against a steady 2.5 s on the software adapter; the pictures are the same pixel for pixel)
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QTWEBENGINE_CHROMIUM_FLAGS="--disable-gpu --disable-lcd-text",
-               PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+               QSG_RHI_PREFER_SOFTWARE_RENDERER="1", PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     if sys.platform.startswith("linux"):
         # 사용자 네임스페이스가 막힌 배포판(Ubuntu 23.10+)·root 로 도는 컨테이너에서는 Chromium 샌드박스가 뜨지 못해 화면 엔진이
         # 시작하지 않는다 — 그때만 끈다 (찍는 것은 대상 폴더의 화면·툴킷이 고른 참고 화면이다)

@@ -1118,6 +1118,7 @@ def main() -> int:
     pages = spec.get("pages") or [spec]
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu --disable-lcd-text")  # 스크린샷에 글자 색 번짐(서브픽셀) 없이
+    os.environ.setdefault("QSG_RHI_PREFER_SOFTWARE_RENDERER", "1")  # no device on the graphics card either (core/screens.capture says why)
     from PySide6.QtCore import QTimer, QUrl
     from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
     from PySide6.QtWebEngineWidgets import QWebEngineView
