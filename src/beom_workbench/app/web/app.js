@@ -1144,7 +1144,7 @@ function procPop(anchor) {
       h("div", { class: "pc", text: p.cmd, title: p.cmd }),
       h("button", { class: "btn sm" + (p.kind === "agent" ? "" : " quiet"), onclick: () => kill(p) }, p.kind === "agent" ? "멈추기" : "끄기"))),
     killAll.length > 1 ? h("div", { class: "droot" }, h("span", { class: "pnote", text: "개발 서버·감시 명령처럼 끝나지 않는 것은 여기서 끄면 됩니다" }),
-      h("button", { class: "btn sm", onclick: async () => { for (const p of killAll) await call("killProc", S.current, p.pid); S.procsAt = 0; refresh(); closePop(); toast("모두 껐습니다"); } }, "모두 끄기")) : null) });
+      h("button", { class: "btn sm", onclick: async () => { const id = S.current; for (const p of killAll) await call("killProc", id, p.pid); S.procsAt = 0; refresh(); closePop(); toast("모두 껐습니다"); } }, "모두 끄기")) : null) });
 }
 function updateSendMode() {
   const b = document.querySelector(".composer .send"); if (!b || !S.detail) return;
@@ -1218,7 +1218,7 @@ async function sendMsg(queue) {
   if (r.ok) { S.msgAtts = []; drawMsgAtts(); if ((r.data.notes || []).length) toast(r.data.notes.join(" / "), 8000); }
   if (r.ok && !S.detail.running && !S.edit) {  // 멈췄거나 끝난 실행에 보내면 대화처럼 바로 이어서 진행
     t.value = ""; t.style.height = "auto";
-    const st = await call("start", S.current); if (st.ok) { S.startedAt = Date.now(); toast("보냈습니다. 이어서 진행합니다"); refresh(); }
+    const st = await call("start", id); if (st.ok) { S.startedAt = Date.now(); toast("보냈습니다. 이어서 진행합니다"); refresh(); }
     return;
   }
   if (r.ok) { t.value = ""; t.style.height = "auto"; updateSendMode();
@@ -1442,13 +1442,13 @@ async function startEdit(kind) {
 }
 function cancelEdit() { S.edit = null; S.sig.feed = ""; renderFeed(); }
 async function saveEdit(approve) {
-  const E = S.edit; let r;
+  const E = S.edit, id = S.current; let r;
   try {
     if (E.kind === "spec") {
       const reqs = E.reqs.filter((x) => x.text.trim()).map((x) => (x.id ? { id: x.id, text: x.text.trim() } : { text: x.text.trim() }));
-      r = await call("saveSpec", S.current, JSON.stringify({ requirements: reqs, cases: E.cases.map(rowToCase) }));
+      r = await call("saveSpec", id, JSON.stringify({ requirements: reqs, cases: E.cases.map(rowToCase) }));
     } else {
-      r = await call("savePlan", S.current, JSON.stringify({ summary: E.summary, steps: E.steps.map((x) => ({ title: x.title,
+      r = await call("savePlan", id, JSON.stringify({ summary: E.summary, steps: E.steps.map((x) => ({ title: x.title,
         files: x.files.split(",").map((f) => f.trim()).filter(Boolean), commands: x.commands.split("\n").map((c) => c.trim()).filter(Boolean),
         requirements: x.requirements, status: x.status })) }));
     }
@@ -1456,7 +1456,7 @@ async function saveEdit(approve) {
   if (!r.ok) return;
   S.edit = null;
   if (approve) {
-    const a = E.kind === "spec" ? await call("approveReviews", S.current, r.data.review_sig || "") : await call("approvePlan", S.current, r.data.plan_sig || "");
+    const a = E.kind === "spec" ? await call("approveReviews", id, r.data.review_sig || "") : await call("approvePlan", id, r.data.plan_sig || "");
     if (a.ok) toast(E.kind === "spec" ? "고친 내용으로 승인했습니다" : "고친 계획으로 승인했습니다");
   } else toast("저장했습니다. 확인 후 승인해 주세요");
   S.sig.feed = ""; refresh();
@@ -1767,10 +1767,10 @@ function startFooter(atEnd) {
     h("span", { class: "hint", text: atEnd ? "검증한 결과를 승인하거나 고칠 점을 보내세요" : "바로 시작: 지금 내용을 승인하고 고칠 점은 만들며 반영 (다시 묻지 않음)" }), again, go));
 }
 async function sendAndApprove(text) {
-  const D = S.detail, picks = S.picks && S.picks.sig === D.plan_sig ? S.picks.v : {};
-  const r = await call("sendAndApprove", S.current, text, D.review_sig || "", D.plan_sig || "", JSON.stringify(picks));
+  const D = S.detail, id = S.current, picks = S.picks && S.picks.sig === D.plan_sig ? S.picks.v : {};
+  const r = await call("sendAndApprove", id, text, D.review_sig || "", D.plan_sig || "", JSON.stringify(picks));
   if (r.ok) toast("승인했습니다. 고칠 점을 반영하며 만듭니다");
-  if (r.ok && !S.detail.running) await call("start", S.current);
+  if (r.ok && !D.running) await call("start", id);
   refresh();
 }
 function planCard(plan, asking) {
@@ -1850,9 +1850,9 @@ function licenseCard(L) {
     h("p", { class: "lead", text: L.warning }),
     h("p", { class: "f", text: "원본 코드를 이 프로젝트에 옮겨 써도 되는지 직접 확인해 주세요. 사내 코드라면 사용 허락이 있는지, 공개 코드라면 라이선스 조건을 지킬 수 있는지. 확인하면 남은 완료 판정으로 넘어갑니다. 옮기면 안 되면 작업을 멈추고, 원본을 보지 않고 요구사항만으로 새로 만드는 '요청사항으로 만들기'를 쓰세요." }),
     h("div", { class: "acts" }, h("button", { class: "btn primary", onclick: async () => {
-      const r = await call("ackLicense", S.current, L.warning);
+      const id = S.current, r = await call("ackLicense", id, L.warning);
       // start 는 이미 돌고 있으면 아무것도 하지 않는다 — 실행기가 기다리는 중이든 앱을 다시 켠 뒤든 바로 이어 간다
-      if (r.ok) { toast("확인했습니다. 완료 판정을 이어 갑니다"); await call("start", S.current); refresh(); }
+      if (r.ok) { toast("확인했습니다. 완료 판정을 이어 갑니다"); await call("start", id); refresh(); }
       else toast(r.error || "확인하지 못했습니다");
     } }, "확인했습니다. 옮겨도 됩니다")));
 }
@@ -2327,7 +2327,8 @@ function briefWaitText(tone) {
 }
 // 기획 패키지 — 기획서·정책서·화면 설계(와이어프레임)·테스트 시나리오와 점검 결과
 async function briefPane(p) {
-  const r = await fetchPane("briefFiles", S.current);
+  const id = S.current, r = await fetchPane("briefFiles", id);
+  if (S.current !== id || !S.detail) return;  // 답을 기다리는 사이 홈이나 다른 작업으로 옮겼다 — 떠난 탭을 그리지 않는다 (없는 작업을 읽다 오류가 났다)
   if (!r.ok) { p.append(failNote("기획 패키지를 읽지 못했습니다", r.error, () => { S.sig.right = ""; renderRight(); })); return; }
   const B = r.data, chk = B.check || {};
   const run = S.detail.run, done = !!S.detail.handoff, ready = done && !isBusy();
@@ -2355,7 +2356,8 @@ async function briefPane(p) {
   p.append(briefCheck(chk));
   p.append(h("div", { class: "doctabs" }, ...B.docs.map((d) => h("button", { "data-name": d.name, class: (d.name === S.briefDoc ? "on" : "") + (d.attachment ? " att" : ""),
     onclick: () => { S.briefDoc = d.name; S.sig.right = ""; renderRight(); } }, d.title))));
-  const doc = await fetchPane("readBriefDoc", S.current, S.briefDoc);
+  const doc = await fetchPane("readBriefDoc", id, S.briefDoc);
+  if (S.current !== id || !S.detail) return;
   if (doc.ok) p.append(docBody(B, S.briefDoc, doc.data.text).el);
   else p.append(failNote(`${S.briefDoc} 를 읽지 못했습니다`, doc.error, () => { S.sig.right = ""; renderRight(); }));
 }
@@ -2889,20 +2891,20 @@ function checksPane(p) {
 // 화면에 보이는 내용의 지문을 함께 보낸다 — 그 사이 에이전트가 바꿨으면 승인되지 않고 새 내용을 다시 보여 준다
 async function approveShown(what) {
   // 계획 확인 후 개발: 기준과 계획이 함께 떠 있으면 한 번에 승인한다 (각각 보인 내용 그대로)
-  const D = S.detail;
+  const D = S.detail, id = S.current;  // 답을 기다리는 사이 다른 작업을 열어도 승인·이어 가기는 승인한 그 작업으로 간다
   const reviews = D.reviews && D.reviews.count, plan = D.plan && D.plan.steps && D.plan.steps.length && !D.plan.approved;
   let ok = true;
-  if (reviews && (what === "reviews" || what === "both")) ok = (await call("approveReviews", S.current, D.review_sig || "")).ok && ok;
+  if (reviews && (what === "reviews" || what === "both")) ok = (await call("approveReviews", id, D.review_sig || "")).ok && ok;
   const picks = S.picks && S.picks.sig === D.plan_sig ? S.picks.v : {};
   let changed = [];
   if (plan && ok && (what === "plan" || what === "both")) {
-    const r = await call("approvePlanWith", S.current, D.plan_sig || "", JSON.stringify(picks));
+    const r = await call("approvePlanWith", id, D.plan_sig || "", JSON.stringify(picks));
     ok = r.ok && ok; changed = (r.data && r.data.changed) || [];
   }
   if (ok) toast((reviews && plan && what === "both" ? "기준과 계획을 승인했습니다. 끝날 때까지 진행합니다" : "승인했습니다")
     + (changed.length ? ` · 결정 ${changed.length}개를 바꿔 전달했습니다` : ""));
   // 실행기가 떠 있지 않은 실행(앱을 다시 켰거나 도중에 멈춤)에서 승인하면 이어서 진행한다 — 승인만 하고 아무 일도 없어 다시 진행하라고 적어야 했다
-  if (ok && !S.detail.running) await call("start", S.current);
+  if (ok && !D.running) await call("start", id);
   refresh();
 }
 // 에이전트가 실제로 일하는 중인가 — 실행기가 살아 있어도 사용자를 기다리면(내 차례) 일하는 중이 아니다
