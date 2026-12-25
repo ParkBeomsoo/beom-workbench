@@ -92,7 +92,14 @@ PUBLIC_PAGE = ("일하는 화면과 공개 페이지(처음 온 사람이 이해
                "깊이가 얕다'로 실제 페이지 아래에 놓였다). 견줄 페이지들이 답하는데 이 페이지에 없는 물음을 찾아, 요청에 있는 사실로 답할 수 "
                "있는 것만 구획으로 더한다 — 파는 것을 쓰는 모습을 구획마다 다른 깊이로(전체 모습, 하나를 열어 본 모습, 일이 다음으로 넘어가는 "
                "순간), 처음 온 사람이 흔히 묻는 것, 행동한 뒤에 일어나는 일. 리뷰는 이 차이를 빠진 물음과 함께 고칠 점으로 낸다. 실제 페이지의 "
-               "길이 가운데 후기·고객 로고·숫자처럼 이 요청에 없는 사실로 채운 몫은 따라가지 않는다 — 그 몫만큼 짧은 것은 결함이 아니다.")
+               "길이 가운데 후기·고객 로고·숫자처럼 이 요청에 없는 사실로 채운 몫은 따라가지 않는다 — 그 몫만큼 짧은 것은 결함이 아니다. "
+               "페이지 전체에서 잰 나머지 사실도 실제 페이지의 같은 사실 옆에 놓고 읽는다 — 그림이 덮은 넓이, 세 번 이상 나온 같은 글, 여러 번 쓴 "
+               "같은 그림 파일, 끝 화면의 링크와 글 (실험: 색 면과 글자로 끝까지 간 페이지는 그림이 넓이의 7%였고 같은 분야 실제 페이지 여섯은 "
+               "24~63%였다. 이름을 가린 판정 넷이 모두 '납작한 색 판이 끝까지 이어진다'와 빈 맺음을, 둘이 되풀이된 꼬리표를, 하나가 두 번 쓴 "
+               "그림을 적었는데, 이 사실들을 보지 못한 리뷰는 한 번도 적지 못했다). 실제 페이지들과 크게 벌어진 사실은 리뷰가 화면에서 그 "
+               "까닭을 찾아 고칠 점으로 낸다. 넓이를 채우려고 그림을 더하지 않는다 — 벌어진 몫은 이 제품이 실제로 보여 줄 것으로 메우고, "
+               "코드로 그린 제품 화면은 그림으로 세지 않았다는 것도 함께 본다. 되풀이는 개념이 그것으로 말할 때만 남긴다. 끝 화면은 요청에 "
+               "있는 것으로 맺는다 — 요청에 없는 페이지·연락처·약관으로 가는 링크는 지어내지 않고, 그 몫만큼 비는 것은 결함이 아니다.")
 
 PROMPT = """너는 제품 디자인 팀의 시니어 디자인 디렉터다. 다른 사람이 만든 {what}을 처음 본다. 아래 그림 파일을 Read 로 직접 열어 본다
 (시안마다 PC·휴대폰 그림, 그리고 참고한 실제 서비스 화면). 그림 여러 장은 한 번에 함께 연다. 아래 그림이 시안의 지금 판 전부다 — 폴더의
@@ -618,7 +625,19 @@ def measured(v: dict) -> str:
         pg = {**pg, "screens": round(pg["height"] / screens.DESKTOP[1], 1)}
     if pg.get("screens"):
         parts.append(f"페이지 전체 — 길이 {pg['screens']} 화면"
-                     + (f", 제목 단 구획 {pg.get('sections', 0)}곳, 글 {pg['chars']}자, 큰 그림·영상 {pg.get('pictures', 0)}장" if "chars" in pg else ""))
+                     + (f", 제목 단 구획 {pg.get('sections', 0)}곳, 글 {pg['chars']}자, 큰 그림·영상 {pg.get('pictures', 0)}장" if "chars" in pg else "")
+                     + (f" (그림이 덮은 넓이 {pg['image_area']}% — 코드로 그린 화면은 그림으로 세지 않는다)" if pg.get("image_area") is not None else ""))
+        # words and file names come from the page itself (a real site's too): one line each, short, quotes taken out
+        def said(pairs) -> str:
+            return " · ".join(f"'{' '.join(str(t).replace(chr(39), '').split())[:40]}' {int(n)}번"  # cut: the audit already keeps labels of 40 characters or fewer
+                              for t, n in pairs if isinstance(n, (int, float)))
+        if pg.get("repeats"):
+            parts.append(f"세 번 이상 나온 같은 글 — {said(pg['repeats'])}")
+        if pg.get("same_pictures"):
+            parts.append(f"여러 번 쓴 같은 그림 파일 — {said(pg['same_pictures'])}")
+        end = pg.get("end")
+        if isinstance(end, dict):
+            parts.append(f"페이지의 끝 화면(맺는 곳) — 링크 {end.get('links', 0)}개, 글 {end.get('chars', 0)}자")
     h = v.get("hangul") or {}
     if h.get("blocks"):
         parts.append(f"한글 글 요소 {h['blocks']}곳 — 여러 줄로 감기는데 낱말 단위 줄바꿈(keep-all)이 아닌 곳 {h.get('wrap_break', 0)}, "

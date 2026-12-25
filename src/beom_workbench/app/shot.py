@@ -930,7 +930,10 @@ AUDIT_JS = r"""(() => {
       for (const [kind, n] of Object.entries(tellCount)) if (n > out.tells.filter((t) => t.kind === kind).length) totals["tells." + kind] = n;
       out._totals = totals;
       // 첫 화면에서 그림(사진·이미지·그림 판·큰 SVG)이 차지한 면적 — 실제 제품은 내용에 딸린 그림이 화면의 큰 몫을 채운다 (잰 사실로 견준다)
-      let picShare = 0;
+      // The same pictures over the whole page (picWhole) and which file each large one shows (picUse) — the first screen alone hid
+      // both: a page built from colour slabs and type had 7% of its area in pictures against 24-63% on six real pages of its
+      // field, and one picture file in two sections; four blind verdicts named "flat slabs to the end" and the repeated mug
+      let picShare = 0, picWhole = 0; const picUse = new Map();
       { let area = 0; const vh = innerHeight;
         for (const e of (document.body ? document.body.querySelectorAll("*") : [])) {
           const t = e.tagName.toUpperCase();
@@ -941,20 +944,41 @@ AUDIT_JS = r"""(() => {
           const r = e.getBoundingClientRect();
           const w = Math.min(r.right, vw) - Math.max(r.left, 0), h = Math.min(r.bottom, vh) - Math.max(r.top, 0);
           if (w >= 48 && h >= 48) area += w * h;
+          if (w >= 48 && r.height >= 48) picWhole += w * r.height;
+          if (r.width >= 160 && r.height >= 160) {  // 내용으로 읽히는 크기 — 아래 page.pictures 와 같은 잣대
+            const u = e.currentSrc || e.src || ((getComputedStyle(e).backgroundImage.match(/url\(["']?([^"')]+)/) || [])[1]) || "";
+            if (u && typeof u === "string") picUse.set(u, (picUse.get(u) || 0) + 1);
+          }
         }
         picShare = Math.min(1, area / (vw * vh)); }
       // 페이지 전체의 깊이 — 길이(화면 수)·제목 단 구획·글의 양·큰 그림. 첫 화면만 재면 실제 페이지의 절반 길이인 시안이 같아 보인다
       // (실험: 공개 페이지 시안은 4.3~4.8 화면·구획 4~6곳, 같은 분야 실제 페이지 여덟 곳은 모두 8.9 화면 이상 — 리뷰가 이 차이를 볼 사실이 없었다)
       // height: px — the window may be as tall as the page when it is shot whole, so the reader divides by the screen's height
-      const page = { height: 0, sections: 0, chars: 0, pictures: 0 };
+      // image_area: 그림이 덮은 몫(%) — 첫 화면의 image_area 와 같은 방법, 페이지 전체에서. repeats: 세 번 넘게 나온 같은 글(두 번은 여는 곳과
+      // 맺는 곳의 같은 행동이다). same_pictures: 큰 그림 여럿이 보이는 같은 파일. end: 페이지의 끝 화면(맺는 곳)에 놓인 링크와 글 —
+      // footer 표시가 없는 페이지도 같은 방법으로 잰다 (실제 페이지 셋 가운데 하나는 footer 요소 없이 맺었다)
+      const page = { height: 0, sections: 0, chars: 0, pictures: 0, image_area: 0, repeats: [], same_pictures: [], end: { links: 0, chars: 0 } };
       if (document.body) {
         page.height = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight);
         page.sections = [...document.querySelectorAll("h1,h2")].filter(vis).length;
+        page.image_area = Math.round(Math.min(1, picWhole / Math.max(1, vw * page.height)) * 100);
+        const fileOf = (u) => (/^data:/.test(u) ? "(inline)" : (u.split(/[?#]/)[0].split("/").filter(Boolean).pop() || u)).slice(0, 40);
+        page.same_pictures = [...picUse].filter(([, n]) => n > 1).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([u, n]) => [fileOf(u), n]);
+        // one screen at the PC size (1280x800), kept in that proportion at any width: the window is as tall as the page when it is
+        // shot whole, so its own height cannot say where the last screen starts
+        const endTop = page.height - Math.round(vw * 0.625), said = new Map();
         const tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
         while (tw.nextNode()) {
           const el = tw.currentNode.parentElement, t = tw.currentNode.textContent.trim();
-          if (t && el && !/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(el.tagName) && vis(el)) page.chars += t.length;
+          if (!(t && el && !/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(el.tagName) && vis(el))) continue;
+          page.chars += t.length;
+          if (el.getBoundingClientRect().top + scrollY >= endTop) page.end.chars += t.length;
+          const k = t.replace(/\s+/g, " ");
+          if (k.length >= 2 && k.length <= 40) said.set(k, (said.get(k) || 0) + 1);  // a label or a short line — a long sentence said twice is caught by reading
         }
+        page.repeats = [...said].filter(([, n]) => n >= 3).sort((a, b) => b[1] - a[1]).slice(0, 6);  // the six most repeated — facts for the reader, not a count of defects
+        for (const a of document.body.querySelectorAll("a[href]"))
+          if (vis(a) && a.getBoundingClientRect().top + scrollY >= endTop) page.end.links++;
         for (const e of document.body.querySelectorAll("img,video,canvas,svg")) {
           if (e.ownerSVGElement || !vis(e) || behind(e)) continue;
           const r = e.getBoundingClientRect();
