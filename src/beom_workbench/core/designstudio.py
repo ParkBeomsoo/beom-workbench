@@ -1876,6 +1876,9 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
              why=_why([{**by[c["stem"]], "label": c["stem"]} for c in chosen if c["stem"] in by]),
              bar=rv.get("bar"), bench=[(b["label"], b.get("overall")) for b in rv.get("bench") or []],
              **({"standing": ranked_now} if ranked_now else {}),
+             # what the blind judge said each look lacks, round by round — the result carries the last round's words only, and a
+             # run's record could not say which gap the repair before it had been asked to close
+             **({"lacks": {c["stem"]: c["rank_lacks"] for c in chosen if c["stem"] in by and c.get("rank_lacks")}} if ranked_now else {}),
              cost={"review": round(review_cost, 3), "rank": round(cost - cost0 - review_cost, 3)})
         if rv.get("bench"):
             bench_scores[:] = rv["bench"]
@@ -1969,6 +1972,7 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
 
     # Track each design independently. A sibling's progress must never fund repeated failed edits.
     seen = {c["stem"]: {_look_sig(work, c["stem"])} for c in chosen}
+    closed: set[str] = set()  # looks that have had their closing repair (repair())
     def restore(c):
         for name in (f"{c['stem']}.html", f"{c['stem']}-system.css"):
             src = hist / f"r{c['round_now']}-{name}"
@@ -1979,7 +1983,8 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
 
     def repair(rnd: int, only: list[dict] | None = None) -> list[dict]:
         """Fix the visible defects together, verify once and report unresolved items. Returns the looks that earned another round:
-        the ones this round left clearly higher beside real products and that real products still stand clearly above.
+        the ones this round left clearly higher beside real products and that real products still stand clearly above, and the
+        ones still behind that have not had their one closing repair.
         only: the looks a later round is for (the ones the round before returned) — a defect alone gets the first round and no more."""
         nonlocal cost
         if budget is not None and cost >= budget:  # the run's cost cap is spent — deliver the best version so far instead of refining more
@@ -2054,7 +2059,7 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
             return []
         if changed:
             review(rnd, changed)
-        again = []
+        again, closing = [], []
         for c in changed:
             if c.get("round_now") != rnd:
                 restore(c)
@@ -2064,18 +2069,29 @@ def _make_studio(settings, run, brief, refs, log, web, budget, root, work):
             if behind(c):
                 # Another round only on a measured step: the round before must have left the look clearly higher beside real
                 # products (trial, same brief: three such rounds took a page from 2.5th of three beside two real sites to 1.75th,
-                # one round left it between 2nd and 3rd four runs in a row), and a round that did not is the last one — repeating
-                # an edit list that moved nothing moved nothing again.
+                # one round left it between 2nd and 3rd four runs in a row). A round that did not earns no more of the same.
                 if designreview.climbed(c, prior[c["stem"]]):
                     again.append(c)
+                elif c["stem"] not in closed:
+                    # The closing repair, once per look. The judge's notes on this version are new observations — written about a
+                    # page no repair has seen — and they were dropped with the round (trial: a page ended its one repair at the
+                    # same standing; all three orderings then named its unbroken dark slabs and its shallow product views, and
+                    # nobody was asked to fix them. One more repair on those notes took it from 2nd to 1st of three beside two
+                    # real sites in both orders, and won a blind before/after on every count, 4 of 4; the same brief's other
+                    # look went from 2nd twice to 1st and 2nd and won its before/after 4 of 4). Its own notes go to the person
+                    # with the result: a second round that did not lift the look earns no third.
+                    closed.add(c["stem"])
+                    closing.append(c)
                 else:
                     note("rank_behind", round=rnd, look=c["stem"], standing=c["standing"])
         if again:
             note("refine_again", round=rnd, looks=[(c["stem"], prior[c["stem"]].get("standing"), c["standing"]) for c in again])
-        return again
+        if closing:
+            note("refine_closing", round=rnd, looks=[(c["stem"], c["standing"]) for c in closing])
+        return again + closing
 
     rnd, again = 1, repair(1)
-    while again:  # bound: each further round needs a clear measured rise in standing (at least RANK_STEP of a share that ends at 1), or the run's cost cap ends it
+    while again:  # bound: each further round needs a clear measured rise in standing (at least RANK_STEP of a share that ends at 1) or is a look's one closing repair, or the run's cost cap ends it
         rnd += 1
         again = repair(rnd, again)
     # 가장 좋았던 판으로 되돌린다 — 마지막 판이 더 나빴으면
