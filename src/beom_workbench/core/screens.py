@@ -173,20 +173,15 @@ def _capture_results(stdout: bytes, count: int) -> list[dict]:
             for i in range(count)]
 
 
-def capture(pages: list[dict], timeout: float | None = None, coverage_dir: Path | None = None) -> list[dict]:
-    """여러 페이지를 브라우저 엔진 하나로 차례대로. 결과는 pages 와 같은 순서.
-    coverage_dir: 검증 중 — 페이지 JS 의 실행 범위를 케이스마다 그 폴더에 남긴다 (브라우저 엔진의 개발자 도구 연결을 이 컴퓨터
-    안(127.0.0.1)에서만, 이 실행 동안만 연다)."""
-    if not pages:
-        return []
-    if not available():
-        raise ToolError("capability_unavailable", "화면 케이스에는 앱 구성요소가 필요함",
-                        recovery="pip install 'beom-workbench[app]' (PySide6 WebEngine)")
+def engine_env(base: dict | None = None) -> dict:
+    """The environment of every start of the toolkit's browser engine (the screen check, a page held open for the design detector):
+    not shown, drawn without the graphics card, results in UTF-8."""
     # 결과는 UTF-8 로 받는다 — Windows 기본 코드 페이지(cp949)로 나오면 한글 확인 결과가 깨진다
     # QSG_RHI_PREFER_SOFTWARE_RENDERER: the engine draws without the graphics card already (--disable-gpu), but Qt still opened a
     # device on the card when the first page was made, and waited for the card while another job filled it (measured on a card kept
     # busy by a model job: 3-17 s per start, against a steady 2.5 s on the software adapter; the pictures are the same pixel for pixel)
-    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QTWEBENGINE_CHROMIUM_FLAGS="--disable-gpu --disable-lcd-text",
+    env = dict(os.environ if base is None else base, QT_QPA_PLATFORM="offscreen",
+               QTWEBENGINE_CHROMIUM_FLAGS="--disable-gpu --disable-lcd-text",
                QSG_RHI_PREFER_SOFTWARE_RENDERER="1", PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     if sys.platform.startswith("linux"):
         # 사용자 네임스페이스가 막힌 배포판(Ubuntu 23.10+)·root 로 도는 컨테이너에서는 Chromium 샌드박스가 뜨지 못해 화면 엔진이
@@ -198,6 +193,19 @@ def capture(pages: list[dict], timeout: float | None = None, coverage_dir: Path 
             blocked = False
         if blocked:
             env["QTWEBENGINE_DISABLE_SANDBOX"] = "1"
+    return env
+
+
+def capture(pages: list[dict], timeout: float | None = None, coverage_dir: Path | None = None) -> list[dict]:
+    """여러 페이지를 브라우저 엔진 하나로 차례대로. 결과는 pages 와 같은 순서.
+    coverage_dir: 검증 중 — 페이지 JS 의 실행 범위를 케이스마다 그 폴더에 남긴다 (브라우저 엔진의 개발자 도구 연결을 이 컴퓨터
+    안(127.0.0.1)에서만, 이 실행 동안만 연다)."""
+    if not pages:
+        return []
+    if not available():
+        raise ToolError("capability_unavailable", "화면 케이스에는 앱 구성요소가 필요함",
+                        recovery="pip install 'beom-workbench[app]' (PySide6 WebEngine)")
+    env = engine_env()
     if coverage_dir is not None:
         import socket
         Path(coverage_dir).mkdir(parents=True, exist_ok=True)

@@ -4762,27 +4762,33 @@ DETECTOR_BATCH = 6  # targets per detector call — each call drives a browser u
 
 def _detector_batches(targets: list[str], size: int) -> dict:
     """Every target, scanned in batches of `size` (one detector call each). Before, only the first six screens were scanned and
-    the gate read the rest as clean. A batch that fails leaves its targets in `unscanned` (not checked, never clean); ok is
-    False only when no batch worked."""
+    the gate read the rest as clean. A batch that fails leaves its targets in `unscanned` (not checked, never clean), and so does
+    an address the detector could not open; ok is False only when nothing was read. notes: what the detector says it left unread."""
     from beom_workbench.core import designlint
-    findings, unscanned, errors, total = [], [], [], 0
+    findings, unscanned, errors, notes, total = [], [], [], [], 0
     for i in range(0, len(targets), size):
         part = targets[i:i + size]
         try:
             got = designlint.scan(settings, part)
         except Exception as e:  # noqa: BLE001
             got = {"ok": False, "findings": [], "error": str(e)[:200]}
+        notes += got.get("notes") or []
         if got.get("ok"):
             findings += got.get("findings") or []
             total += int(got.get("total") or len(got.get("findings") or []))
+            if got.get("unscanned"):
+                unscanned += got["unscanned"]
+                errors.append(str(got.get("error") or "")[:200])
         else:
             unscanned += part
             errors.append(str(got.get("error") or "")[:200])
+    notes = list(dict.fromkeys(notes))
     if targets and len(unscanned) == len(targets):
         return {"ok": False, "findings": [], "error": "; ".join(dict.fromkeys(e for e in errors if e)) or "검출기 실패",
-                "unscanned": unscanned}
+                "unscanned": unscanned, **({"notes": notes} if notes else {})}
     return {"ok": True, "findings": findings, **({"total": total} if total > len(findings) else {}),
-            **({"unscanned": unscanned, "error": "; ".join(dict.fromkeys(e for e in errors if e))} if unscanned else {})}
+            **({"unscanned": unscanned, "error": "; ".join(dict.fromkeys(e for e in errors if e))} if unscanned else {}),
+            **({"notes": notes} if notes else {})}
 
 
 def _detector_ready() -> None:
@@ -4814,6 +4820,10 @@ def _detector_tells(run: dict, root: Path, ours: list[str], pre: dict | None = N
     if not files and not (pre and pre.get("ok")):
         return []
     res = _detector_batches(files, 40) if files else {"ok": True, "findings": []}
+    said = list(dict.fromkeys([*((pre or {}).get("notes") or []), *(res.get("notes") or [])]))
+    if said:  # the detector's own word that it left part of a screen unread (a pixel pass it gave up) — shown, not dropped
+        inbox.log(settings, run["id"], "note", tone="", text="외부 디자인 검출기가 일부를 읽지 못했다고 알렸습니다, 그 부분은 툴킷 규칙으로만 "
+                                                           "점검했습니다 — " + " / ".join(_upto(said, 3)))
     if pre and pre.get("ok"):
         res = {**res, "ok": res.get("ok", True) or bool(pre.get("findings")), "findings": [*pre.get("findings", []), *res.get("findings", [])]}
     if res.get("ok") and res.get("unscanned"):

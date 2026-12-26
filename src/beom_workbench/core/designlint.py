@@ -117,8 +117,56 @@ def ensure(settings, timeout: int | None = None) -> Path | None:
     return exe
 
 
+def is_address(target: str) -> bool:
+    return str(target).lower().startswith(("http://", "https://"))
+
+
+def _rows(stdout: str) -> list | None:
+    """The detector's findings from its JSON, None when it wrote none that can be read."""
+    try:
+        raw = json.loads(stdout or "[]")
+    except ValueError:
+        return None
+    rows = raw if isinstance(raw, list) else raw.get("findings") if isinstance(raw, dict) else None
+    return rows if isinstance(rows, list) else None
+
+
+def _notes(stderr: str) -> list[str]:
+    """What the detector says it did not read (its "note:" lines, e.g. a pixel pass it gave up) — never dropped: the caller shows it."""
+    return list(dict.fromkeys(line.strip() for line in stderr.splitlines() if line.strip().lower().startswith("note:")))
+
+
+def _held(settings, argv: list[str], urls: list[str], viewport: str | None, timeout: int | None) -> list[dict] | None:
+    """Each address opened in the toolkit's own browser engine and read there by the detector (app/hold.py says why: the detector's
+    own browser stalls for minutes while another job fills the graphics card). → the pages in the order of urls, or None when
+    the engine is not installed or ended without a result — then the detector's own browser reads the addresses, as before."""
+    from beom_workbench.core import screens
+    if not screens.available():
+        return None
+    size = [int(x) for x in viewport.lower().split("x")] if viewport else [1280, 800]
+    spec = json.dumps({"urls": urls, "argv": argv, "size": size}).encode("utf-8")
+    cmd = [sys.executable, "-m", "beom_workbench.app.hold"]
+    env = screens.engine_env(_env(settings))
+    try:
+        # no clock, like the direct scan below: the tree (engine and detector) is ended only when it does nothing at all
+        cp = (procjob.run_live(cmd, input=spec, env=env, settings=settings) if timeout is None
+              else procjob.run(cmd, input=spec, timeout=timeout, env=env))
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    for line in reversed(cp.stdout.decode("utf-8", "replace").splitlines()):
+        try:
+            got = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(got, dict) and isinstance(got.get("pages"), list) and len(got["pages"]) == len(urls):
+            return got["pages"]
+    return None
+
+
 def scan(settings, targets: list[str], viewport: str | None = None, timeout: int | None = None) -> dict:
-    """Run the detector on files or URLs → {"ok", "findings": [{rule, name, category, severity, where, snippet}], "error"?}."""
+    """Run the detector on files or URLs → {"ok", "findings": [{rule, name, category, severity, where, snippet}], "error"?,
+    "unscanned"?: the addresses it could not read (not checked — never clean), "notes"?: what it says it left unread}.
+    ok is False only when nothing was read."""
     targets = [t for t in targets if t]
     if not targets:
         return {"ok": True, "findings": []}
@@ -129,23 +177,44 @@ def scan(settings, targets: list[str], viewport: str | None = None, timeout: int
                 + (f"{fail.get('at')} 설치 실패: {fail.get('error')} (npm 을 고친 뒤 wb_doctor 로 다시 시도)" if fail else "npm 이 없음")}
     # The same address once: screens that differ only by clicks share one URL, and the detector only loads the page
     targets = list(dict.fromkeys(targets))
-    argv = [str(exe), "detect", "--json", "--no-config", *(["--viewport", viewport] if viewport else []), *targets]
-    try:
-        # It drives a headless browser: run as a tree that ends with the call (a browser left holding subprocess.run's pipes kept
-        # a design check waiting 20 minutes past this limit)
-        # no clock: many pages take long; the detector is ended only when its tree (and its browser) does nothing at all
-        cp = (procjob.run_live(argv, env=_env(settings), settings=settings) if timeout is None
-              else procjob.run(argv, timeout=timeout, env=_env(settings)))
-    except subprocess.TimeoutExpired as e:
-        return {"ok": False, "findings": [], "error": f"검출기가 {procjob.stalled_text(e)}"}
-    except OSError as e:
-        return {"ok": False, "findings": [], "error": str(e)[:200]}
-    stdout, stderr = cp.stdout.decode("utf-8", "replace"), cp.stderr.decode("utf-8", "replace")
-    try:
-        raw = json.loads(stdout or "[]")
-    except ValueError:
-        return {"ok": False, "findings": [], "error": (stderr or "결과를 읽지 못함")[-200:]}
-    rows = raw if isinstance(raw, list) else raw.get("findings") or []
+    base = [str(exe), "detect", "--json", "--no-config"]
+    urls = [t for t in targets if is_address(t)]
+    rows, notes, unscanned, errors, read = [], [], [], [], 0
+    held = _held(settings, base, urls, viewport, timeout) if urls else []
+    direct = targets if held is None else [t for t in targets if not is_address(t)]
+    for page in held or []:
+        got = _rows(page.get("out") or "") if page.get("loaded") and page.get("code") is not None else None
+        notes += _notes(page.get("err") or "")
+        if got is None:
+            unscanned.append(page.get("url"))
+            said = (page.get("err") or "결과를 읽지 못함").strip()[-200:]  # cut: the end of the detector's error says what failed
+            errors.append(f"{page.get('url')}: " + ("페이지가 열리지 않음" if not page.get("loaded") else said))
+            continue
+        read += 1
+        rows += got
+    if direct:
+        argv = [*base, *(["--viewport", viewport] if viewport else []), *direct]
+        try:
+            # It drives a headless browser: run as a tree that ends with the call (a browser left holding subprocess.run's pipes kept
+            # a design check waiting 20 minutes past this limit)
+            # no clock: many pages take long; the detector is ended only when its tree (and its browser) does nothing at all
+            cp = (procjob.run_live(argv, env=_env(settings), settings=settings) if timeout is None
+                  else procjob.run(argv, timeout=timeout, env=_env(settings)))
+            stdout, stderr = cp.stdout.decode("utf-8", "replace"), cp.stderr.decode("utf-8", "replace")
+            got = _rows(stdout)
+            notes += _notes(stderr)
+            if got is None:
+                errors.append((stderr or "결과를 읽지 못함")[-200:])
+            else:
+                read += 1
+                rows += got
+        except subprocess.TimeoutExpired as e:
+            errors.append(f"검출기가 {procjob.stalled_text(e)}")
+        except OSError as e:
+            errors.append(str(e)[:200])
+    error = "; ".join(dict.fromkeys(e for e in errors if e))
+    if not read:
+        return {"ok": False, "findings": [], "error": error or "결과를 읽지 못함", **({"notes": notes} if notes else {})}
     out = []
     for f in rows:
         if not isinstance(f, dict):
@@ -161,4 +230,6 @@ def scan(settings, targets: list[str], viewport: str | None = None, timeout: int
     # generated-look findings that came after 60 craft ones. total: how many the detector reported before the cut.
     slop = [f for f in out if f["category"] == SLOP]
     rest = [f for f in out if f["category"] != SLOP][:max(0, 60 - len(slop))]
-    return {"ok": True, "findings": slop + rest, **({"total": len(out)} if len(slop) + len(rest) < len(out) else {})}
+    return {"ok": True, "findings": slop + rest, **({"total": len(out)} if len(slop) + len(rest) < len(out) else {}),
+            **({"unscanned": unscanned} if unscanned else {}), **({"error": error} if error else {}),
+            **({"notes": list(dict.fromkeys(notes))} if notes else {})}
